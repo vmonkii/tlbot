@@ -168,6 +168,8 @@ class PaperTrade:
     flip: bool = False            # a stop-out reopens the opposite direction
     best: float = 0.0             # best price seen since entry (trail anchor)
     sent_stop: float = 0.0        # last stop pushed to the broker (real accounts)
+    activate: float = 0.0         # trailing arms once price is this far in profit (price units)
+    lock: float = 0.0             # once armed, the stop never sits behind entry +/- lock
 
 
 def flip_levels(price: float, side: int, signal: StrategySignal, tick: float,
@@ -760,12 +762,20 @@ class AllOutScanner:
             return
         if p.side > 0:
             p.best = max(p.best or p.entry, price)
+            if p.activate > 0 and p.best < p.entry + p.activate:
+                return                      # not armed yet: original stop stands
             candidate = p.best - p.trail
+            if p.lock > 0 and p.best >= p.entry + p.lock:
+                candidate = max(candidate, p.entry + p.lock)
             if candidate > p.stop + 1e-12:
                 p.stop = candidate
         else:
             p.best = min(p.best or p.entry, price) if p.best else price
+            if p.activate > 0 and p.best > p.entry - p.activate:
+                return
             candidate = p.best + p.trail
+            if p.lock > 0 and p.best <= p.entry - p.lock:
+                candidate = min(candidate, p.entry - p.lock)
             if candidate < p.stop - 1e-12:
                 p.stop = candidate
 
@@ -873,7 +883,7 @@ class AllOutScanner:
         blocked = 0
         for tf, mode, s, has_levels in found:
             always_in = mode in ALWAYS_IN_MODES
-            trail = 0.0
+            trail = act = lock = 0.0
             if always_in:
                 built = flip_levels(price, s.entry_signal, s, tick, cost, base, fee_gate)
                 if built is None:
@@ -889,6 +899,15 @@ class AllOutScanner:
                     blocked += 1
                     continue
                 stop, target = levels
+                act = lock = 0.0
+                tpts = float(getattr(base, 'trailing_stop_points', 0.0) or 0.0)
+                if self.trail_enabled and tpts > 0:      # setup's own SL/TP stay; trailing follows YOUR trail rules
+                    from bot.engine import _points_to_price_distance as _p2d
+                    trail = _p2d(tpts, symbol=symbol, reference_price=price)
+                    act = _p2d(max(0.0, float(getattr(base, 'trailing_activation_points', 0.0) or 0.0)),
+                               symbol=symbol, reference_price=price)
+                    lock = _p2d(max(0.0, float(getattr(base, 'trailing_lock_in_points', 0.0) or 0.0)),
+                                symbol=symbol, reference_price=price)
             score, mult, reason = self.brain.paper_rank(self.uid, symbol, mode, tf, time.gmtime(now).tm_hour,
                                                         'real' if self.plan.real else True)
             if score is None:
@@ -907,7 +926,7 @@ class AllOutScanner:
             trade = PaperTrade(symbol, mode, tf, s.entry_signal, price, stop, target, qty,
                                cost * value * qty, value, qty * per_unit_risk, risk_pct, mult,
                                now, s.quality_score, s.note, has_levels,
-                               trail=trail, flip=always_in, best=price)
+                               trail=trail, flip=always_in, best=price, activate=act, lock=lock)
             eligible.append((score + 0.2 * s.quality_score, trade))
         self.setups += len(eligible)
         if not eligible:
