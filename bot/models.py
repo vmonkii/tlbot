@@ -164,7 +164,11 @@ class StrategySettings:
     flip_use_trend_filter: bool = False  # True = trade only when EMA and Supertrend agree
     # Margin-aware sizing: risk is taken off AVAILABLE margin and qty is capped to fit it.
     margin_per_contract_override: float = 0.0   # 0 = broker value, else built-in table
-    margin_buffer: float = 0.85                 # use at most this share of free margin
+    margin_buffer: float = 0.95                 # use at most this share of free margin
+    risk_mode: str = "auto"                     # /risk: auto | usd | pct (per trade)
+    risk_value: float = 0.0
+    daily_loss_mode: str = "legacy"             # /risk daily: auto | usd | pct | legacy
+    daily_loss_value: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -235,7 +239,11 @@ class StrategySettings:
             flip_fixed_qty=float(raw.get("flip_fixed_qty", 0.0)),
             flip_use_trend_filter=_to_bool(raw.get("flip_use_trend_filter", False), default=False),
             margin_per_contract_override=float(raw.get("margin_per_contract_override", 0.0)),
-            margin_buffer=float(raw.get("margin_buffer", 0.85)),
+            margin_buffer=float(raw.get("margin_buffer", 0.95)),
+            risk_mode=str(raw.get("risk_mode", "auto")),
+            risk_value=float(raw.get("risk_value", 0.0)),
+            daily_loss_mode=str(raw.get("daily_loss_mode", "legacy")),
+            daily_loss_value=float(raw.get("daily_loss_value", 0.0)),
         )
 
 

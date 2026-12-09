@@ -815,6 +815,7 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("setmode", self._setmode))
         self._app.add_handler(CommandHandler("setstrategy", self._setstrategy))
         self._app.add_handler(CommandHandler("setrisk", self._setrisk))
+        self._app.add_handler(CommandHandler("risk", self._risk))
         self._app.add_handler(CommandHandler("settargets", self._settargets))
         self._app.add_handler(CommandHandler("settrailing", self._settrailing))
         self._app.add_handler(CommandHandler("settrailpreset", self._settrailpreset))
@@ -1607,7 +1608,8 @@ class TelegramTradingBot:
             TelegramTradingBot._exit_levels_html(snapshot),
             "",
             "💰 <b>P&amp;L</b>",
-            f"Balance: <code>{fmt_money(snapshot.account_balance)}</code>",
+            f"Equity: <code>{fmt_money(getattr(snapshot, 'equity', None))}</code>",
+            f"Free margin: <code>{fmt_money(snapshot.account_balance)}</code>",
             f"Unrealized: {_signed_money(snapshot.unrealized_pnl)}",
             f"Today realized: {_signed_money(snapshot.daily_realized_pnl)}",
             f"Today total: {_signed_money(snapshot.total_pnl)}",
@@ -1681,7 +1683,8 @@ class TelegramTradingBot:
             self._exit_levels_html(snapshot),
             "",
             "💰 <b>P&amp;L</b>",
-            f"Balance: <code>{self._format_money(account_balance)}</code>",
+            f"Equity: <code>{self._format_money(getattr(snapshot, 'equity', None) or account_balance)}</code>",
+            f"Free margin: <code>{self._format_money(account_balance)}</code>",
             f"Unrealized: {_signed_money(snapshot.unrealized_pnl)}",
             f"Today realized: {_signed_money(snapshot.daily_realized_pnl)}",
             f"Today total: {_signed_money(snapshot.total_pnl)}",
@@ -1797,6 +1800,8 @@ class TelegramTradingBot:
             "🎯 <b>Strategy</b>\n"
             "<code>/setmode &lt;ema|supertrend|ema_rsi|ema_retest|breakout|sweep|order_block|bollinger|macd|donchian|vwap|engulfing|rsi2|cum_rsi2|double7|williams|three_bar|callwall|putwall|gexbreak|gflip|ivfade|va|poc|deltadiv|imbalance|confluence&gt;</code>\n"
             "<code>/setstrategy &lt;symbol&gt; [qty] [emaFast] [emaSlow] [sma] [atrP] [atrMult] [wilder] [tfSec 1-30] [minRisk] [maxRisk]</code>\n"
+            "<code>/risk</code> | <code>/risk auto</code> | <code>/risk usd 25</code> | <code>/risk pct 1.5</code> | "
+            "<code>/risk daily usd 100|pct 3|auto|off</code> - per-trade + daily loss off live equity\n"
             "<code>/setrisk &lt;maxDailyLossUSD&gt; &lt;maxTradesPerSession&gt; &lt;cooldownSec&gt; [minRiskPct] [maxRiskPct]</code>\n"
             "<code>/settargets &lt;slPoints&gt; &lt;tpPoints&gt;</code>\n"
             "<code>/settrailing &lt;trailPoints&gt; [activationPoints] [lockInPoints]</code>\n"
@@ -2686,6 +2691,49 @@ class TelegramTradingBot:
             f"{self._strategy_brief(strategy)}",
             reply_markup=self._strategy_menu_markup(),
         )
+
+    async def _risk(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """/risk [auto | usd N | pct N | daily usd N|pct N|auto|off]"""
+        user_id = update.effective_user.id
+        config = self._get_or_create_config(user_id)
+        st = config.strategy
+        args = [a.lower().lstrip("$") for a in context.args]
+
+        def parse(a: list[str]) -> tuple[str, float]:
+            if a and a[0] in ("auto", "smart"):
+                return "auto", 0.0
+            if a and a[0] in ("off", "none", "legacy"):
+                return "legacy", 0.0
+            if len(a) >= 2 and a[0] in ("usd", "pct"):
+                v = float(a[1].rstrip("%"))
+                if v <= 0 or (a[0] == "pct" and v > 100):
+                    raise ValueError
+                return a[0], v
+            raise ValueError
+
+        try:
+            if args and args[0] == "daily":
+                mode, val = parse(args[1:])
+                st.daily_loss_mode, st.daily_loss_value = mode, val
+            elif args:
+                mode, val = parse(args)
+                if mode == "legacy":
+                    raise ValueError
+                st.risk_mode, st.risk_value = mode, val
+            if args:
+                self._store.save_user_config(user_id, config)
+        except (ValueError, IndexError):
+            await update.message.reply_text(
+                "Usage:\n/risk auto\n/risk usd 25  (risk $25 per trade)\n/risk pct 1.5  (1.5% of equity per trade)\n"
+                "/risk daily usd 100 | pct 3 | auto | off")
+            return
+
+        def desc(mode: str, val: float, auto: str) -> str:
+            return {"usd": f"${val:,.2f}", "pct": f"{val:g}% of equity", "auto": auto}.get(mode, "legacy/off")
+        await update.message.reply_text(
+            f"Per trade: {desc(st.risk_mode, st.risk_value, 'auto (1% of equity, halves after heavy losses)')}\n"
+            f"Daily loss: {desc(st.daily_loss_mode, st.daily_loss_value, 'auto (3% of equity)') if st.daily_loss_mode != 'legacy' else (f'${st.max_daily_loss:,.2f} (/setrisk)' if st.max_daily_loss else 'none')}\n"
+            "Sizing uses live equity; quantity is capped by free margin.")
 
     async def _setrisk(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if len(context.args) not in {3, 5}:

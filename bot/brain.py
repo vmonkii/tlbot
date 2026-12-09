@@ -533,6 +533,7 @@ class Brain:
         keep = {k: getattr(st, k) for k in (
             "quantity", "min_risk_percent", "max_risk_percent", "max_daily_loss",
             "max_trades_per_session", "max_position_size_multiplier", "symbol",
+            "risk_mode", "risk_value", "daily_loss_mode", "daily_loss_value",
             "gex_call_wall", "gex_put_wall", "gex_flip", "iv_upper", "iv_lower")}
         preset = next((p for k, p in self._presets.items() if k == mode), None) or next(
             (p for p in self._presets.values() if p.get("strategy_mode") == mode), None)

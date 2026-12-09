@@ -26,6 +26,7 @@ class StatusSnapshot:
     position: str = "flat"
     entry_price: float | None = None
     account_balance: float | None = None
+    equity: float | None = None
     unrealized_pnl: float = 0.0
     total_pnl: float = 0.0
     trade_count: int = 0
@@ -191,7 +192,8 @@ class UserTradingEngine:
         self._last_price: float | None = None
         self._last_signal_quality: float = 0.0
         self._last_risk_percent: float = 0.0
-        self._cached_account_balance: float | None = None
+        self._cached_account_balance: float | None = None   # free margin
+        self._cached_equity: float | None = None
         self._cached_account_balance_timestamp: float = 0.0
         self._just_exited: bool = False
     def _estimated_unrealized_pnl(self) -> float:
@@ -269,6 +271,7 @@ class UserTradingEngine:
             position=position,
             entry_price=self._state.entry_price if self._state.position_side != 0 else None,
             account_balance=self._cached_account_balance,
+            equity=self._cached_equity,
             unrealized_pnl=unrealized_pnl,
             total_pnl=total_pnl,
             trade_count=self._state.trade_count,
@@ -336,8 +339,13 @@ class UserTradingEngine:
 
     def _fetch_account_balance(self, client: BrokerClient) -> float | None:
         # Free margin first: risk must be based on what can actually be deployed.
-        free = fetch_available_margin(client, self._config.account_id, self._config.account_spec)
+        from bot.margin import fetch_account_funds
+        equity, free = fetch_account_funds(client, self._config.account_id, self._config.account_spec)
+        if equity is not None:
+            self._cached_equity = equity
         if free is not None:
+            if equity is None:
+                self._cached_equity = free
             return free if free > 0 else 0.0
         getter = getattr(client, "get_account_balance", None)
         if callable(getter):
@@ -614,7 +622,7 @@ class UserTradingEngine:
             client, float(getattr(strategy, "margin_per_contract_override", 0.0)),
         )
         capped = cap_qty_by_margin(
-            qty, free, mpu, float(getattr(strategy, "margin_buffer", 0.85)),
+            qty, free, mpu, float(getattr(strategy, "margin_buffer", 0.95)),
             whole=(asset == "futures"),
         )
         if capped < qty:
@@ -655,7 +663,11 @@ class UserTradingEngine:
                 max_multiplier=strategy.max_position_size_multiplier,
             )
 
-        risk_amount = account_balance * (risk_percent / 100.0)
+        from bot.margin import resolve_risk_usd, resolve_daily_limit
+        equity = self._cached_equity if self._cached_equity else account_balance
+        risk_amount = resolve_risk_usd(
+            equity, strategy, self._state.daily_realized_pnl,
+            risk_percent if getattr(strategy, "risk_mode", "auto") == "legacy" else 1.0)
         stop_price = signal.estimated_stop_price
         if stop_price is None:
             stop_distance = self._last_price * 0.001
@@ -1176,7 +1188,9 @@ class UserTradingEngine:
         # because 0 >= 0 is true and 0 <= -abs(0) is true on a fresh session.
         if strategy.max_trades_per_session > 0 and self._state.trade_count >= strategy.max_trades_per_session:
             return
-        if strategy.max_daily_loss > 0 and self._state.daily_realized_pnl <= -abs(strategy.max_daily_loss):
+        from bot.margin import resolve_daily_limit
+        _lim = resolve_daily_limit(self._cached_equity or self._cached_account_balance, strategy)
+        if _lim > 0 and self._state.daily_realized_pnl <= -abs(_lim):
             return
         if (
             not bypass_cooldown

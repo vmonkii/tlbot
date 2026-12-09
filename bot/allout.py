@@ -305,6 +305,7 @@ class AllOutScanner:
         self._started = time.time()
         self._client: Any = None
         self._balance: float | None = None
+        self._equity_live: float | None = None
         self._balance_ts = 0.0
         self._last_sync: dict[str, float] = {}
         self._close_retry_at = 0.0
@@ -455,9 +456,13 @@ class AllOutScanner:
     def _fetch_balance(self) -> float | None:
         from bot.engine import UserTradingEngine
         client, cfg = self._client, self.config
-        from bot.margin import fetch_available_margin
-        free = fetch_available_margin(client, cfg.account_id, cfg.account_spec)
-        if free is not None:      # risk off free margin, not balance
+        from bot.margin import fetch_account_funds
+        equity, free = fetch_account_funds(client, cfg.account_id, cfg.account_spec)
+        if equity is not None:
+            self._equity_live = equity      # risk % is sized off equity
+        if free is not None:                # qty is capped by free margin
+            if equity is None:
+                self._equity_live = free
             return free
         getter = getattr(client, 'get_account_balance', None)
         if callable(getter):
@@ -488,7 +493,9 @@ class AllOutScanner:
             self._balance = value
 
     def _equity(self) -> float | None:
-        return self._balance if self.plan.real else self.starting_balance + self.total_realized
+        if self.plan.real:
+            return self._equity_live if self._equity_live else self._balance
+        return self.starting_balance + self.total_realized
 
     def _place_order(self, symbol: str, side: str, qty: float, stop: float,
                      target: float | None = None) -> Any:
@@ -565,7 +572,7 @@ class AllOutScanner:
                 _asset_class_for(symbol), self._client,
                 float(getattr(self.config.strategy, 'margin_per_contract_override', 0.0)))
             qty = cap_qty_by_margin(qty, self._balance, mpu,
-                                    float(getattr(self.config.strategy, 'margin_buffer', 0.85)),
+                                    float(getattr(self.config.strategy, 'margin_buffer', 0.95)),
                                     whole=self.markets[symbol] == 'futures')
             if qty <= 0:
                 self.skip = f'{symbol}: free margin cannot cover the minimum size.'
@@ -711,8 +718,10 @@ class AllOutScanner:
             equity = self._equity()
             if equity is not None and not (math.isfinite(equity) and equity > 0):
                 return 0.0, 'Account balance is not readable.'
-            budget = equity * risk_pct / 100.0 if equity is not None else None
-            room = max(0.0, base.max_daily_loss + self.net) if base.max_daily_loss > 0 else None
+            from bot.margin import resolve_risk_usd, resolve_daily_limit
+            budget = resolve_risk_usd(equity, base, self.net, risk_pct) if equity is not None else None
+            lim = resolve_daily_limit(equity, base)
+            room = max(0.0, lim + self.net) if lim > 0 else None
             if budget is None:                  # balance feed down: fall back to the daily-loss budget
                 if not room:
                     return 0.0, 'Account balance is not readable, so size cannot be risked safely.'
@@ -834,7 +843,9 @@ class AllOutScanner:
             if base.max_trades_per_session > 0 and self.count >= base.max_trades_per_session:
                 self.skip = 'Session trade limit reached (resets at 00:00 UTC).'
                 return
-            if base.max_daily_loss > 0 and self.net <= -abs(base.max_daily_loss):
+            from bot.margin import resolve_daily_limit
+            _lim = resolve_daily_limit(self._equity(), base)
+            if _lim > 0 and self.net <= -abs(_lim):
                 self.skip = 'Daily loss limit reached (resets at 00:00 UTC).'
                 return
         if not found:
