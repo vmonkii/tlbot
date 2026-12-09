@@ -1021,6 +1021,15 @@ class TradeLockerBrokerClient:
         except (TypeError, ValueError):
             selected_account_id_int = None
 
+        # Already routed to this account: skip the get_all_accounts() round trip.
+        if (
+            selected_account_id_int is not None
+            and mapped_acc_num is not None
+            and getattr(self._tl, "account_id", None) == selected_account_id_int
+            and getattr(self._tl, "acc_num", None) == mapped_acc_num
+        ):
+            return True, mapped_acc_num
+
         if selected_account_id_int is not None and mapped_acc_num is not None:
             for selector_name in ("_set_account_id_and_acc_num", "set_account_id_and_acc_num"):
                 selector = getattr(self._tl, selector_name, None)
@@ -1041,6 +1050,16 @@ class TradeLockerBrokerClient:
                 return True, mapped_acc_num
             except Exception:  # noqa: BLE001
                 continue
+        # TLAPI has no public selector: create_order() routes off the SDK's own
+        # account_id / acc_num attributes, so set them directly.
+        if selected_account_id_int is not None:
+            try:
+                self._tl.account_id = selected_account_id_int
+                if mapped_acc_num is not None:
+                    self._tl.acc_num = mapped_acc_num
+                return True, mapped_acc_num
+            except Exception:  # noqa: BLE001
+                pass
         return False, mapped_acc_num
 
     @staticmethod
@@ -1667,41 +1686,15 @@ class TradeLockerBrokerClient:
         if not callable(create_order):
             raise BrokerApiError("TradeLocker wrapper does not expose create_order().")
         selected_account_id = str(account_id).strip() if account_id is not None else ""
-        account_context_selected = False
-        mapped_acc_num: int | None = None
         if selected_account_id:
-            account_context_selected, mapped_acc_num = self._select_account_context(
-                selected_account_id
-            )
-        elif self._selected_acc_num is not None:
-            try:
-                mapped_acc_num = int(self._selected_acc_num)
-            except (TypeError, ValueError):
-                mapped_acc_num = None
-
-        call_variants: list[dict[str, Any]] = []
-        seen_variants: set[tuple[tuple[str, str], ...]] = set()
-
-        def add_variant(extra_kwargs: dict[str, Any]) -> None:
-            normalized = tuple(
-                sorted((str(key), str(value)) for key, value in extra_kwargs.items())
-            )
-            if normalized in seen_variants:
-                return
-            seen_variants.add(normalized)
-            call_variants.append(extra_kwargs)
-
-        if selected_account_id:
-            if account_context_selected:
-                add_variant({})
-            add_variant({"account_id": selected_account_id})
-            if mapped_acc_num is not None:
-                add_variant({"acc_num": mapped_acc_num})
-        elif mapped_acc_num is not None:
-            add_variant({"acc_num": mapped_acc_num})
-            add_variant({})
-        else:
-            add_variant({})
+            # create_order() has NO account kwarg: the account is chosen on the
+            # SDK object (account_id / acc_num), so switch there, never per call.
+            context_ok, _mapped = self._select_account_context(selected_account_id)
+            if not context_ok:
+                raise BrokerApiError(
+                    f"TradeLocker could not switch to account_id={selected_account_id}; "
+                    f"order not sent."
+                )
 
         # Attach SL/TP server-side when the SDK supports them.
         sl_tp_kwargs: dict[str, Any] = {}
@@ -1712,46 +1705,42 @@ class TradeLockerBrokerClient:
             sl_tp_kwargs["take_profit"] = float(tp_for_order)
             sl_tp_kwargs["take_profit_type"] = "absolute"
 
-        last_error: Exception | None = None
-        for extra_kwargs in call_variants:
-            # Try first WITH SL/TP, then WITHOUT (some servers reject
-            # native SL/TP on market orders; we fall back to engine-side
-            # emulation).
-            attempts: list[dict[str, Any]] = []
-            if sl_tp_kwargs:
-                attempts.append({**extra_kwargs, **sl_tp_kwargs})
-            attempts.append(dict(extra_kwargs))
-            for merged_kwargs in attempts:
-                try:
-                    order_id = self._call_with_retry(
-                        create_order,
-                        instrument_id,
-                        quantity=float(quantity),
-                        side=side.lower(),
-                        type_="market",
-                        **merged_kwargs,
-                    )
-                    if order_id is None or order_id is False:
-                        continue
-                    return {"order": "placed", "order_id": str(order_id)}
-                except TypeError as exc:
-                    last_error = exc
-                    continue
-                except Exception as exc:  # noqa: BLE001
-                    last_error = exc
-                    continue
-        if selected_account_id:
-            if last_error:
-                raise BrokerApiError(
-                    f"TradeLocker order routing failed for account_id={selected_account_id}: {last_error}"
-                ) from last_error
-            raise BrokerApiError(
-                f"TradeLocker order routing failed for account_id={selected_account_id}."
-            )
+        # Try first WITH SL/TP, then WITHOUT (some servers reject native SL/TP
+        # on market orders; the engine then emulates the stop/target itself).
+        attempts: list[dict[str, Any]] = []
+        if sl_tp_kwargs:
+            attempts.append(dict(sl_tp_kwargs))
+        attempts.append({})
 
+        first_error: Exception | None = None     # the REAL broker/API failure
+        type_error: Exception | None = None      # signature problems only
+        for extra_kwargs in attempts:
+            try:
+                order_id = self._call_with_retry(
+                    create_order,
+                    instrument_id,
+                    quantity=float(quantity),
+                    side=side.lower(),
+                    type_="market",
+                    **extra_kwargs,
+                )
+            except TypeError as exc:
+                type_error = type_error or exc
+                continue
+            except Exception as exc:  # noqa: BLE001
+                first_error = first_error or exc
+                continue
+            if order_id is None or order_id is False:
+                continue
+            return {"order": "placed", "order_id": str(order_id)}
+
+        last_error = first_error or type_error
+        where = f" for account_id={selected_account_id}" if selected_account_id else ""
         if last_error:
-            raise BrokerApiError(f"TradeLocker create_order failed: {last_error}") from last_error
-        raise BrokerApiError("TradeLocker create_order did not return an order id.")
+            raise BrokerApiError(
+                f"TradeLocker order routing failed{where}: {last_error}"
+            ) from last_error
+        raise BrokerApiError(f"TradeLocker create_order did not return an order id{where}.")
 
     def modify_position_stop_loss(
         self,
