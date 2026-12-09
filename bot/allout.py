@@ -35,7 +35,7 @@ RAPID_MODES = tuple(m for m in (
     'supertrend_flip_sma_filter', 'ema_retest_continuation',
     'breakout_sma_momentum', 'orb_ma_trend',
 ) if m in SUPPORTED_STRATEGY_MODES)
-STYLES = {'rapid', 'classic'}
+STYLES = {'rapid', 'classic', 'all'}
 QUOTE_CONCURRENCY = 24        # symbols quoted in parallel per scan cycle
 SYMBOL_DROP_AFTER = 3         # failed quotes (with every alternate tried) before a market is dropped
 SYMBOL_SUFFIXES = ('.ecn', '.cash', '.raw', '.pro')
@@ -282,12 +282,21 @@ class AllOutScanner:
         self.markets = _markets(config, self.broker, self.scope, settings.get('symbols') or [])
         if not self.markets:
             raise ValueError('No symbols for this broker. Choose a supported instrument or /allout symbols …')
-        self.modes = MODES if self.scope in {'all', 'strategies'} else (config.strategy.strategy_mode,)
-        self.style = str(settings.get('style', 'rapid')).lower()
+        self.style = str(settings.get('style', 'all')).lower()
         if self.style not in STYLES:
-            self.style = 'rapid'
-        if self.style == 'rapid' and self.scope in {'all', 'strategies'}:
-            self.modes = RAPID_MODES
+            self.style = 'all'
+        picks = tuple(dict.fromkeys(m for m in (settings.get('setups') or []) if m in SUPPORTED_STRATEGY_MODES))
+        if picks:                   # the user chose setups: scan exactly those, on whichever markets are selected
+            self.modes = picks
+        elif self.scope in {'all', 'strategies'}:
+            if self.style == 'rapid':
+                self.modes = RAPID_MODES
+            elif self.style == 'classic':
+                self.modes = MODES
+            else:       # 'all': every setup; the always-in flip is opt-in so it cannot crowd the others out
+                self.modes = tuple(m for m in MODES if m not in ALWAYS_IN_MODES)
+        else:
+            self.modes = (config.strategy.strategy_mode,)
         self.flip_enabled = any(m in ALWAYS_IN_MODES for m in self.modes)
         self.trail_enabled = bool(settings.get('trail', True))
         self.setups = 0               # setups seen on the last scan pass
@@ -729,8 +738,8 @@ class AllOutScanner:
                 # No trustworthy balance: stay at the base size, never scale up.
                 qty = min(budget / per_unit, max(1.0, float(base.quantity)))
             else:
-                if room is not None:
-                    budget = min(budget, room)
+                # Daily loss is a stop-trading gate (checked in _tick), never a size cap:
+                # a $10 risk setting always risks $10, whatever the daily limit is.
                 # What is left after costs and the loss budget IS the ceiling -
                 # no arbitrary contract cap, so a tight stop on a bigger balance
                 # really does buy more size. Margin is capped by the broker
