@@ -70,7 +70,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "min_rr": 1.5,
         "paper_balance": 10000.0,
         "on": False,
-        "style": "rapid",          # rapid = stop-and-reverse + fast setups | classic = every strategy
+        "style": "all",            # all = every setup except always-in flip | rapid = flip + fast setups | classic = every strategy
+        "setups": [],              # explicit setup picks (any of the strategy modes); [] = follow style
         "trail": True,             # False = fixed stop at entry (no ratchet), flips still happen
         "slots": 1,                # how many markets AllOut may hold at once (1 = one at a time)
         "timezone": "",            # "" = follow the machine the bot runs on; else IANA name or offset

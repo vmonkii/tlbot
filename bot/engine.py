@@ -194,6 +194,8 @@ class UserTradingEngine:
         self._last_risk_percent: float = 0.0
         self._cached_account_balance: float | None = None   # free margin
         self._cached_equity: float | None = None
+        self._model_sl: float | None = None
+        self._model_tp: float | None = None
         self._cached_account_balance_timestamp: float = 0.0
         self._just_exited: bool = False
     def _estimated_unrealized_pnl(self) -> float:
@@ -547,16 +549,19 @@ class UserTradingEngine:
             tp_dist = tp_dist * tf_scale
 
         # ---------- Sanity-check SL against the strategy's structural stop ----------
+        # MODEL FIRST: the setup's own structural stop / target win. The manual
+        # SL/TP points are only the fallback when the model gave none.
         sig_stop = getattr(signal, "estimated_stop_price", None)
+        sig_dist = 0.0
         if sig_stop is not None and sig_stop > 0:
             sig_dist = abs(entry - float(sig_stop))
             if sig_dist > 0:
-                # Widen SL to at least the structural level (avoid micro-stops
-                # that get spread-clipped) but cap at 3x the configured value.
-                if sl_dist <= 0:
-                    sl_dist = sig_dist
-                else:
-                    sl_dist = max(sl_dist, min(sig_dist, sl_dist * 3.0))
+                sl_dist = sig_dist
+        sig_tgt = getattr(signal, "target_price", None)
+        if sig_tgt is not None and sig_tgt > 0 and (sig_tgt - entry) * side > 0:
+            tp_dist = abs(float(sig_tgt) - entry)
+        elif sig_dist > 0:
+            tp_dist = sl_dist * 2.0       # model stop, no model target: 2R
 
         # ---------- Enforce a minimum SL distance (broker spread + slippage) ----------
         # 5 ticks or 0.05% of price, whichever is greater. Stops the
@@ -575,6 +580,7 @@ class UserTradingEngine:
             sl_price = entry + sl_dist if sl_dist > 0 else None
             tp_price = entry - tp_dist if tp_dist > 0 else None
 
+        self._model_sl, self._model_tp = sl_price, tp_price   # the in-trade monitor exits on these
         return sl_price, tp_price
 
     @staticmethod
@@ -1406,6 +1412,10 @@ class UserTradingEngine:
         if side > 0:
             stop_loss_price = (entry_price - sl_pts) if sl_pts > 0 and entry_price > 0 else None
             take_profit_price = (entry_price + tp_pts) if tp_pts > 0 and entry_price > 0 else None
+            if self._model_sl and self._model_sl < entry_price:      # model bracket wins over manual points
+                stop_loss_price = self._model_sl
+            if self._model_tp and self._model_tp > entry_price:
+                take_profit_price = self._model_tp
             if stop_loss_price is not None and self._last_price <= stop_loss_price:
                 should_exit = True
                 reason = "stop_loss"
@@ -1431,6 +1441,10 @@ class UserTradingEngine:
         else:
             stop_loss_price = (entry_price + sl_pts) if sl_pts > 0 and entry_price > 0 else None
             take_profit_price = (entry_price - tp_pts) if tp_pts > 0 and entry_price > 0 else None
+            if self._model_sl and self._model_sl > entry_price:
+                stop_loss_price = self._model_sl
+            if self._model_tp and 0 < self._model_tp < entry_price:
+                take_profit_price = self._model_tp
             if stop_loss_price is not None and self._last_price >= stop_loss_price:
                 should_exit = True
                 reason = "stop_loss"

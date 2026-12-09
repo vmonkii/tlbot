@@ -2242,6 +2242,27 @@ class TelegramTradingBot:
                     raise ValueError("Use /stop before changing the scanner setup.")
                 if cmd in {"all", "on", "market", "markets", "strategies"} and len(args) == 1:
                     patch = {"on": True, "scope": "all" if cmd == "on" else cmd}
+                    if cmd in {"all", "on", "strategies"}:
+                        patch.update({"style": "all", "setups": []})     # every setup, no stale picks
+                    notice = "Scanning every setup." if cmd in {"all", "on", "strategies"} else ""
+                elif cmd in {"setups", "setup"}:
+                    from bot.models import SUPPORTED_STRATEGY_MODES as _M
+                    names = sorted(_M)
+                    want = [a.lower() for a in re.split(r"[ ,]+", " ".join(args[1:]).strip()) if a]
+                    if not want or want == ["list"]:
+                        raise ValueError("Setups: " + ", ".join(names) + "\nUse /allout setups all, or /allout setups <name> [name...] (partial names ok).")
+                    if want == ["all"]:
+                        patch = {"setups": [], "style": "all"}
+                        notice = "Scanning every setup."
+                    else:
+                        picked: list[str] = []
+                        for w in want:
+                            hits = [n for n in names if n == w] or [n for n in names if w in n]
+                            if len(hits) != 1:
+                                raise ValueError(f"'{w}' matches {len(hits)} setups. /allout setups list")
+                            picked.append(hits[0])
+                        patch = {"setups": list(dict.fromkeys(picked))}
+                        notice = "Only scanning: " + ", ".join(patch["setups"]) + ". Markets: /allout symbols ... or all."
                 elif cmd == "off" and len(args) == 1:
                     patch = {"on": False}
                 elif cmd in {"tf", "timeframes"}:
@@ -2269,10 +2290,10 @@ class TelegramTradingBot:
                               else "AllOut will only simulate: no orders are sent.")
                 elif cmd == "rr" and len(args) == 2 and 1 <= float(args[1]) <= 10:
                     patch = {"min_rr": float(args[1])}
-                elif cmd == "style" and len(args) == 2 and args[1].lower() in {"rapid", "classic"}:
-                    patch = {"style": args[1].lower()}
+                elif cmd == "style" and len(args) == 2 and args[1].lower() in {"rapid", "classic", "all"}:
+                    patch = {"style": args[1].lower(), "setups": []}
                     notice = ("Rapid: always-in stop-and-reverse first, then the fast setups." if args[1].lower() == "rapid"
-                              else "Classic: every strategy, all timeframes.")
+                              else "Every setup, all timeframes." )
                 elif cmd == "slots" and len(args) == 2:
                     slots = int(args[1])
                     if not 1 <= slots <= 20:
@@ -2317,16 +2338,17 @@ class TelegramTradingBot:
             target = f"🟡 <b>DEMO</b> · real orders on <code>{_esc(plan.account_label)}</code>"
         text = (f"<b>⚡ AllOut</b> · {'Armed' if opts.get('on') else 'Off'}\n"
                 f"🎯 Fires on: {target}\n"
-                f"Scope: {_esc(opts.get('scope'))} | Style: {_esc(opts.get('style', 'rapid'))} | R:R ≥ {opts['min_rr']:g} after costs\n"
+                f"Scope: {_esc(opts.get('scope'))} | Style: {_esc(opts.get('style', 'all'))} | R:R ≥ {opts['min_rr']:g} after costs\n"
                 f"Trailing stop: {'on (rides behind price)' if opts.get('trail', True) else 'off (fixed at entry)'}"
                 f" | Slots: {opts.get('slots', 1)}\n"
                 f"Timeframes (seconds): {_esc(opts.get('timeframes'))}\nSymbols: {_esc(symbols)}\n"
+                f"Setups: {_esc(', '.join(opts.get('setups') or []) or 'every setup (style ' + str(opts.get('style', 'all')) + ')')}\n"
                 f"Free options feed: {'on' if settings.get('auto_levels') else 'off'}\n\n"
                 "It fires on whichever account is active: pick a demo or live account under 📂 and AllOut follows. "
                 "Rapid style keeps you in the market: the stop sits under a long and over a short, and every hit "
                 "flips the position (buy with the sell stop under it, sell with the buy stop over it) - no take-profit. "
                 "One position at a time; your quantity, risk % and daily-loss limit always apply.\n\n"
-                "/allout tf 5s 15s 1m · /allout symbols all · /allout rr 1.5 · /allout style rapid|classic\n"
+                "/allout setups list|all|<name>... · /allout tf 5s 15s 1m · /allout symbols all · /allout rr 1.5 · /allout style all|rapid|classic\n"
                 "/allout trail on|off · /allout slots 3 · "
                 "/allout exec account|paper · /allout levels on · /fees · /brain · /run · /stop")
         if notice:
@@ -2998,7 +3020,7 @@ class TelegramTradingBot:
                 "",
                 "⚡ <b>AllOut is ON — this is what trades</b>",
                 row("Scope", scope_text),
-                row("Style", allout.get("style", "rapid")),
+                row("Setups", ", ".join(allout.get("setups") or []) or f"every setup ({allout.get('style', 'all')})"),
                 row("Markets at once", allout.get("slots", 1)),
                 row("Timeframes", ", ".join(f"{tf}s" for tf in tfs) or "n/a"),
                 row("Symbols", ", ".join(picked) if picked else f"the whole {config.broker} catalog"),
