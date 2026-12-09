@@ -45,4 +45,5 @@ HEALTHCHECK --interval=60s --timeout=10s --start-period=20s --retries=3 \
     CMD pgrep -f "python.*main.py" >/dev/null || exit 1
 
 # Run the bot (unbuffered so logs stream in real time)
-CMD ["python", "-u", "main.py"]
+CMD python -c "import os, threading, subprocess; from http.server import HTTPServer, BaseHTTPRequestHandler; H=type('H',(BaseHTTPRequestHandler,),{'do_GET':lambda s:(s.send_response(200),s.end_headers(),s.wfile.write(b'OK'))}); threading.Thread(target=lambda:HTTPServer(('0.0.0.0',int(os.environ.get('PORT',10000))),H).serve_forever(),daemon=True).start(); subprocess.run(['python','main.py'],check=True)"
+
