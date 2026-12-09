@@ -1,0 +1,625 @@
+"""The brain: logs every closed trade (net of commissions), learns what works,
+and turns that into decisions.
+
+What it learns (all from NET results, in R-multiples so symbols/sizes compare):
+  * which strategies / markets / timeframes ("arms") have a real edge
+  * which UTC sessions (4h blocks) to skip and which to press
+  * how much to risk per strategy (0.4x - 1.5x of the base risk, never above
+    the user's own max risk %)
+  * (optional) which single strategy to run - auto-adapt, paper/demo only
+
+Safety rails: nothing changes until there is enough data (thresholds below);
+the user's risk caps, daily-loss limit and quantity are never touched;
+exploration of untested strategies happens on paper/demo accounts only.
+
+Everything is persisted in SQLite (brain.db) and compiled into a readable
+brain.json next to it.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+log = logging.getLogger("brain")
+
+SCHEMA_VERSION = 2
+SESSION_HOURS = 4                      # session block length (UTC)
+MIN_ARM_TRADES_FOR_SCALE = 20          # n needed before an arm changes risk
+MIN_SESSION_TRADES = 25                # n needed before a session is skipped
+MIN_SESSION_TRADES_SCALE = 15          # n needed before a session scales risk
+
+# Prior win-rate guesses per mode (my estimates - the brain replaces them with
+# real data as trades accumulate). Used to rank untested strategies.
+PRIOR_WR: dict[str, float] = {
+    "rsi2_reversion": 0.60, "cum_rsi2_reversion": 0.60, "double_seven_reversion": 0.58,
+    "williams_r_reversion": 0.58, "three_bar_pullback": 0.57,
+    "call_wall_rejection": 0.58, "put_wall_bounce": 0.58, "gex_wall_breakout": 0.45,
+    "gamma_flip_regime": 0.56, "iv_wall_fade": 0.62, "value_area_reentry": 0.62,
+    "poc_magnet": 0.62, "orderflow_delta_divergence": 0.56,
+    "orderflow_stacked_imbalance": 0.50, "confluence_master": 0.67,
+    "rapid_fire_sar": 0.48, "rapid_fire_pullback": 0.58, "vwap_gamma_fade": 0.62,
+    "orb_ma_trend": 0.45,
+}
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "adapt": True,                 # risk scaling + session skipping + benching (data-gated)
+    "brain_auto": False,           # auto-switch the single running strategy
+    "review_every": 10,
+    "min_trades": 30,
+    "trial_trades": 25,
+    "last_review_count": 0,
+    "last_mode_change_id": 0,
+    "benched": {},                 # "mode|symbol" -> until ts
+    "blocked_sessions": {},        # "block" -> until ts
+    "fees": {},                    # cost overrides (see costs.py)
+    "fee_gate_x": 1.5,             # skip entries that cannot clear x * round-trip cost (0 = off)
+    "auto_levels": False,
+    "level_refresh_min": 10,
+    "iv_anchor": {},
+    "latest_levels": {},
+    "last_levels_ts": 0.0,
+    "levels_error": "",
+    "allout": {
+        "min_rr": 1.5,
+        "paper_balance": 10000.0,
+        "on": False,
+        "style": "rapid",          # rapid = stop-and-reverse + fast setups | classic = every strategy
+        "trail": True,             # False = fixed stop at entry (no ratchet), flips still happen
+        "slots": 1,                # how many markets AllOut may hold at once (1 = one at a time)
+        "timezone": "",            # "" = follow the machine the bot runs on; else IANA name or offset
+        "exec": "account",         # account = real orders on the ACTIVE account (demo or live) | paper = simulate only
+        "scope": "all",            # all | crypto | fx | indices | metals | energy | futures | custom
+        "symbols": [],
+        "timeframes": [5, 15, 30, 60],
+    },
+    "last_advice_hash": "",
+}
+
+
+# ------------------------------------------------------------------ maths ---
+
+def wilson(wins: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    if n <= 0:
+        return 0.0, 1.0
+    p = wins / n
+    denom = 1.0 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def prior_r(mode: str) -> float:
+    """Prior expectancy in R from the prior win rate (halved: costs + slippage)."""
+    return (2.0 * PRIOR_WR.get(mode, 0.5) - 1.0) * 0.5
+
+
+def group_stats(rows: list[dict[str, Any]], *, prior_wr: float = 0.5, k_prior: int = 20) -> dict[str, Any]:
+    n = len(rows)
+    if n == 0:
+        return {"n": 0, "wins": 0, "wr": 0.0, "wr_lo": 0.0, "wr_hi": 1.0, "proj_wr": prior_wr,
+                "exp_r": 0.0, "exp_lcb": None, "avg_win_r": 0.0, "avg_loss_r": 0.0, "payoff": None,
+                "pf": None, "net": 0.0, "fees": 0.0, "max_dd_r": 0.0, "recent_exp": 0.0}
+    rs = [float(r.get("r") or 0.0) for r in rows]
+    nets = [float(r.get("net") or 0.0) for r in rows]
+    wins = sum(1 for x in nets if x > 0)
+    mean = sum(rs) / n
+    lcb = None
+    if n > 1:
+        var = sum((x - mean) ** 2 for x in rs) / (n - 1)
+        lcb = mean - 1.28 * math.sqrt(var / n)
+    win_r = [x for x in rs if x > 0]
+    loss_r = [x for x in rs if x < 0]
+    avg_win = sum(win_r) / len(win_r) if win_r else 0.0
+    avg_loss = sum(loss_r) / len(loss_r) if loss_r else 0.0
+    pf = (sum(win_r) / abs(sum(loss_r))) if loss_r else None
+    peak = cum = max_dd = 0.0
+    for x in rs:
+        cum += x
+        peak = max(peak, cum)
+        max_dd = max(max_dd, peak - cum)
+    lo, hi = wilson(wins, n)
+    recent = rs[-20:]
+    return {
+        "n": n, "wins": wins, "wr": wins / n, "wr_lo": lo, "wr_hi": hi,
+        "proj_wr": (prior_wr * k_prior + wins) / (k_prior + n),
+        "exp_r": mean, "exp_lcb": lcb, "avg_win_r": avg_win, "avg_loss_r": avg_loss,
+        "payoff": (avg_win / abs(avg_loss)) if avg_loss else None,
+        "pf": pf, "net": sum(nets), "fees": sum(float(r.get("fees") or 0.0) for r in rows),
+        "max_dd_r": max_dd, "recent_exp": sum(recent) / len(recent),
+    }
+
+
+def shrunk_r(stats: dict[str, Any], mode: str, k: int = 15) -> float:
+    """Expectancy (R) shrunk toward the prior for the mode - robust for small n."""
+    n = stats["n"]
+    return (n * stats["exp_r"] + k * prior_r(mode)) / (n + k)
+
+
+# ------------------------------------------------------------------ brain ---
+
+class Brain:
+    _instances: dict[str, "Brain"] = {}
+    _inst_lock = threading.Lock()
+    # Registered by the Telegram layer: preset table + applier (avoids import cycles).
+    _presets: dict[str, dict[str, Any]] = {}
+    _apply_preset: Callable[[Any, dict[str, Any]], None] | None = None
+
+    @classmethod
+    def for_store(cls, store: Any) -> "Brain":
+        base = Path(getattr(store, "_db_path", Path("./data/bot.db"))).parent
+        path = base / "brain.db"
+        key = str(path.resolve())
+        with cls._inst_lock:
+            if key not in cls._instances:
+                cls._instances[key] = cls(path)
+            return cls._instances[key]
+
+    @classmethod
+    def configure_presets(cls, presets: dict[str, dict[str, Any]], applier: Callable[[Any, dict[str, Any]], None]) -> None:
+        cls._presets = presets
+        cls._apply_preset = applier
+
+    def __init__(self, path: Path) -> None:
+        self._path = Path(path)
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._json_path = self._path.parent / "brain.json"
+        self._lock = threading.RLock()
+        self._cache: dict[Any, tuple[float, Any]] = {}
+        self._init_db()
+
+    # ----- storage ---------------------------------------------------------
+    def _conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._path, timeout=15)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._conn() as c:
+            c.execute(
+                """CREATE TABLE IF NOT EXISTS trades(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+                    opened_at REAL, closed_at REAL NOT NULL, symbol TEXT, broker TEXT,
+                    is_paper INTEGER, mode TEXT, tf INTEGER, side INTEGER, qty REAL,
+                    entry REAL, exit REAL, gross REAL, fees REAL, net REAL, risk_money REAL,
+                    r REAL, exit_reason TEXT, quality REAL, risk_mult REAL, hour INTEGER,
+                    block INTEGER, levels_set INTEGER, allout INTEGER, note TEXT)"""
+            )
+            # executed = 1 when orders were really sent to a broker account (demo or live);
+            # 0 = simulated fill. Old rows predate real AllOut execution, so 0 is correct.
+            if "executed" not in {row[1] for row in c.execute("PRAGMA table_info(trades)")}:
+                c.execute("ALTER TABLE trades ADD COLUMN executed INTEGER DEFAULT 0")
+            c.execute("CREATE INDEX IF NOT EXISTS ix_trades_user ON trades(user_id, closed_at)")
+            c.execute("CREATE TABLE IF NOT EXISTS settings(user_id INTEGER PRIMARY KEY, json TEXT NOT NULL)")
+            c.execute(
+                """CREATE TABLE IF NOT EXISTS decisions(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, ts REAL, kind TEXT, detail TEXT)"""
+            )
+
+    # ----- settings --------------------------------------------------------
+    def settings(self, user_id: int) -> dict[str, Any]:
+        with self._lock:
+            with self._conn() as c:
+                row = c.execute("SELECT json FROM settings WHERE user_id=?", (user_id,)).fetchone()
+            stored = json.loads(row["json"]) if row else {}
+        merged = json.loads(json.dumps(DEFAULT_SETTINGS))
+        for key, value in stored.items():
+            if isinstance(value, dict) and isinstance(merged.get(key), dict):
+                merged[key].update(value)
+            else:
+                merged[key] = value
+        return merged
+
+    def update_settings(self, user_id: int, patch: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            current = self.settings(user_id)
+            for key, value in patch.items():
+                if isinstance(value, dict) and isinstance(current.get(key), dict) and key not in {
+                    "benched", "blocked_sessions", "latest_levels", "iv_anchor", "fees"
+                }:
+                    current[key].update(value)
+                else:
+                    current[key] = value
+            with self._conn() as c:
+                c.execute(
+                    "INSERT INTO settings(user_id, json) VALUES(?, ?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET json=excluded.json",
+                    (user_id, json.dumps(current)),
+                )
+            self._cache.pop(("settings", user_id), None)
+        return current
+
+    def users_with_background_work(self) -> list[int]:
+        out: list[int] = []
+        with self._conn() as c:
+            rows = c.execute("SELECT user_id, json FROM settings").fetchall()
+        for row in rows:
+            try:
+                s = json.loads(row["json"])
+            except ValueError:
+                continue
+            if s.get("auto_levels") or s.get("brain_auto") or (s.get("allout") or {}).get("on") or s.get("adapt", True):
+                out.append(int(row["user_id"]))
+        return out
+
+    def _settings_cached(self, user_id: int, ttl: float = 3.0) -> dict[str, Any]:
+        key = ("settings", user_id)
+        hit = self._cache.get(key)
+        now = time.time()
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+        value = self.settings(user_id)
+        self._cache[key] = (now, value)
+        return value
+
+    # ----- trades ----------------------------------------------------------
+    def record_trade(self, **t: Any) -> int:
+        closed = float(t.get("closed_at") or time.time())
+        hour = int(time.gmtime(float(t.get("opened_at") or closed)).tm_hour)
+        net = float(t.get("net", float(t.get("gross", 0.0)) - float(t.get("fees", 0.0))))
+        risk = float(t.get("risk_money") or 0.0)
+        r = float(t["r"]) if t.get("r") is not None else (net / risk if risk > 0 else 0.0)
+        with self._lock, self._conn() as c:
+            cur = c.execute(
+                """INSERT INTO trades(user_id, opened_at, closed_at, symbol, broker, is_paper, mode, tf,
+                    side, qty, entry, exit, gross, fees, net, risk_money, r, exit_reason, quality,
+                    risk_mult, hour, block, levels_set, allout, note, executed)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    int(t["user_id"]), t.get("opened_at"), closed, t.get("symbol"), t.get("broker"),
+                    1 if t.get("is_paper") else 0, t.get("mode"), int(t.get("tf") or 0),
+                    int(t.get("side") or 0), float(t.get("qty") or 0.0), float(t.get("entry") or 0.0),
+                    float(t.get("exit") or 0.0), float(t.get("gross") or 0.0), float(t.get("fees") or 0.0),
+                    net, risk, r, t.get("exit_reason") or "", float(t.get("quality") or 0.0),
+                    float(t.get("risk_mult") or 1.0), hour, hour // SESSION_HOURS,
+                    1 if t.get("levels_set") else 0, 1 if t.get("allout") else 0, (t.get("note") or "")[:200],
+                    1 if t.get("executed") else 0,
+                ),
+            )
+            self._cache = {k: v for k, v in self._cache.items() if k[0] == "settings"}
+            return int(cur.lastrowid)
+
+    def trades(self, user_id: int, *, symbol: str | None = None, since_id: int = 0) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM trades WHERE user_id=? AND id>?"
+        args: list[Any] = [user_id, since_id]
+        if symbol:
+            sql += " AND symbol=?"
+            args.append(symbol)
+        sql += " ORDER BY closed_at ASC, id ASC"
+        with self._conn() as c:
+            return [dict(r) for r in c.execute(sql, args).fetchall()]
+
+    def count_trades(self, user_id: int) -> int:
+        with self._conn() as c:
+            return int(c.execute("SELECT COUNT(*) FROM trades WHERE user_id=?", (user_id,)).fetchone()[0])
+
+    def max_trade_id(self, user_id: int) -> int:
+        with self._conn() as c:
+            return int(c.execute("SELECT COALESCE(MAX(id),0) FROM trades WHERE user_id=?", (user_id,)).fetchone()[0])
+
+    # ----- analytics -------------------------------------------------------
+    def _grouped(self, user_id: int, *, paper_scan: bool | str | None = None) -> dict[str, Any]:
+        """Cached grouped stats: arms (mode,symbol,tf), modes, sessions, symbols."""
+        key = ("grouped", user_id, paper_scan)
+        hit = self._cache.get(key)
+        now = time.time()
+        if hit and now - hit[0] < 20.0:
+            return hit[1]
+        rows = self.trades(user_id)
+        if paper_scan == "real":      # AllOut orders really sent to a demo/live account
+            rows = [r for r in rows if r["allout"] and r.get("executed")]
+        elif paper_scan is True:      # AllOut simulated fills
+            rows = [r for r in rows if r["allout"] and r["is_paper"] and not r.get("executed")]
+        elif paper_scan is False:
+            rows = [r for r in rows if not r["allout"]]
+        buckets: dict[str, dict[Any, list[dict[str, Any]]]] = {"arm": {}, "mode_sym": {}, "mode": {}, "session": {}, "sess_sym": {}, "symbol": {}}
+        for r in rows:
+            mode, sym, tf, blk = r["mode"], r["symbol"], r["tf"], r["block"]
+            buckets["arm"].setdefault((mode, sym, tf), []).append(r)
+            buckets["mode_sym"].setdefault((mode, sym), []).append(r)
+            buckets["mode"].setdefault(mode, []).append(r)
+            buckets["session"].setdefault(blk, []).append(r)
+            buckets["sess_sym"].setdefault((sym, blk), []).append(r)
+            buckets["symbol"].setdefault(sym, []).append(r)
+        data = {
+            kind: {k: group_stats(v, prior_wr=PRIOR_WR.get(k if isinstance(k, str) else (k[0] if kind in {"arm", "mode_sym"} else ""), 0.5))
+                   for k, v in groups.items()}
+            for kind, groups in buckets.items()
+        }
+        data["rows"] = len(rows)
+        self._cache[key] = (now, data)
+        return data
+
+    def paper_totals(self, user_id: int, day_start: float, scope: str = "sim") -> tuple[float, float, int, float]:
+        """AllOut ledger for one execution scope: sim (simulated), demo or live (real orders).
+
+        Scopes never mix, so a live daily-loss limit only counts live trades.
+        """
+        where = {
+            "sim": "allout=1 AND COALESCE(executed,0)=0 AND is_paper=1",
+            "demo": "allout=1 AND executed=1 AND is_paper=1",
+            "live": "allout=1 AND executed=1 AND is_paper=0",
+        }[scope]
+        with self._conn() as c:
+            row = c.execute(
+                f"""SELECT COALESCE(SUM(CASE WHEN closed_at >= ? THEN net ELSE 0 END), 0),
+                          COALESCE(SUM(CASE WHEN closed_at >= ? THEN fees ELSE 0 END), 0),
+                          COUNT(CASE WHEN COALESCE(opened_at, closed_at) >= ? THEN 1 END),
+                          COALESCE(SUM(net), 0)
+                   FROM trades WHERE user_id=? AND {where}""",
+                (day_start, day_start, day_start, user_id),
+            ).fetchone()
+        return float(row[0]), float(row[1]), int(row[2]), float(row[3])
+
+    def paper_rank(self, user_id: int, symbol: str, mode: str, tf: int,
+                   hour: int, scan: bool | str = True) -> tuple[float | None, float, str]:
+        """Rank only this scanner's net fills (simulated, or "real" account fills), using neutral priors."""
+        if not self._settings_cached(user_id).get("adapt", True):
+            return 0.0, 1.0, "adapt off"
+        grouped = self._grouped(user_id, paper_scan=scan)
+        arm = grouped["arm"].get((mode, symbol, tf))
+        market_mode = grouped["mode_sym"].get((mode, symbol))
+        session = grouped["sess_sym"].get((symbol, hour // SESSION_HOURS))
+        source = arm if arm and arm["n"] >= 12 else market_mode
+        if session and session["n"] >= MIN_SESSION_TRADES and session["exp_r"] < -0.15 and session["recent_exp"] < -0.10:
+            return None, 0.0, f"{symbol}: weak {hour // SESSION_HOURS * SESSION_HOURS:02d} UTC block."
+        if source and source["n"] >= MIN_ARM_TRADES_FOR_SCALE and source["exp_r"] < -0.15 and source["recent_exp"] < -0.10:
+            return None, 0.0, f"{symbol} {mode}: negative net paper expectancy."
+        n = arm["n"] if arm else 0
+        mean = source["exp_r"] * source["n"] / (source["n"] + 20) if source else 0.0
+        explore = min(0.25, 0.10 * math.sqrt(math.log(grouped["rows"] + 2) / (n + 1)))
+        mult = 0.5 if not source or source["n"] < MIN_ARM_TRADES_FOR_SCALE else max(0.5, min(1.4, 1 + mean))
+        if session and session["n"] >= MIN_SESSION_TRADES_SCALE:
+            mult *= max(0.6, min(1.25, 1 + session["exp_r"] * 0.5))
+        return mean + explore, max(0.35, min(1.5, mult)), ""
+
+    def arm_score(self, user_id: int, symbol: str, mode: str, tf: int) -> float:
+        """Expected net R for an arm: arm data if present, else mode+symbol, else the prior."""
+        g = self._grouped(user_id)
+        st = g["arm"].get((mode, symbol, tf))
+        if st and st["n"] >= 8:
+            return shrunk_r(st, mode)
+        st = g["mode_sym"].get((mode, symbol))
+        if st and st["n"] >= 8:
+            return shrunk_r(st, mode)
+        return prior_r(mode)
+
+    def risk_multiplier(self, user_id: int, symbol: str, mode: str, tf: int, hour: int) -> tuple[float, str]:
+        """(multiplier, reason). 1.0 until there is enough data."""
+        s = self._settings_cached(user_id)
+        if not s.get("adapt", True):
+            return 1.0, "adapt off"
+        g = self._grouped(user_id, paper_scan=False)
+        m_arm, why = 1.0, []
+        st = g["arm"].get((mode, symbol, tf))
+        if not st or st["n"] < MIN_ARM_TRADES_FOR_SCALE:
+            st = g["mode_sym"].get((mode, symbol))
+        if st and st["n"] >= MIN_ARM_TRADES_FOR_SCALE:
+            m_arm = max(0.5, min(1.5, 1.0 + 1.5 * shrunk_r(st, mode)))
+            why.append(f"strategy {m_arm:.2f}x")
+        m_sess = 1.0
+        ss = g["sess_sym"].get((symbol, hour // SESSION_HOURS))
+        if ss and ss["n"] >= MIN_SESSION_TRADES_SCALE:
+            m_sess = max(0.6, min(1.3, 1.0 + 1.5 * ss["exp_r"]))
+            why.append(f"session {m_sess:.2f}x")
+        return max(0.4, min(1.5, m_arm * m_sess)), ", ".join(why) or "learning"
+
+    def entry_allowed(self, user_id: int, symbol: str, mode: str, hour: int) -> tuple[bool, str]:
+        s = self._settings_cached(user_id)
+        if not s.get("adapt", True):
+            return True, ""
+        now = time.time()
+        if float(s["benched"].get(f"{mode}|{symbol}", 0)) > now:
+            return False, f"{mode} benched on {symbol}"
+        if float(s["blocked_sessions"].get(f"{symbol}|{hour // SESSION_HOURS}", 0)) > now:
+            return False, f"session {hour // SESSION_HOURS * SESSION_HOURS:02d}-{hour // SESSION_HOURS * SESSION_HOURS + SESSION_HOURS:02d} UTC skipped on {symbol}"
+        return True, ""
+
+    # ----- decisions log ---------------------------------------------------
+    def log_decision(self, user_id: int, kind: str, detail: str) -> None:
+        with self._lock, self._conn() as c:
+            c.execute("INSERT INTO decisions(user_id, ts, kind, detail) VALUES(?,?,?,?)", (user_id, time.time(), kind, detail))
+
+    def decisions(self, user_id: int, limit: int = 8) -> list[dict[str, Any]]:
+        with self._conn() as c:
+            rows = c.execute("SELECT * FROM decisions WHERE user_id=? ORDER BY id DESC LIMIT ?", (user_id, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    # ----- review (learning -> decisions) -----------------------------------
+    def review(self, user_id: int, ctx: dict[str, Any]) -> dict[str, Any]:
+        """Evaluate stats and return recommended actions. Does not apply them."""
+        s = self.settings(user_id)
+        min_t, trial = int(s["min_trades"]), int(s["trial_trades"])
+        symbol, cur_mode = ctx["symbol"], ctx["mode"]
+        is_paper = bool(ctx.get("is_paper"))
+        now = time.time()
+        rows = [r for r in self.trades(user_id, symbol=symbol) if not r["allout"]]
+        by_mode: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            by_mode.setdefault(r["mode"], []).append(r)
+        stats = {m: group_stats(v, prior_wr=PRIOR_WR.get(m, 0.5)) for m, v in by_mode.items()}
+        benched = {k for k, v in s["benched"].items() if float(v) > now}
+        actions: list[dict[str, Any]] = []
+
+        # 1) bench a clear loser
+        cur = stats.get(cur_mode)
+        bench_now = False
+        if cur:
+            if cur["n"] >= min_t and cur["exp_lcb"] is not None and cur["exp_lcb"] < 0 and cur["recent_exp"] < 0:
+                bench_now = True
+                reason = f"net {cur['exp_r']:+.2f}R/trade (LCB {cur['exp_lcb']:+.2f}) over {cur['n']} trades"
+            elif cur["n"] >= 15 and cur["exp_r"] < -0.4:
+                bench_now = True
+                reason = f"losing {cur['exp_r']:+.2f}R/trade over {cur['n']} trades"
+            if bench_now:
+                actions.append({"kind": "bench", "mode": cur_mode, "symbol": symbol, "days": 7, "reason": reason})
+
+        # 2) pick the best strategy
+        pool = [m for m in ctx.get("available_modes", []) if f"{m}|{symbol}" not in benched and not (bench_now and m == cur_mode)]
+        since_change = sum(1 for r in rows if r["id"] > int(s["last_mode_change_id"]) and r["mode"] == cur_mode)
+        need_switch = bench_now or f"{cur_mode}|{symbol}" in benched
+        best: str | None = None
+        why = ""
+        if is_paper and pool:
+            total_n = sum(st["n"] for st in stats.values())
+            def score(m: str) -> float:
+                st = stats.get(m) or group_stats([], prior_wr=PRIOR_WR.get(m, 0.5))
+                return shrunk_r(st, m) + 0.25 * math.sqrt(math.log(total_n + 2) / (st["n"] + 1))
+            best = max(pool, key=score)
+            why = "exploring/exploiting by expected net R (paper)"
+            if best != cur_mode and not (need_switch or since_change >= trial):
+                best = None
+        else:
+            proven = [m for m in pool if stats.get(m) and stats[m]["n"] >= min_t and (stats[m]["exp_lcb"] or -1) > 0]
+            if proven and (need_switch or cur_mode not in proven):
+                best = max(proven, key=lambda m: stats[m]["exp_lcb"] or -9)
+                why = "best proven net edge (live: no exploration)"
+        if best and best != cur_mode:
+            st = stats.get(best)
+            detail = (f"n={st['n']} E={st['exp_r']:+.2f}R" if st else "untested - ranked by prior")
+            actions.append({"kind": "switch_mode", "mode": best, "symbol": symbol, "reason": f"{why}; {detail}"})
+        elif need_switch and not best:
+            actions.append({"kind": "advice", "reason": f"{cur_mode} is underperforming and no proven alternative exists - keep paper testing."})
+
+        # 3) sessions to skip (per symbol, across modes)
+        sess: dict[int, list[dict[str, Any]]] = {}
+        for r in rows:
+            sess.setdefault(r["block"], []).append(r)
+        for blk, v in sess.items():
+            st = group_stats(v)
+            key = f"{symbol}|{blk}"
+            if st["n"] >= MIN_SESSION_TRADES and st["exp_lcb"] is not None and st["exp_lcb"] < 0 and st["exp_r"] < -0.1:
+                if float(s["blocked_sessions"].get(key, 0)) < now:
+                    actions.append({"kind": "block_session", "symbol": symbol, "block": blk, "days": 14,
+                                    "reason": f"{blk * SESSION_HOURS:02d}-{blk * SESSION_HOURS + SESSION_HOURS:02d} UTC: {st['exp_r']:+.2f}R/trade over {st['n']} trades"})
+        return {"actions": actions, "stats": stats}
+
+    def apply_actions(self, store: Any, user_id: int, actions: list[dict[str, Any]]) -> list[str]:
+        """Apply review actions. Returns human-readable lines of what changed."""
+        done: list[str] = []
+        for a in actions:
+            kind = a["kind"]
+            if kind == "bench":
+                s = self.settings(user_id)
+                s["benched"][f"{a['mode']}|{a['symbol']}"] = time.time() + a["days"] * 86400
+                self.update_settings(user_id, {"benched": s["benched"]})
+                done.append(f"Benched {a['mode']} on {a['symbol']} for {a['days']}d ({a['reason']})")
+            elif kind == "block_session":
+                s = self.settings(user_id)
+                s["blocked_sessions"][f"{a['symbol']}|{a['block']}"] = time.time() + a["days"] * 86400
+                self.update_settings(user_id, {"blocked_sessions": s["blocked_sessions"]})
+                done.append(f"Skipping {a['reason']} for {a['days']}d")
+            elif kind == "switch_mode":
+                if self._switch_mode(store, user_id, a["mode"]):
+                    self.update_settings(user_id, {"last_mode_change_id": self.max_trade_id(user_id)})
+                    done.append(f"Switched strategy to {a['mode']} ({a['reason']})")
+            else:
+                continue
+            self.log_decision(user_id, kind, done[-1] if done else a.get("reason", ""))
+        self._cache.clear()
+        return done
+
+    def _switch_mode(self, store: Any, user_id: int, mode: str) -> bool:
+        config = store.get_user_config(user_id)
+        if config is None:
+            return False
+        st = config.strategy
+        keep = {k: getattr(st, k) for k in (
+            "quantity", "min_risk_percent", "max_risk_percent", "max_daily_loss",
+            "max_trades_per_session", "max_position_size_multiplier", "symbol",
+            "gex_call_wall", "gex_put_wall", "gex_flip", "iv_upper", "iv_lower")}
+        preset = next((p for k, p in self._presets.items() if k == mode), None) or next(
+            (p for p in self._presets.values() if p.get("strategy_mode") == mode), None)
+        if preset and self._apply_preset:
+            self._apply_preset(st, preset)
+        st.strategy_mode = mode
+        for k, v in keep.items():
+            setattr(st, k, v)
+        store.save_user_config(user_id, config)
+        return True
+
+    # ----- reports ---------------------------------------------------------
+    def leaderboard(self, user_id: int, symbol: str | None = None, limit: int = 8) -> list[dict[str, Any]]:
+        g = self._grouped(user_id)
+        out = []
+        for (mode, sym, tf), st in g["arm"].items():
+            if symbol and sym != symbol:
+                continue
+            out.append({"mode": mode, "symbol": sym, "tf": tf, "score": shrunk_r(st, mode), **st})
+        out.sort(key=lambda x: x["score"], reverse=True)
+        return out[:limit]
+
+    def session_report(self, user_id: int, symbol: str | None = None) -> list[dict[str, Any]]:
+        g = self._grouped(user_id)
+        out = []
+        for blk in range(24 // SESSION_HOURS):
+            if symbol:
+                st = g["sess_sym"].get((symbol, blk))
+            else:
+                st = g["session"].get(blk)
+            if not st or st["n"] == 0:
+                continue
+            verdict = "neutral"
+            if st["n"] >= MIN_SESSION_TRADES and st["exp_lcb"] is not None and st["exp_lcb"] < 0 and st["exp_r"] < -0.1:
+                verdict = "skip"
+            elif st["n"] >= MIN_SESSION_TRADES_SCALE and st["exp_r"] > 0.1:
+                verdict = "press"
+            out.append({"block": blk, "label": f"{blk * SESSION_HOURS:02d}-{blk * SESSION_HOURS + SESSION_HOURS:02d} UTC",
+                        "verdict": verdict, **st})
+        return out
+
+    def export_user(self, user_id: int) -> dict[str, Any]:
+        s = self.settings(user_id)
+        g = self._grouped(user_id)
+        arms = [{"mode": m, "symbol": sy, "tf": tf, "score_r": round(shrunk_r(st, m), 4), **_round(st)}
+                for (m, sy, tf), st in sorted(g["arm"].items(), key=lambda kv: -shrunk_r(kv[1], kv[0][0]))]
+        return {
+            "schema": SCHEMA_VERSION,
+            "generated_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
+            "trades_logged": g["rows"],
+            "settings": {k: s[k] for k in ("adapt", "brain_auto", "fee_gate_x", "fees", "allout", "auto_levels")},
+            "by_strategy": {m: _round(st) for m, st in g["mode"].items()},
+            "by_market": {m: _round(st) for m, st in g["symbol"].items()},
+            "by_arm_ranked": arms,
+            "by_session_utc": {f"{b * SESSION_HOURS:02d}-{b * SESSION_HOURS + SESSION_HOURS:02d}": _round(st) for b, st in sorted(g["session"].items())},
+            "benched": {k: v for k, v in s["benched"].items() if float(v) > time.time()},
+            "skipped_sessions": {k: v for k, v in s["blocked_sessions"].items() if float(v) > time.time()},
+            "recent_decisions": [{"ts": d["ts"], "kind": d["kind"], "detail": d["detail"]} for d in self.decisions(user_id, 25)],
+            "note": "All figures are NET of estimated commissions/spread, in R-multiples (profit / planned risk).",
+        }
+
+    def compile_to_file(self) -> Path:
+        with self._conn() as c:
+            users = [int(r[0]) for r in c.execute("SELECT DISTINCT user_id FROM trades").fetchall()]
+        payload = {"schema": SCHEMA_VERSION, "users": {str(u): self.export_user(u) for u in users}}
+        tmp = self._json_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+        os.replace(tmp, self._json_path)
+        return self._json_path
+
+    def reset_user(self, user_id: int) -> None:
+        with self._lock, self._conn() as c:
+            c.execute("DELETE FROM trades WHERE user_id=?", (user_id,))
+            c.execute("DELETE FROM decisions WHERE user_id=?", (user_id,))
+        self.update_settings(user_id, {"benched": {}, "blocked_sessions": {}, "last_mode_change_id": 0, "last_review_count": 0})
+        self._cache.clear()
+
+
+def _round(st: dict[str, Any]) -> dict[str, Any]:
+    return {k: (round(v, 4) if isinstance(v, float) else v) for k, v in st.items()}
+
+
+def is_paper_config(config: Any) -> bool:
+    if config is None:
+        return False
+    if str(getattr(config, "broker", "")).lower() == "crypto_paper":
+        return True
+    creds = getattr(config, "credentials", None) or {}
+    envs = {str(creds.get(k, "")).lower() for k in ("environment", "selected_environment")}
+    return "demo" in envs and "live" not in envs

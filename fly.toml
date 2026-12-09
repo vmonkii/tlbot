@@ -1,0 +1,47 @@
+# =====================================================================
+# Fly.io deployment config — FREE TIER, NO CREDIT CARD on small machines
+# =====================================================================
+# Free allowance: 3 shared-cpu-1x machines with 256MB RAM each, 3GB volume
+# This bot uses ~50MB RAM so it fits easily in the free tier.
+#
+# Deploy:
+#   1. Install flyctl:  curl -L https://fly.io/install.sh | sh
+#   2. Login:           fly auth signup    (no card required for free tier)
+#   3. Launch:          fly launch         (accept defaults, picks up this file)
+#   4. Set secrets:     fly secrets set TELEGRAM_BOT_TOKEN=xxx CREDENTIAL_ENCRYPTION_KEY=yyy
+#   5. Create volume:   fly volumes create bot_data --size 1 --region <your-region>
+#   6. Deploy:          fly deploy
+# =====================================================================
+
+app = "telegram-trading-bot"          # change to your unique app name
+primary_region = "iad"                # change to your closest region (iad/lax/lhr/sin/etc.)
+kill_signal = "SIGINT"
+kill_timeout = 30
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  STORAGE_PATH = "/app/data/bot.db"
+  PYTHONUNBUFFERED = "1"
+
+# Persistent storage for the SQLite DB (configs survive restarts/redeploys)
+[mounts]
+  source = "bot_data"
+  destination = "/app/data"
+
+# Smallest free machine
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+  cpu_kind = "shared"
+  cpus = 1
+
+# This is a worker (no HTTP), so no [http_service] block.
+# Fly will keep the machine running 24/7 because there's no auto-stop policy.
+[[services]]
+  internal_port = 8080
+  protocol = "tcp"
+  auto_stop_machines = false        # CRITICAL: stay on 24/7
+  auto_start_machines = true
+  min_machines_running = 1
