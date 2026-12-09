@@ -1,0 +1,319 @@
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+
+ENV_TO_BASE_URL = {
+    "live": "https://live.tradovateapi.com/v1",
+    "demo": "https://demo.tradovateapi.com/v1",
+}
+SUPPORTED_BROKERS = {
+    "tradovate",
+    "tradelocker",
+    "ninjatrader",
+    "crypto_paper",
+}
+SUPPORTED_STRATEGY_MODES = {
+    "ema_cross_sma_filter",
+    "supertrend_flip_sma_filter",
+    "ema_rsi_momentum",
+    "ema_retest_continuation",
+    "breakout_sma_momentum",
+    "liquidity_sweep_reversal",
+    "order_block_reversal",
+    "bollinger_mean_revert",
+    "macd_trend_pullback",
+    "donchian_breakout",
+    "vwap_reversion",
+    "engulfing_reversal",
+    # --- High-win-rate mean-reversion family (publicly claimed 65%+ WR) ---
+    "rsi2_reversion",
+    "cum_rsi2_reversion",
+    "double_seven_reversion",
+    "williams_r_reversion",
+    "three_bar_pullback",
+    # --- Options-level / profile / order-flow family ---
+    "call_wall_rejection",
+    "put_wall_bounce",
+    "gex_wall_breakout",
+    "gamma_flip_regime",
+    "iv_wall_fade",
+    "value_area_reentry",
+    "poc_magnet",
+    "orderflow_delta_divergence",
+    "orderflow_stacked_imbalance",
+    "confluence_master",
+    # --- "Rapid fire" / session strategies (from the reference videos) ---
+    "rapid_fire_sar",
+    "rapid_fire_pullback",
+    "vwap_gamma_fade",
+    "orb_ma_trend",
+    # --- Always-in stop-and-reverse (the reference videos, implemented directly) ---
+    "rapid_trend_flip",
+}
+
+# Modes that are "always in the market": they emit a direction on every bar and
+# exit only through the trailing stop, which flips the position on the hit.
+ALWAYS_IN_MODES = frozenset({"rapid_trend_flip"})
+
+def _to_bool(value: Any, *, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "y", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "n", "off"}:
+            return False
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return default
+
+
+@dataclass
+class TradovateCredentials:
+    name: str
+    password: str
+    app_id: str
+    cid: str
+    sec: str
+    environment: str = "live"
+    app_version: str = "1.0.0"
+    device_id: str = ""
+
+    @property
+    def base_url(self) -> str:
+        return ENV_TO_BASE_URL.get(self.environment.lower(), ENV_TO_BASE_URL["live"])
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "TradovateCredentials":
+        return cls(
+            name=str(raw.get("name", "")),
+            password=str(raw.get("password", "")),
+            app_id=str(raw.get("app_id", "")),
+            cid=str(raw.get("cid", "")),
+            sec=str(raw.get("sec", "")),
+            environment=str(raw.get("environment", "live")),
+            app_version=str(raw.get("app_version", "1.0.0")),
+            device_id=str(raw.get("device_id", "")),
+        )
+
+
+@dataclass
+class StrategySettings:
+    symbol: str = "MESM6"
+    quantity: float = 1.0
+    strategy_mode: str = "ema_cross_sma_filter"
+    ema_fast_period: int = 5
+    ema_slow_period: int = 10
+    sma_period: int = 100
+    supertrend_atr_period: int = 10
+    supertrend_multiplier: float = 1.5
+    supertrend_use_wilder: bool = True
+    timeframe_seconds: int = 3
+    min_risk_percent: float = 1.0
+    max_risk_percent: float = 5.0
+    max_position_size_multiplier: float = 5.0
+    account_balance_refresh_seconds: float = 15.0
+    cooldown_seconds: int = 1
+    max_trades_per_session: int = 120
+    max_daily_loss: float = 300.0
+    stop_loss_points: float = 10.0
+    take_profit_points: float = 20.0
+    trailing_stop_points: float = 0.0
+    trailing_activation_points: float = 0.0
+    trailing_lock_in_points: float = 1.0
+    poll_interval_seconds: float = 0.2
+    # New: asset class hint (crypto/fx/indices/metals/energy/futures).
+    asset_class: str = "futures"
+    # New: advanced-setup tuning knobs (sweep, bollinger, macd, donchian).
+    swing_lookback: int = 20
+    bollinger_period: int = 20
+    bollinger_std: float = 2.0
+    macd_fast: int = 12
+    macd_slow: int = 26
+    macd_signal: int = 9
+    donchian_period: int = 20
+    vwap_period: int = 30
+    # Key levels supplied by the user (0 = unset). GEX / IV levels come from
+    # an options-data tool (SpotGamma, Barchart, TradingView, Deribit, ...).
+    gex_call_wall: float = 0.0
+    gex_put_wall: float = 0.0
+    gex_flip: float = 0.0
+    iv_upper: float = 0.0
+    iv_lower: float = 0.0
+    level_tolerance_pct: float = 0.05
+    profile_lookback: int = 300
+    delta_lookback: int = 20
+    # Rapid-fire / session strategy knobs.
+    rapid_bars: int = 4              # micro-range length (bars) for rapid_fire_sar
+    orb_start_utc_min: int = -1      # session open in UTC minutes (-1 = auto by asset class)
+    orb_range_min: int = 15          # opening-range length in minutes
+    vwap_dev_sigma: float = 2.5      # deviation (sigma) that arms vwap_gamma_fade
+    # Always-in stop-and-reverse (rapid_trend_flip): the stop sits behind the
+    # best price at this distance and every hit flips the position.
+    flip_trail_atr: float = 1.0      # trailing distance in ATRs
+    flip_min_trail_ticks: float = 6.0    # never tighter than this many ticks
+    flip_max_trail_ticks: float = 40.0   # never wider than this many ticks
+    flip_fixed_qty: float = 0.0       # >0 = fixed size every flip (0 = risk %)
+    flip_use_trend_filter: bool = False  # True = trade only when EMA and Supertrend agree
+    # Margin-aware sizing: risk is taken off AVAILABLE margin and qty is capped to fit it.
+    margin_per_contract_override: float = 0.0   # 0 = broker value, else built-in table
+    margin_buffer: float = 0.95                 # use at most this share of free margin
+    risk_mode: str = "auto"                     # /risk: auto | usd | pct (per trade)
+    risk_value: float = 0.0
+    daily_loss_mode: str = "legacy"             # /risk daily: auto | usd | pct | legacy
+    daily_loss_value: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "StrategySettings":
+        raw_strategy_mode = str(raw.get("strategy_mode", "ema_cross_sma_filter")).lower()
+        strategy_mode = (
+            raw_strategy_mode
+            if raw_strategy_mode in SUPPORTED_STRATEGY_MODES
+            else "ema_cross_sma_filter"
+        )
+        return cls(
+            symbol=str(raw.get("symbol", "MESM6")),
+            quantity=float(raw.get("quantity", 1.0)),
+            strategy_mode=strategy_mode,
+            ema_fast_period=int(raw.get("ema_fast_period", 5)),
+            ema_slow_period=int(raw.get("ema_slow_period", 10)),
+            sma_period=int(raw.get("sma_period", 100)),
+            supertrend_atr_period=int(raw.get("supertrend_atr_period", 10)),
+            supertrend_multiplier=float(raw.get("supertrend_multiplier", 1.5)),
+            supertrend_use_wilder=_to_bool(
+                raw.get("supertrend_use_wilder", True),
+                default=True,
+            ),
+            timeframe_seconds=int(raw.get("timeframe_seconds", 3)),
+            min_risk_percent=float(raw.get("min_risk_percent", 1.0)),
+            max_risk_percent=float(raw.get("max_risk_percent", 5.0)),
+            max_position_size_multiplier=float(
+                raw.get("max_position_size_multiplier", 5.0)
+            ),
+            account_balance_refresh_seconds=float(
+                raw.get("account_balance_refresh_seconds", 15.0)
+            ),
+            cooldown_seconds=int(raw.get("cooldown_seconds", 1)),
+            max_trades_per_session=int(raw.get("max_trades_per_session", 120)),
+            max_daily_loss=float(raw.get("max_daily_loss", 300.0)),
+            stop_loss_points=float(raw.get("stop_loss_points", raw.get("stop_loss_percent", 10.0))),
+            take_profit_points=float(raw.get("take_profit_points", raw.get("take_profit_percent", 20.0))),
+            trailing_stop_points=float(raw.get("trailing_stop_points", raw.get("trailing_stop_percent", 0.0))),
+            trailing_activation_points=float(raw.get("trailing_activation_points", raw.get("trailing_activation_percent", 0.0))),
+            trailing_lock_in_points=float(raw.get("trailing_lock_in_points", raw.get("trailing_lock_in_percent", 1.0))),
+            poll_interval_seconds=float(raw.get("poll_interval_seconds", 0.2)),
+            asset_class=str(raw.get("asset_class", "futures")).lower() or "futures",
+            swing_lookback=int(raw.get("swing_lookback", 20)),
+            bollinger_period=int(raw.get("bollinger_period", 20)),
+            bollinger_std=float(raw.get("bollinger_std", 2.0)),
+            macd_fast=int(raw.get("macd_fast", 12)),
+            macd_slow=int(raw.get("macd_slow", 26)),
+            macd_signal=int(raw.get("macd_signal", 9)),
+            donchian_period=int(raw.get("donchian_period", 20)),
+            vwap_period=int(raw.get("vwap_period", 30)),
+            gex_call_wall=float(raw.get("gex_call_wall", 0.0)),
+            gex_put_wall=float(raw.get("gex_put_wall", 0.0)),
+            gex_flip=float(raw.get("gex_flip", 0.0)),
+            iv_upper=float(raw.get("iv_upper", 0.0)),
+            iv_lower=float(raw.get("iv_lower", 0.0)),
+            level_tolerance_pct=float(raw.get("level_tolerance_pct", 0.05)),
+            profile_lookback=int(raw.get("profile_lookback", 300)),
+            delta_lookback=int(raw.get("delta_lookback", 20)),
+            rapid_bars=int(raw.get("rapid_bars", 4)),
+            orb_start_utc_min=int(raw.get("orb_start_utc_min", -1)),
+            orb_range_min=int(raw.get("orb_range_min", 15)),
+            vwap_dev_sigma=float(raw.get("vwap_dev_sigma", 2.5)),
+            flip_trail_atr=float(raw.get("flip_trail_atr", 1.0)),
+            flip_min_trail_ticks=float(raw.get("flip_min_trail_ticks", 6.0)),
+            flip_max_trail_ticks=float(raw.get("flip_max_trail_ticks", 40.0)),
+            flip_fixed_qty=float(raw.get("flip_fixed_qty", 0.0)),
+            flip_use_trend_filter=_to_bool(raw.get("flip_use_trend_filter", False), default=False),
+            margin_per_contract_override=float(raw.get("margin_per_contract_override", 0.0)),
+            margin_buffer=float(raw.get("margin_buffer", 0.95)),
+            risk_mode=str(raw.get("risk_mode", "auto")),
+            risk_value=float(raw.get("risk_value", 0.0)),
+            daily_loss_mode=str(raw.get("daily_loss_mode", "legacy")),
+            daily_loss_value=float(raw.get("daily_loss_value", 0.0)),
+        )
+
+
+@dataclass
+class UserConfig:
+    broker: str = "tradovate"
+    credentials: dict[str, Any] | None = None
+    account_id: str | None = None
+    account_spec: str | None = None
+    strategy: StrategySettings = field(default_factory=StrategySettings)
+    enabled: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "broker": self.broker,
+            "credentials": self.credentials,
+            "account_id": self.account_id,
+            "account_spec": self.account_spec,
+            "strategy": self.strategy.to_dict(),
+            "enabled": self.enabled,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "UserConfig":
+        raw_broker = str(raw.get("broker", "tradovate")).lower()
+        if raw_broker in {"mt5", "metatrader", "metatrader5", "herofx", "hankotrade", "hankox"}:
+            broker = "tradelocker"
+        elif raw_broker in {"crypto", "paper", "binance", "binance_paper"}:
+            broker = "crypto_paper"
+        else:
+            broker = raw_broker if raw_broker in SUPPORTED_BROKERS else "tradovate"
+        raw_credentials = raw.get("credentials")
+        credentials: dict[str, Any] | None = None
+        if isinstance(raw_credentials, dict):
+            credentials = raw_credentials
+
+        account_id: str | None = None
+        if raw.get("account_id") is not None:
+            account_id = str(raw.get("account_id"))
+        return cls(
+            broker=broker,
+            credentials=credentials,
+            account_id=account_id,
+            account_spec=str(raw["account_spec"]) if raw.get("account_spec") is not None else None,
+            strategy=StrategySettings.from_dict(raw.get("strategy", {})),
+            enabled=bool(raw.get("enabled", False)),
+        )
+
+
+@dataclass
+class RuntimeState:
+    utc_day: str = ""
+    position_side: int = 0
+    position_qty: float = 0.0
+    entry_price: float = 0.0
+    entry_timestamp: float = 0.0
+    trade_count: int = 0
+    daily_realized_pnl: float = 0.0
+    last_entry_timestamp: float = 0.0
+    high_water_price: float = 0.0
+    low_water_price: float = 0.0
+    trailing_stop_price: float = 0.0
+    # Last stop-loss price we successfully pushed to the broker
+    # (server-side). Used by the engine to ratchet updates only when
+    # the trail actually improves — prevents modify-position spam and
+    # accidental "stop backwards" firings.
+    broker_stop_price: float = 0.0
+    broker_stop_last_push_ts: float = 0.0
+    last_exit_reason: str = ""
+    last_error: str = ""
+    # Estimated commissions + spread/slippage charged today (account currency).
+    daily_fees: float = 0.0
+    fee_blocked: int = 0
