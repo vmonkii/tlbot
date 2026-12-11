@@ -407,3 +407,5 @@ def build_daily_reset_review() -> str:
         f"• *Weakest Setup:* `{worst[0]}` (`{worst[1]:+.2f}R`)\n"
         "• *Samurai Focus:* Stick strictly to your highest-R setups and guard your drawdown."
     )
+
+ask_bot_ai = load_memory
