@@ -852,17 +852,9 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("setsymbol", self._setsymbol))
         self._app.add_handler(CommandHandler("setlevels", self._setlevels))
         self._app.add_handler(CommandHandler("levels", self._setlevels))
-        self._app.add_handler(
-            MessageHandler(
-                filters.Regex(
-                    "^(" + "|".join(
-                        re.escape(label)
-                        for label in (QUICK_DASHBOARD, QUICK_STATUS, QUICK_RUN, QUICK_STOP, QUICK_MENU)
-                    ) + ")$"
-                ),
-                self._quick_button,
-            )
-        )
+        self._app.add_handler(CommandHandler("levels", self._setlevels))
+        from bot.vision_handler import register_vision_handler
+        register_vision_handler(self._app)
         self._app.add_handler(CallbackQueryHandler(self._menu_callback))
         # A handler that raises used to fail silently - the user saw nothing at
         # all (this is what made /fees look broken). Always answer instead.
