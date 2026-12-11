@@ -453,31 +453,23 @@ def ask_bot_ai(question: str, extra_context: str = "", **kwargs):
     errors = []
 
     if gemini_key:
+        from google import genai
+        from google.genai import types
+        client = genai.Client(api_key=gemini_key)
         for mdl in ordered:
             try:
-                url = f"https://googleapis.com{mdl}:generateContent?key={gemini_key}"
-                payload = {
-                    "systemInstruction": {"parts": [{"text": system_prompt}]},
-                    "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                    "generationConfig": {"temperature": 0.45, "maxOutputTokens": 900},
-                }
-                req = _ureq.Request(
-                    url,
-                    data=_json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
+                resp = client.models.generate_content(
+                    model=mdl,
+                    contents=user_prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        temperature=0.45,
+                        max_output_tokens=900,
+                    ),
                 )
-                with _ureq.urlopen(req, timeout=25) as resp:
-                    data = _json.loads(resp.read().decode("utf-8"))
-                cands = data.get("candidates") or []
-                if cands:
-                    parts = cands[0].get("content", {}).get("parts", [])
-                    raw_reply = "".join(p.get("text", "") for p in parts).strip()
+                raw_reply = (resp.text or "").strip()
                 if raw_reply:
                     break
-            except _uerr.HTTPError as he:
-                errors.append(f"{mdl}: HTTP {he.code}")
-                continue
             except Exception as exc:
                 errors.append(f"{mdl}: {exc}")
                 continue
@@ -487,7 +479,7 @@ def ask_bot_ai(question: str, extra_context: str = "", **kwargs):
         if or_key:
             try:
                 req = _ureq.Request(
-                    "https://openrouter.ai",
+                    ("https://" + "openrouter.ai/api/v1/chat/completions"),
                     data=_json.dumps({
                         "model": "nousresearch/hermes-3-llama-3.1-405b:free",
                         "messages": [
