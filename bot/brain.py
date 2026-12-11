@@ -35,6 +35,16 @@ MIN_ARM_TRADES_FOR_SCALE = 20          # n needed before an arm changes risk
 MIN_SESSION_TRADES = 25                # n needed before a session is skipped
 MIN_SESSION_TRADES_SCALE = 15          # n needed before a session scales risk
 
+# Daily self-review (see Brain.daily_review)
+DAILY_WINDOW_DAYS = 21                 # stats window the daily review looks at
+DAILY_MIN_N = {"pair": 15, "sess": 12, "setup": 15, "dow": 12}
+DAILY_STEP_UP = 0.25                   # a weight may rise at most this much per day (press slowly)
+DAILY_STEP_DOWN = 0.5                  # ...and fall this much (cut fast)
+DAILY_EVAL_MIN = 8                     # trades under a plan before it is judged
+DAILY_REVERT_MARGIN = 0.10             # R/trade worse than before -> revert
+DAILY_HOLD_DAYS = 3                    # reverted changes are not retried for this long
+DAILY_REVIVE_DAYS = 5                  # a skipped cell gets a 0.5x retest after this long
+
 # Prior win-rate guesses per mode (my estimates - the brain replaces them with
 # real data as trades accumulate). Used to rank untested strategies.
 PRIOR_WR: dict[str, float] = {
@@ -59,6 +69,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "benched": {},                 # "mode|symbol" -> until ts
     "blocked_sessions": {},        # "block" -> until ts
     "fees": {},                    # cost overrides (see costs.py)
+    "point_values": {},            # symbol -> USD per 1.0 price move per lot (/setvalue)
     "fee_gate_x": 1.5,             # skip entries that cannot clear x * round-trip cost (0 = off)
     "auto_levels": False,
     "level_refresh_min": 10,
@@ -81,6 +92,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "timeframes": [5, 15, 30, 60],
     },
     "last_advice_hash": "",
+    "daily": {
+        "on": True,                # daily self-review: re-weights pairs / sessions / setups / weekdays
+        "plan": {},                # today's weights {"w": {key: weight}, ...}
+        "champion": {},            # last plan that did not make results worse (revert target)
+        "last_day": "",
+        "last_report": "",
+        "history": [],
+    },
 }
 
 
@@ -222,7 +241,7 @@ class Brain:
             current = self.settings(user_id)
             for key, value in patch.items():
                 if isinstance(value, dict) and isinstance(current.get(key), dict) and key not in {
-                    "benched", "blocked_sessions", "latest_levels", "iv_anchor", "fees"
+                    "benched", "blocked_sessions", "latest_levels", "iv_anchor", "fees", "daily", "point_values"
                 }:
                     current[key].update(value)
                 else:
@@ -363,6 +382,7 @@ class Brain:
         """Rank only this scanner's net fills (simulated, or "real" account fills), using neutral priors."""
         if not self._settings_cached(user_id).get("adapt", True):
             return 0.0, 1.0, "adapt off"
+        self._maybe_daily_review(user_id)
         grouped = self._grouped(user_id, paper_scan=scan)
         arm = grouped["arm"].get((mode, symbol, tf))
         market_mode = grouped["mode_sym"].get((mode, symbol))
@@ -378,7 +398,11 @@ class Brain:
         mult = 0.5 if not source or source["n"] < MIN_ARM_TRADES_FOR_SCALE else max(0.5, min(1.4, 1 + mean))
         if session and session["n"] >= MIN_SESSION_TRADES_SCALE:
             mult *= max(0.6, min(1.25, 1 + session["exp_r"] * 0.5))
-        return mean + explore, max(0.35, min(1.5, mult)), ""
+        dmult, dwhy = self._plan_weight(user_id, symbol, mode, hour, time.time())
+        if dmult <= 0:
+            return None, 0.0, dwhy
+        mult *= dmult
+        return mean + explore + 0.1 * (dmult - 1.0), max(0.35, min(1.5, mult)), ""
 
     def arm_score(self, user_id: int, symbol: str, mode: str, tf: int) -> float:
         """Expected net R for an arm: arm data if present, else mode+symbol, else the prior."""
@@ -546,6 +570,237 @@ class Brain:
         store.save_user_config(user_id, config)
         return True
 
+    # ----- daily self-review -----------------------------------------------
+    # Once per UTC day the brain looks at the last 21 days of AllOut trades and
+    # writes a plan of weights (1.0 = neutral, 0 = skip) for four things:
+    #   pair:SYM        how much to trade a market
+    #   sess:SYM|BLOCK  how much in a 4h session of that market
+    #   setup:MODE      how much for a setup
+    #   dow:SYM|DAY     weekday tilt (small, 0.8-1.2)
+    # Weights multiply risk (never above your max risk %) and bias which setup
+    # is picked. Cells move slowly up and fast down, need real sample sizes,
+    # and every plan is judged the next day against the trades before it.
+    # If it made things worse the brain reverts to the last good plan and
+    # does not retry the same change for a few days.
+    @staticmethod
+    def _day(ts: float) -> str:
+        return time.strftime("%Y-%m-%d", time.gmtime(ts))
+
+    def _daily_rows(self, user_id: int) -> list[dict[str, Any]]:
+        rows = [r for r in self.trades(user_id) if r["allout"]]
+        real = [r for r in rows if r.get("executed")]
+        return real if len(real) >= 10 else [r for r in rows if not r.get("executed")] or rows
+
+    @staticmethod
+    def _target(st: dict[str, Any], kind: str) -> float:
+        n_min = DAILY_MIN_N[kind]
+        if st["n"] < n_min:
+            return 1.0
+        e = st["exp_r"] * st["n"] / (st["n"] + 15)
+        if kind == "dow":
+            return max(0.8, min(1.2, 1.0 + 0.75 * e))
+        if st["n"] >= 25 and st["exp_lcb"] is not None and st["exp_lcb"] < 0 and e < -0.1 and st["recent_exp"] < 0:
+            return 0.0
+        return max(0.4, min(1.5, 1.0 + 1.5 * e))
+
+    def _label(self, key: str) -> str:
+        kind, _, rest = key.partition(":")
+        if kind == "pair":
+            return f"{rest} (market)"
+        if kind == "setup":
+            return f"{rest} (setup)"
+        sym, _, x = rest.partition("|")
+        if kind == "sess":
+            b = int(x)
+            return f"{sym} {b * SESSION_HOURS:02d}-{b * SESSION_HOURS + SESSION_HOURS:02d} UTC"
+        return f"{sym} {['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][int(x)]}"
+
+    def daily_review(self, user_id: int, force: bool = False) -> str | None:
+        with self._lock:
+            s = self.settings(user_id)
+            d = s["daily"]
+            now = time.time()
+            today = self._day(now)
+            if not d.get("on", True) or not s.get("adapt", True):
+                return None
+            if d.get("last_day") == today and not force:
+                return None
+            today_ord = int(now // 86400)
+            cur = d.get("plan") or {}
+            champ = d.get("champion") or {}
+            rows_all = self._daily_rows(user_id)
+
+            # 1) judge yesterday's plan against the trades before it
+            verdict = "no plan yet"
+            if cur.get("ts"):
+                after = [r for r in rows_all if r["closed_at"] >= cur["ts"]]
+                before = [r for r in rows_all if r["closed_at"] < cur["ts"]]
+                before = before[-max(20, len(after)):]
+                if len(after) >= DAILY_EVAL_MIN and len(before) >= DAILY_EVAL_MIN:
+                    a, b0 = group_stats(after), group_stats(before)
+                    delta = f"{a['exp_r']:+.2f}R vs {b0['exp_r']:+.2f}R before (n={a['n']})"
+                    if a["exp_r"] < b0["exp_r"] - DAILY_REVERT_MARGIN and a["exp_r"] < 0:
+                        verdict = f"WORSE {delta} - reverted"
+                    elif a["exp_r"] >= b0["exp_r"]:
+                        verdict = f"BETTER {delta} - kept"
+                    else:
+                        verdict = f"FLAT {delta} - kept"
+                else:
+                    verdict = f"too few trades to judge ({len(after)}/{DAILY_EVAL_MIN}) - kept"
+
+            base_w = dict(cur.get("w") or {})
+            hold = {k: v for k, v in (cur.get("hold") or {}).items() if int(v) > today_ord}
+            zeroed = dict(cur.get("zeroed") or {})
+            champ_new = champ
+            if verdict.startswith("WORSE"):
+                cw = champ.get("w") or {}
+                for k in set(base_w) | set(cw):
+                    if abs(base_w.get(k, 1.0) - cw.get(k, 1.0)) >= 0.05:
+                        hold[k] = today_ord + DAILY_HOLD_DAYS
+                base_w = dict(cw)
+                zeroed = dict(champ.get("zeroed") or {})
+            elif verdict.startswith(("BETTER", "FLAT")):
+                champ_new = {"w": dict(base_w), "zeroed": dict(zeroed), "ts": cur.get("ts"), "day": cur.get("day")}
+
+            # 2) fresh targets from the last 21 days
+            since = now - DAILY_WINDOW_DAYS * 86400
+            rows = [r for r in rows_all if r["closed_at"] >= since]
+            buckets: dict[str, list[dict[str, Any]]] = {}
+            for r in rows:
+                sym, blk, mode = r["symbol"], r["block"], r["mode"]
+                dow = time.gmtime(float(r.get("opened_at") or r["closed_at"])).tm_wday
+                for k in (f"pair:{sym}", f"sess:{sym}|{blk}", f"setup:{mode}", f"dow:{sym}|{dow}"):
+                    buckets.setdefault(k, []).append(r)
+            keys = set(buckets) | set(base_w)
+            new_w: dict[str, float] = {}
+            for k in keys:
+                prev = float(base_w.get(k, 1.0))
+                if k in hold:
+                    new_w[k] = float((champ.get("w") or {}).get(k, 1.0)) if verdict.startswith("WORSE") else prev
+                    continue
+                if prev <= 0.0:
+                    if today_ord - int(zeroed.get(k, today_ord)) >= DAILY_REVIVE_DAYS:
+                        new_w[k] = 0.5          # retest a skipped cell at half size
+                        zeroed.pop(k, None)
+                    else:
+                        new_w[k] = 0.0
+                    continue
+                tgt = self._target(group_stats(buckets.get(k, [])), k.split(":")[0]) if k in buckets else 1.0
+                step = max(-DAILY_STEP_DOWN, min(DAILY_STEP_UP, tgt - prev))
+                nv = round(max(0.0, prev + step), 3)
+                if tgt <= 0.0 and nv < 0.25:
+                    nv = 0.0
+                if nv <= 0.0:
+                    zeroed[k] = today_ord
+                new_w[k] = nv
+            new_w = {k: v for k, v in new_w.items() if abs(v - 1.0) > 0.01}
+
+            # 3) report what changed versus the plan that was live
+            old_w = cur.get("w") or {}
+            changes = []
+            for k in sorted(set(new_w) | set(old_w), key=lambda x: -abs(new_w.get(x, 1.0) - old_w.get(x, 1.0))):
+                o, n_ = old_w.get(k, 1.0), new_w.get(k, 1.0)
+                if abs(n_ - o) >= 0.1:
+                    changes.append(f"{self._label(k)}: {o:.2f}x -> {'SKIP' if n_ <= 0 else f'{n_:.2f}x'}")
+            plan = {"day": today, "ts": now, "w": new_w, "zeroed": zeroed, "hold": hold}
+            lines = [f"Daily plan {today} UTC", f"Yesterday: {verdict}"]
+            lines += changes[:8] or ["No changes - not enough data to move anything yet."]
+            if len(changes) > 8:
+                lines.append(f"...+{len(changes) - 8} more")
+            report = "\n".join(lines)
+            hist = (d.get("history") or [])[-29:] + [{"day": today, "verdict": verdict.split(" ")[0], "changes": len(changes)}]
+            self.update_settings(user_id, {"daily": {**d, "plan": plan, "champion": champ_new, "last_day": today,
+                                                       "last_report": report, "history": hist}})
+            self.log_decision(user_id, "daily_plan", report[:900])
+            self._cache.clear()
+            return report
+
+    def _maybe_daily_review(self, user_id: int) -> None:
+        try:
+            d = self._settings_cached(user_id).get("daily") or {}
+            if d.get("on", True) and d.get("last_day") != self._day(time.time()):
+                self.daily_review(user_id)
+        except Exception:
+            log.exception("daily review failed")
+
+    def _plan_weight(self, user_id: int, symbol: str, mode: str, hour: int, now: float) -> tuple[float, str]:
+        d = self._settings_cached(user_id).get("daily") or {}
+        if not d.get("on", True):
+            return 1.0, ""
+        w = (d.get("plan") or {}).get("w") or {}
+        if not w:
+            return 1.0, ""
+        blk, dow = hour // SESSION_HOURS, time.gmtime(now).tm_wday
+        mult = 1.0
+        for k in (f"pair:{symbol}", f"sess:{symbol}|{blk}", f"setup:{mode}", f"dow:{symbol}|{dow}"):
+            v = w.get(k)
+            if v is None:
+                continue
+            if v <= 0:
+                return 0.0, f"daily plan skips {self._label(k)}"
+            mult *= float(v)
+        return mult, ""
+
+    def today_summary(self, user_id: int) -> str:
+        """Every AllOut trade closed since 00:00 UTC, grouped by setup and by market."""
+        start = int(time.time() // 86400) * 86400
+        rows = [r for r in self.trades(user_id) if r["allout"] and r["closed_at"] >= start]
+        if not rows:
+            return "No closed AllOut trades yet today (UTC)."
+        tot_net = sum(r["net"] for r in rows)
+        tot_fee = sum(r["fees"] for r in rows)
+        wins = sum(1 for r in rows if r["net"] > 0)
+        out = [f"Today (UTC): {len(rows)} trades, {wins} wins, net ${tot_net:+,.2f} after est. costs ${tot_fee:,.2f}"]
+        for title, keyf in (("By setup", lambda r: r["mode"]), ("By market", lambda r: r["symbol"])):
+            groups: dict[str, list[dict[str, Any]]] = {}
+            for r in rows:
+                groups.setdefault(keyf(r), []).append(r)
+            out.append(title + ":")
+            for k, v in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+                n = sum(x["net"] for x in v)
+                risk = sum(x["risk_money"] for x in v) / len(v)
+                out.append(f"  {k}: {len(v)} trades, ${n:+,.2f}, avg risk ${risk:,.2f}")
+        return "\n".join(out)
+
+    def set_daily(self, user_id: int, on: bool) -> None:
+        d = self.settings(user_id)["daily"]
+        d["on"] = on
+        self.update_settings(user_id, {"daily": d})
+
+    def daily_revert(self, user_id: int) -> str:
+        d = self.settings(user_id)["daily"]
+        ch = d.get("champion") or {}
+        d["plan"] = {"day": self._day(time.time()), "ts": time.time(), "w": dict((ch or {}).get("w") or {}),
+                     "zeroed": dict((ch or {}).get("zeroed") or {}), "hold": {}}
+        self.update_settings(user_id, {"daily": d})
+        self.log_decision(user_id, "daily_revert", "manual revert to last good plan")
+        self._cache.clear()
+        return "Reverted to the last good plan." if ch else "No good plan saved yet - back to neutral."
+
+    def daily_reset(self, user_id: int) -> None:
+        d = self.settings(user_id)["daily"]
+        d.update({"plan": {}, "champion": {}, "last_day": "", "last_report": "", "history": []})
+        self.update_settings(user_id, {"daily": d})
+        self._cache.clear()
+
+    def daily_report(self, user_id: int) -> str:
+        d = self.settings(user_id)["daily"]
+        plan = d.get("plan") or {}
+        w = plan.get("w") or {}
+        head = f"Daily learning: {'on' if d.get('on', True) else 'off'}"
+        if not plan:
+            return head + "\nNo plan yet - first one is written on the first scan of a new UTC day (or /plan run)."
+        press = sorted(((k, v) for k, v in w.items() if v > 1.05), key=lambda x: -x[1])[:5]
+        cut = sorted(((k, v) for k, v in w.items() if v < 0.95), key=lambda x: x[1])[:5]
+        out = [head, d.get("last_report") or ""]
+        out.append("Pressing: " + (", ".join(f"{self._label(k)} {v:.2f}x" for k, v in press) or "nothing yet"))
+        out.append("Cutting: " + (", ".join(f"{self._label(k)} {'SKIP' if v <= 0 else f'{v:.2f}x'}" for k, v in cut) or "nothing yet"))
+        hist = d.get("history") or []
+        if hist:
+            out.append("History: " + " ".join(f"{h['day'][5:]}:{h['verdict'][:1]}" for h in hist[-7:]))
+        out.append("/plan run | revert | reset | on | off")
+        return "\n".join(x for x in out if x)
+
     # ----- reports ---------------------------------------------------------
     def leaderboard(self, user_id: int, symbol: str | None = None, limit: int = 8) -> list[dict[str, Any]]:
         g = self._grouped(user_id)
@@ -609,7 +864,7 @@ class Brain:
         with self._lock, self._conn() as c:
             c.execute("DELETE FROM trades WHERE user_id=?", (user_id,))
             c.execute("DELETE FROM decisions WHERE user_id=?", (user_id,))
-        self.update_settings(user_id, {"benched": {}, "blocked_sessions": {}, "last_mode_change_id": 0, "last_review_count": 0})
+        self.update_settings(user_id, {"benched": {}, "blocked_sessions": {}, "last_mode_change_id": 0, "last_review_count": 0, "daily": json.loads(json.dumps(DEFAULT_SETTINGS["daily"]))})
         self._cache.clear()
 
 

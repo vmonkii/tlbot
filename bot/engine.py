@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -33,6 +34,7 @@ class StatusSnapshot:
     daily_realized_pnl: float = 0.0
     last_signal_quality: float = 0.0
     last_risk_percent: float = 0.0
+    last_risk_usd: float = 0.0
     last_exit_reason: str = ""
     last_error: str = ""
     stop_loss_price: float | None = None
@@ -76,6 +78,31 @@ SYMBOL_META = {
 }
 
 
+_BROKER_SUFFIX = re.compile(r"(\.(PRO|P|X|R|RAW|STD|ECN|CASH|M|C|B)|-(PRO|RAW|ECN)|_P|#|\+)$", re.IGNORECASE)
+
+
+def _base_symbol(symbol: str) -> str:
+    """NAS100.PRO -> NAS100 (broker suffix removed) - used ONLY to look up the
+    asset class / catalog entry when the suffixed name is not in the catalog.
+    Contract values are never shared between suffixed and plain symbols."""
+    s = (symbol or "").strip().upper()
+    for _ in range(2):
+        t = _BROKER_SUFFIX.sub("", s)
+        if t == s or not t:
+            break
+        s = t
+    return s
+
+
+def _find_inst(symbol: str):
+    inst = find_instrument(symbol)
+    if inst is None:
+        base = _base_symbol(symbol)
+        if base and base != (symbol or "").strip().upper():
+            inst = find_instrument(base)
+    return inst
+
+
 def _symbol_meta(symbol: str) -> tuple[float, float]:
     """Resolve (tick_size, tick_value) for any supported instrument.
 
@@ -89,7 +116,7 @@ def _symbol_meta(symbol: str) -> tuple[float, float]:
         if upper_symbol.startswith(prefix):
             meta = SYMBOL_META[prefix]
             return float(meta["tick_size"]), float(meta["tick_value"])
-    inst = find_instrument(symbol)
+    inst = _find_inst(symbol)
     if inst is not None:
         return float(inst.tick_size), float(inst.tick_value)
     return 0.25, 1.0
@@ -104,7 +131,7 @@ def _asset_class_for(symbol: str) -> str:
     for prefix in sorted(SYMBOL_META.keys(), key=len, reverse=True):
         if upper.startswith(prefix):
             return "futures"
-    inst = find_instrument(symbol)
+    inst = _find_inst(symbol)
     if inst is not None:
         return inst.category
     if upper.endswith("USDT") or upper.endswith("-USD"):
@@ -1510,6 +1537,7 @@ class EngineManager:
                 raise LiveConfirmationRequired(plan)
             try:
                 scanner = AllOutScanner(user_id, config, brain, scan, plan)
+                scanner.config_source = lambda uid=user_id: self._store.get_user_config(uid)
             except ValueError as exc:
                 raise RuntimeError(str(exc)) from exc
             scanner.running = True

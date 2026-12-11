@@ -787,7 +787,7 @@ def _paper_lines(snapshot: StatusSnapshot) -> list[str]:
     lines += [f"Scope: {_esc(snapshot.allout_scope)} | Quoted markets: {snapshot.allout_quoted}/{snapshot.allout_markets}",
               f"Setup combinations: {snapshot.allout_slots} | Timeframes: {_esc(', '.join(str(tf) + 's' for tf in snapshot.allout_timeframes))}"]
     if snapshot.active_mode:
-        lines.append(f"Open setup: {_esc(_strategy_mode_name(snapshot.active_mode))} · {snapshot.active_tf}s · risk {snapshot.last_risk_percent:.2f}% ({snapshot.risk_multiplier:.2f}× learned)")
+        lines.append(f"Open setup: {_esc(_strategy_mode_name(snapshot.active_mode))} · {snapshot.active_tf}s · risking ${snapshot.last_risk_usd:,.2f} ({snapshot.last_risk_percent:.2f}% · {snapshot.risk_multiplier:.2f}× learned)")
     if snapshot.skip_reason:
         lines.append(f"Last skip: {_esc(snapshot.skip_reason)}")
     return lines
@@ -822,6 +822,9 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("run", self._run))
         self._app.add_handler(CommandHandler("allout", self._allout_command))
         self._app.add_handler(CommandHandler("brain", self._brain_command))
+        self._app.add_handler(CommandHandler("plan", self._plan_command))
+        self._app.add_handler(CommandHandler("today", self._today_command))
+        self._app.add_handler(CommandHandler("setvalue", self._setvalue_command))
         self._app.add_handler(CommandHandler("setfees", self._setfees_command))
         self._app.add_handler(CommandHandler("fees", self._fees_command))
         self._app.add_handler(CommandHandler("timezone", self._timezone_command))
@@ -1617,7 +1620,7 @@ class TelegramTradingBot:
             "",
             "🧠 <b>Last signal</b>",
             f"Quality: <code>{_quality_bar(snapshot.last_signal_quality)}</code>",
-            f"Risk used: <code>{snapshot.last_risk_percent:.2f}%</code>",
+            f"Risk used: <code>${snapshot.last_risk_usd:,.2f} ({snapshot.last_risk_percent:.2f}%)</code>",
             f"Last exit: {_esc(snapshot.last_exit_reason or 'n/a')}",
         ]
         lines.append(f"Estimated costs today: {_signed_money(snapshot.daily_fees)} · Entries filtered: {snapshot.fee_blocked}")
@@ -2398,6 +2401,55 @@ class TelegramTradingBot:
         lines.append("/brain on or /brain off")
         await self._send_menu_message(update, "\n".join(lines), parse_mode=HTML)
 
+    async def _setvalue_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """/setvalue SYMBOL USD  - dollars per 1.0 price move per 1 lot (fixes wrong risk sizing)."""
+        uid = update.effective_user.id
+        brain = Brain.for_store(self._store)
+        args = [a.strip() for a in (context.args or [])]
+        vals = dict(brain.settings(uid).get("point_values") or {})
+        hint = ("Usage: /setvalue NAS100 1  |  /setvalue reset NAS100\n"
+                "How to get the number: take any open or closed trade in your broker app and divide its "
+                "stop-loss P&L by (lots x stop distance in price). Example: -$2.15 / (0.25 lots x 8.58) = 1.")
+        try:
+            if len(args) == 2 and args[0].lower() == "reset":
+                vals.pop(args[1].upper(), None)
+                brain.update_settings(uid, {"point_values": vals})
+            elif len(args) == 2:
+                v = float(args[1].lstrip("$"))
+                if not math.isfinite(v) or v <= 0:
+                    raise ValueError()
+                vals[args[0].upper()] = v
+                brain.update_settings(uid, {"point_values": vals})
+            elif args:
+                raise ValueError()
+        except ValueError:
+            await self._send_menu_message(update, _esc(hint), parse_mode=HTML)
+            return
+        shown = ", ".join(f"{k} = {v:g}" for k, v in sorted(vals.items())) or "none (auto from broker)"
+        await self._send_menu_message(update, _esc(f"Point values (USD per 1.0 move per lot): {shown}\nApplies to the next entry.\n{hint}"), parse_mode=HTML)
+
+    async def _today_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        uid = update.effective_user.id
+        brain = Brain.for_store(self._store)
+        text = await asyncio.to_thread(brain.today_summary, uid)
+        await self._send_menu_message(update, _esc(text), parse_mode=HTML)
+
+    async def _plan_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        uid = update.effective_user.id
+        brain = Brain.for_store(self._store)
+        args = [a.lower() for a in (context.args or [])]
+        note = ""
+        if args in (["on"], ["off"]):
+            brain.set_daily(uid, args[0] == "on")
+        elif args == ["run"]:
+            await asyncio.to_thread(brain.daily_review, uid, True)
+        elif args == ["revert"]:
+            note = brain.daily_revert(uid) + "\n"
+        elif args == ["reset"]:
+            brain.daily_reset(uid)
+            note = "Daily plan cleared.\n"
+        await self._send_menu_message(update, _esc(note + brain.daily_report(uid)), parse_mode=HTML)
+
     async def _setfees_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         uid = update.effective_user.id
         brain = Brain.for_store(self._store)
@@ -2720,6 +2772,12 @@ class TelegramTradingBot:
         config = self._get_or_create_config(user_id)
         st = config.strategy
         args = [a.lower().lstrip("$") for a in context.args]
+        if len(args) == 1:
+            try:
+                float(args[0])
+                args = ["usd", args[0]]       # "/risk 25" means $25 per trade
+            except ValueError:
+                pass
 
         def parse(a: list[str]) -> tuple[str, float]:
             if a and a[0] in ("auto", "smart"):
@@ -2755,7 +2813,8 @@ class TelegramTradingBot:
         await update.message.reply_text(
             f"Per trade: {desc(st.risk_mode, st.risk_value, 'auto (1% of equity, halves after heavy losses)')}\n"
             f"Daily loss: {desc(st.daily_loss_mode, st.daily_loss_value, 'auto (3% of equity)') if st.daily_loss_mode != 'legacy' else (f'${st.max_daily_loss:,.2f} (/setrisk)' if st.max_daily_loss else 'none')}\n"
-            "Sizing uses live equity; quantity is capped by free margin.")
+            "Sizing uses live equity; quantity is capped by free margin.\n"
+            "A running AllOut picks this up on its next entry - no restart needed.")
 
     async def _setrisk(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if len(context.args) not in {3, 5}:

@@ -11,6 +11,7 @@ it refuses to enter a symbol that already has a position it does not own.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import math
 import time
 from dataclasses import dataclass, replace
@@ -271,6 +272,15 @@ class AllOutScanner:
     def __init__(self, user_id: int, config: UserConfig, brain: Brain, settings: dict[str, Any],
                  plan: ExecPlan | None = None):
         self.uid, self.config, self.brain = user_id, config, brain
+        self.config_source = None         # set by the manager: callable returning the saved UserConfig
+        self._cfg_ts = 0.0
+        self.risk_note = ''
+        self._pv_cache: dict[str, float] = {}
+        self._inst_rows: list[dict[str, Any]] = []
+        self._pv_retry: dict[str, float] = {}
+        self._pv_ccy: dict[str, tuple[str, bool]] = {}
+        self._fx_cache: dict[str, tuple[float, float]] = {}
+        self._pv_noted: dict[str, float] = {}
         self.broker = normalize_broker_name(config.broker)
         self.plan = plan or resolve_execution(config, settings)
         if self.plan.real:
@@ -369,6 +379,220 @@ class AllOutScanner:
         """Backwards-compatible view: the first real position we could not close."""
         return self.orphans[0] if self.orphans else None
 
+    @staticmethod
+    def _squash(name: str) -> str:
+        """Case/separator-insensitive form: 'nas100.pro' == 'NAS100-PRO' == 'NAS100 PRO'.
+        The suffix is KEPT, so NAS100 and NAS100.PRO never squash to the same thing."""
+        return ''.join(ch for ch in str(name).upper() if ch.isalnum())
+
+    async def _load_instruments(self, force: bool = False) -> list[dict[str, Any]]:
+        if self._inst_rows and not force:
+            return self._inst_rows
+        rows: list[dict[str, Any]] = []
+        caller = getattr(self._client, '_call_first', None)
+        if callable(caller):
+            try:
+                from bot.brokers import _records_from_any
+                payload = await asyncio.to_thread(caller, ['get_all_instruments'])
+                rows = [r for r in _records_from_any(payload) if isinstance(r, dict)]
+            except Exception:
+                rows = []
+        if rows:
+            self._inst_rows = rows
+        return self._inst_rows or []
+
+    async def _broker_row(self, symbol: str) -> dict[str, Any] | None:
+        """Find the broker instrument for this symbol, searching wider each step.
+
+        Every step keeps the suffix, so NAS100 never resolves to NAS100.PRO:
+          1 exact name  2 ignoring case/separators  3 same-suffix aliases
+            (US100.PRO, USTEC.PRO ...)  4 the broker's own per-symbol lookup,
+            accepted only if the row it returns carries one of those names.
+        """
+        if self._client is None:
+            return None
+        rows = await self._load_instruments()
+        fields = ('symbol', 'name', 'instrument', 'tradableInstrumentName')
+        key = symbol.upper()
+        base, dot, suffix = key.partition('.')
+        wanted = [key]
+        wanted += [self._squash(key)]
+        for alias in SYMBOL_ALIASES.get(base, ()):
+            wanted.append((alias.upper() + dot + suffix) if dot else alias.upper())
+        squashed = []
+        for w in wanted:
+            s = self._squash(w)
+            if s and s not in squashed:
+                squashed.append(s)
+        for row in rows:                                   # 1) exact
+            if any(str(row.get(f, '')).strip().upper() == key for f in fields):
+                return row
+        for target in squashed:                            # 2) + 3) normalised names, then aliases
+            for row in rows:
+                if any(self._squash(row.get(f, '')) == target for f in fields):
+                    return row
+        spec_fn = getattr(self._client, '_resolve_symbol_spec', None)   # 4) broker lookup, verified
+        if callable(spec_fn):
+            try:
+                spec = await asyncio.to_thread(spec_fn, symbol)
+            except Exception:
+                spec = None
+            if isinstance(spec, dict) and any(self._squash(spec.get(f, '')) in squashed for f in fields):
+                return spec
+        return None
+
+    _INDEX_CCY = {
+        'GER40': 'EUR', 'GER30': 'EUR', 'DE40': 'EUR', 'DE30': 'EUR', 'DAX40': 'EUR', 'DAX': 'EUR', 'FRA40': 'EUR',
+        'FR40': 'EUR', 'EU50': 'EUR', 'STOXX50': 'EUR', 'ESP35': 'EUR', 'ITA40': 'EUR', 'NL25': 'EUR',
+        'UK100': 'GBP', 'FTSE100': 'GBP', 'JP225': 'JPY', 'JPN225': 'JPY', 'NIKKEI225': 'JPY', 'NI225': 'JPY',
+        'HK50': 'HKD', 'HSI': 'HKD', 'AUS200': 'AUD', 'ASX200': 'AUD', 'SWI20': 'CHF', 'CH20': 'CHF',
+    }
+
+    def _quote_currency(self, symbol: str, row: dict[str, Any] | None) -> tuple[str, bool]:
+        """(currency the price is quoted in, was it actually known?)."""
+        if row:
+            for f in ('quoteCurrency', 'profitCurrency', 'counterCurrency', 'currency', 'quoteCcy'):
+                c = str(row.get(f) or '').strip().upper()
+                if len(c) == 3 and c.isalpha():
+                    return c, True
+        base = symbol.upper().split('.')[0]
+        if base in self._INDEX_CCY:
+            return self._INDEX_CCY[base], True
+        if base.endswith('USDT') or base.endswith('USD'):
+            return 'USD', True
+        if len(base) == 6 and base.isalpha():
+            return base[3:], True
+        if base.startswith(('US', 'NAS', 'SPX', 'NDX', 'DJ', 'WS', 'XTI', 'XBR', 'USO', 'UKO')):
+            return 'USD', True
+        return 'USD', False
+
+    async def _usd_per(self, ccy: str, suffix: str) -> float | None:
+        """USD value of 1 unit of ccy, from the broker's own FX quotes (cached 10 min)."""
+        if ccy in ('USD', 'USDT'):
+            return 1.0
+        hit = self._fx_cache.get(ccy)
+        if hit and time.time() - hit[1] < 600:
+            return hit[0]
+        for pair, invert in ((ccy + 'USD', False), ('USD' + ccy, True)):
+            for name in dict.fromkeys((pair + suffix, pair)):
+                try:
+                    px = await self._quote(self._client, name)
+                except Exception:
+                    continue
+                if math.isfinite(px) and px > 0:
+                    rate = (1.0 / px) if invert else px
+                    self._fx_cache[ccy] = (rate, time.time())
+                    return rate
+        return hit[0] if hit else None
+
+    async def _point_value(self, symbol: str, tick: float, tick_value: float) -> float | None:
+        """USD per 1.0 of price move per 1 lot, for EVERY market (fx, indices, metals, crypto, energy).
+
+        value = broker contract size x (quote currency -> USD). Trust order, per symbol:
+          1 your /setvalue override   2 the broker's own instrument row   3 the catalog.
+        On a real account a symbol the broker list does not yet reveal returns None
+        (no entry is sized on a guess) and the search repeats every 30 seconds; on a
+        paper scan it falls back to the catalog so the simulation never stalls.
+        """
+        catalog = float(tick_value) / float(tick)
+        key = symbol.upper()
+        over = self.brain._settings_cached(self.uid).get('point_values') or {}
+        try:
+            v = float(over.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            v = 0.0
+        if v > 0:
+            return v
+        if self._client is None or not callable(getattr(self._client, '_call_first', None)):
+            return catalog
+        strict = bool(self.plan.real)
+        now = time.time()
+        suffix = ('.' + key.split('.', 1)[1]) if '.' in key else ''
+        ccy_known = True
+        contract = self._pv_cache.get(key)
+        if not contract:
+            if now < self._pv_retry.get(key, 0.0):
+                if strict:
+                    self.skip = f'{symbol}: still searching the broker list for its contract size.'
+                    return None
+                return catalog
+            row = await self._broker_row(symbol)
+            if row is None and self._inst_rows:
+                await self._load_instruments(force=True)
+                row = await self._broker_row(symbol)
+            if row is not None:
+                for name in ('contractSize', 'tradeContractSize', 'lotSize', 'qtyMultiplier'):
+                    try:
+                        num = float(row.get(name))
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(num) and num > 0:
+                        contract = num
+                        break
+                if not contract:
+                    self._pv_cache[key] = -1.0          # listed, but publishes no size
+                    self.risk_note = (f'{symbol}: broker lists it but gives no contract size; using catalog {catalog:g}. '
+                                      f'Confirm with /setvalue {symbol} <usd per point per lot>.')
+                    return catalog
+                self._pv_ccy[key] = self._quote_currency(symbol, row)
+                self._pv_cache[key] = contract
+            else:
+                self._pv_retry[key] = now + 30
+                if strict:
+                    self.skip = f'{symbol}: not found in the broker list yet - searching again, no trade until it is.'
+                    self.risk_note = f'{symbol}: searching the broker list for its contract size (retrying every 30s).'
+                    return None
+                return catalog
+        if contract < 0:
+            return catalog
+        ccy, ccy_known = self._pv_ccy.get(key, ('USD', True))
+        rate = await self._usd_per(ccy, suffix)
+        if rate is None:
+            if strict:
+                self.skip = f'{symbol}: cannot convert {ccy} to USD yet (no {ccy}/USD quote) - no trade until it can.'
+                return None
+            return catalog
+        value = contract * rate
+        if abs(value - catalog) / catalog > 0.05 and self._pv_noted.get(key) != round(value, 4):
+            self._pv_noted[key] = round(value, 4)
+            self.risk_note = (f'{symbol}: broker value {value:g} USD per point per lot '
+                              f'(contract {contract:g} x {ccy}->USD {rate:.5g}; catalog said {catalog:g}); sizing uses the broker value.'
+                              + ('' if ccy_known else f' Quote currency assumed {ccy}: confirm with /setvalue.'))
+        return value
+
+    def _refresh_config(self, now: float) -> None:
+        """Pick up /risk, /settrailing, /setrisk etc. while AllOut is running.
+
+        The scanner used to keep the settings it was started with, so changing
+        the risk per trade afterwards did nothing until a restart. Strategy
+        fields are copied from the saved config at most once a second; the
+        account, credentials and execution plan are never touched.
+        """
+        src = self.config_source
+        if src is None or now - self._cfg_ts < 1.0:
+            return
+        self._cfg_ts = now
+        try:
+            fresh = src()
+        except Exception:
+            return
+        if fresh is None or getattr(fresh, 'strategy', None) is None:
+            return
+        cur, new = self.config.strategy, fresh.strategy
+        before = (getattr(cur, 'risk_mode', ''), getattr(cur, 'risk_value', 0.0))
+        try:
+            names = [f.name for f in dataclasses.fields(new)]
+        except TypeError:
+            names = list(vars(new))
+        for name in names:
+            try:
+                setattr(cur, name, getattr(new, name))
+            except Exception:
+                pass
+        after = (getattr(cur, 'risk_mode', ''), getattr(cur, 'risk_value', 0.0))
+        if after != before:
+            self.risk_note = f'Risk per trade updated: {after[0]} {after[1]:g} (applies to the next entry).'
+
     def _reset_day(self, now: float) -> None:
         day = int(now // 86400)
         if day != self.day:
@@ -402,12 +626,13 @@ class AllOutScanner:
             unrealized_pnl=unrealized,
             daily_realized_pnl=self.net, daily_fees=self.fees, total_pnl=self.net + unrealized,
             trade_count=self.count, fee_blocked=self.fee_blocked, skip_reason=self.skip,
-            last_error=self.last_error or ('Position quote is stale.' if p and age > 15 else ''),
+            last_error=self.last_error or (('ℹ ' + self.risk_note) if self.risk_note else '') or ('Position quote is stale.' if p and age > 15 else ''),
             last_exit_reason=self.last_exit, stop_loss_price=p.stop if p else None,
             take_profit_price=p.target if p else None,
             trailing_sl_price=p.stop if p and p.trail > 0 else None,
             active_mode=p.mode if p else '', active_tf=p.tf if p else 0,
             risk_multiplier=p.multiplier if p else 1.0, last_risk_percent=p.risk_percent if p else 0.0,
+            last_risk_usd=p.risk_money if p else 0.0,
             last_signal_quality=p.quality if p else 0.0,
         )
 
@@ -800,6 +1025,7 @@ class AllOutScanner:
 
     async def _tick(self, symbol: str, price: float, now: float) -> None:
         from bot.engine import _symbol_meta
+        self._refresh_config(now)
         base = self.config.strategy
         self._reset_day(now)
         self._quote_ts[symbol] = now
@@ -875,7 +1101,9 @@ class AllOutScanner:
         if not all(math.isfinite(x) and x > 0 for x in (tick, tick_value)):
             self.skip = 'Missing tick size or contract value.'
             return
-        value = tick_value / tick
+        value = await self._point_value(symbol, tick, tick_value)
+        if value is None:
+            return
         overrides = brain_settings.get('fees') or {}
         cost = round_trip_cost_price(symbol, price, overrides)
         fee_gate = float(brain_settings.get('fee_gate_x', 1.5))
@@ -969,7 +1197,9 @@ class AllOutScanner:
         stop = (math.floor if side > 0 else math.ceil)((price - side * trail) / tick) * tick
         if stop <= 0 or abs(price - stop) < tick * 0.5:
             return
-        value = tick_value / tick
+        value = await self._point_value(closed.symbol, tick, tick_value)
+        if value is None:
+            return
         overrides = self.brain._settings_cached(self.uid).get('fees') or {}
         cost = round_trip_cost_price(closed.symbol, price, overrides)
         # Re-size on the reversal: the stop distance changed, so a fixed lot
