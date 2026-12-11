@@ -3,6 +3,7 @@ import os
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
 
 import asyncio
+import logging
 import json
 import os
 import html as _html
@@ -28,7 +29,7 @@ from telegram.ext import (
     filters,
 )
 
-from bot.account_report import trade_locker_report
+from bot.account_report import report_error_hint, trade_locker_report
 from bot.allout import LiveConfirmationRequired, resolve_execution
 from bot.brain import Brain
 from bot.models import SUPPORTED_STRATEGY_MODES
@@ -1099,9 +1100,11 @@ class TelegramTradingBot:
             return None
         try:
             return await asyncio.to_thread(trade_locker_report, config, include_fills=include_fills)
-        except Exception:
-            # Do not echo SDK errors: they can contain authentication details.
-            return "TradeLocker report unavailable. Check the account, demo/live environment and connection."
+        except Exception as exc:  # noqa: BLE001
+            # Full error goes to the server log only; Telegram gets a credential-safe reason.
+            logging.getLogger(__name__).exception("TradeLocker report failed")
+            return (f"TradeLocker report unavailable ({report_error_hint(exc)}). "
+                    "Check the account, demo/live environment and connection.")
 
     async def _cmd_brain_clean(self, update, context) -> None:
         broker_report = await self._selected_trade_locker_report(update.effective_user.id, include_fills=True)
