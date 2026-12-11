@@ -556,7 +556,6 @@ def set_last_runtime_error(err_text: str) -> None:
 
 def get_last_runtime_error() -> str:
     return _LAST_RUNTIME_ERROR or "(no recent traceback recorded)"
-def _gh_api_request(path: str, method: str = "GET", payload: dict = None):
     import base64 as _b64
     import json as _json
     import os as _os
