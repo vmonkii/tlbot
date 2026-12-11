@@ -2726,12 +2726,12 @@ class TelegramTradingBot:
         uid = update.effective_user.id
         brain = Brain.for_store(self._store)
         args = list(context.args or [])
-        hints = "Usage: /setfees pct <round-trip %> | usd <commission per contract per side> | slip <ticks per side> | gate <target/cost multiple> | reset"
+        hints = "Usage: /setfees pct <round-trip %> | usd <commission per contract per side> | lot <fee per lot> | slip <ticks per side> | gate <target/cost multiple> | reset"
         if not args:
             current = brain.settings(uid)
             await self._send_menu_message(update, f"{hints}\nOverrides: {current['fees'] or 'defaults'} · gate: {current['fee_gate_x']:g}×")
             return
-        names = {"pct": "pct_round_trip", "usd": "usd_per_contract_side", "slip": "slip_ticks_side"}
+        names = {"pct": "pct_round_trip", "usd": "usd_per_contract_side", "lot": "usd_per_lot", "slip": "slip_ticks_side"}
         try:
             if args == ["reset"]:
                 brain.update_settings(uid, {"fees": {}, "fee_gate_x": 3.0})
@@ -2793,8 +2793,9 @@ class TelegramTradingBot:
         if fees:
             lines.append("Custom overrides:")
             for key, label, unit in (
-                ("pct_round_trip", "Round-trip", "%"),
+                ("pct_round_trip", "Round-trip", "%" ),
                 ("usd_per_contract_side", "Commission / contract / side", " USD"),
+                ("usd_per_lot", "Fee per lot", " USD"),
                 ("slip_ticks_side", "Slippage per side", " ticks"),
             ):
                 if key not in fees:
@@ -2805,12 +2806,6 @@ class TelegramTradingBot:
                     lines.append(f"  • {label}: <invalid save: {fees[key]!r}> — /setfees reset")
         else:
             lines.append("Custom overrides: none (defaults below)")
-        lines.append("")
-        lines.append("Defaults")
-        lines.append("  • Crypto 0.12% · FX 0.012% · Indices 0.025% · Metals 0.02% · Energy 0.05% round trip")
-        lines.append("  • Micro futures (MES, MNQ, M2K, MYM, MGC, MCL): $0.75 / contract / side")
-        lines.append("  • Standard futures: $2.25 / contract / side · slippage 0.5 ticks / side")
-
         # Show the real numbers for the symbol that is actually being traded.
         symbol = None
         try:
