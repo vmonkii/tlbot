@@ -1024,14 +1024,17 @@ class TelegramTradingBot:
         if txt in ("📊 Dashboard", "📈 Status", "▶️ Run", "⏹️ Stop", "🏠 Menu", "Dashboard", "Status", "Run", "Stop", "Menu"):
             context.user_data["ronin_chat_active"] = False
             return
-        if any(k in txt.lower() for k in ("fix the error", "fix error", "fix bug", "patch ", "self fix", "fix advisor", "fix telegram")):
+        _low = txt.lower()
+        _code_verbs = ("fix", "patch", "update", "edit", "change", "modify", "remove", "stop", "make it", "add a ", "add new")
+        _code_targets = (".py", "telegram", "advisor", "broker", "strategy", "gif", "photo", "popup", "pop up", "button", "keyboard", "code", "bug", "error", "command")
+        if any(v in _low for v in _code_verbs) and any(t in _low for t in _code_targets):
             await self._propose_fix_ui(update, context, txt)
             return
         await self._run_ronin_question(update, context, txt)
     async def _propose_fix_ui(self, update, context, instruction: str) -> None:
         await update.message.reply_text("🛠️ *Lil Ronin is inspecting GitHub code & preparing a verified patch...*", parse_mode="Markdown")
         try:
-            patch = propose_github_fix(instruction)
+            patch = propose_github_fix(instruction, chat_history=self._get_chat_history_text())
         except Exception as exc:
             await update.message.reply_text(f"⚠️ *Could not prepare patch:* `{exc}`", parse_mode="Markdown")
             return

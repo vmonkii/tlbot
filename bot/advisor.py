@@ -581,7 +581,21 @@ def _gh_api_request(path: str, method: str = "GET", payload: dict = None):
     with _ureq.urlopen(req, timeout=25) as resp:
         return _json.loads(resp.read().decode("utf-8"))
 
-def propose_github_fix(instruction: str, file_path: str = ""):
+def _infer_target_file(instruction: str, err_ctx: str = "") -> str:
+    import re as _re
+    blob = f"{instruction} {err_ctx}".lower()
+    if any(w in blob for w in ("telegram", "gif", "photo", "image", "button", "keyboard", "menu", "popup", "pop up", "command", "/ask", "/ronin", "/brain", "/allout", "notification", "alert")):
+        return "bot/telegram_app.py"
+    if any(w in blob for w in ("broker", "tradelocker", "order", "lot", "sl", "tp", "position", "margin", "account")):
+        return "bot/brokers.py"
+    if any(w in blob for w in ("strateg", "ema", "sma", "rsi", "atr", "signal", "entry", "setup", "filter")):
+        return "bot/strategy.py"
+    if "main.py" in blob or "startup" in blob or "port" in blob:
+        return "main.py"
+    m = _re.search(r"(bot/[a-zA-Z0-9_]+\.py|main\.py)", blob)
+    return m.group(1) if m else "bot/advisor.py"
+
+def propose_github_fix(instruction: str, file_path: str = "", chat_history: str = ""):
     import base64 as _b64
     import json as _json
     import os as _os
@@ -591,10 +605,7 @@ def propose_github_fix(instruction: str, file_path: str = ""):
     repo = _os.getenv("GITHUB_REPO", "vmonkii/tlbot").strip() or "vmonkii/tlbot"
     err_ctx = get_last_runtime_error()
 
-    target_file = (file_path or "").strip()
-    if not target_file:
-        m = _re.search(r"(bot/[a-zA-Z0-9_]+\.py|main\.py)", f"{instruction} {err_ctx}")
-        target_file = m.group(1) if m else "bot/advisor.py"
+    target_file = (file_path or "").strip() or _infer_target_file(f"{instruction}\n{chat_history}", err_ctx)
 
     allowed = {"bot/advisor.py", "bot/telegram_app.py", "bot/brokers.py", "bot/strategy.py", "main.py"}
     if target_file not in allowed:
@@ -603,18 +614,23 @@ def propose_github_fix(instruction: str, file_path: str = ""):
     file_info = _gh_api_request(f"/repos/{repo}/contents/{target_file}", method="GET")
     sha = file_info["sha"]
     orig_code = _b64.b64decode(file_info["content"]).decode("utf-8")
+    orig_lines = orig_code.splitlines()
+    numbered = "\n".join(f"{i+1}: {line}" for i, line in enumerate(orig_lines))
 
     sys_p = (
-        "You are Lil Ronin, an expert Python engineer fixing a Telegram trading bot. "
-        "Return ONLY valid JSON with keys: "
-        '{"summary": "short 1-2 line explanation of fix", "find": "exact substring from file to replace", "replace": "replacement Python code"}. '
-        "Keep 'find' short (2 to 6 unique lines verbatim from the file) with exact indentation. No markdown fences."
+        "You are Lil Ronin, an expert Python engineer maintaining a Telegram trading bot. "
+        "The user may write casually with typos, shorthand, or incomplete sentences—use RECENT CHAT HISTORY to understand their exact goal. "
+        "Note: Telegram bots cannot pull new image files from the user's local PC; if they ask to change when a photo/GIF shows, modify the existing samurai.gif sending logic in code. "
+        "Return ONLY valid JSON with exact keys: "
+        '{"summary": "clear 1-line plain English summary of what was changed", "start_line": 10, "end_line": 15, "replace": "replacement python code without line numbers"}. '
+        "start_line and end_line are 1-based inclusive line numbers in the numbered file. Keep indentation exact."
     )
     usr_p = (
-        f"TARGET FILE: {target_file}\n"
+        f"TARGET FILE: {target_file} (total {len(orig_lines)} lines)\n"
         f"USER REQUEST: {instruction}\n"
+        f"RECENT CHAT HISTORY:\n{chat_history or '(none)'}\n"
         f"RECENT RUNTIME TRACEBACK:\n{err_ctx or '(none captured)'}\n\n"
-        f"CURRENT FILE CONTENT:\n{orig_code}"
+        f"NUMBERED FILE CONTENT:\n{numbered}"
     )
 
     gemini_key = _os.getenv("GEMINI_API_KEY", "").strip()
@@ -624,6 +640,7 @@ def propose_github_fix(instruction: str, file_path: str = ""):
     _ghost = _b64.b64decode("Z2VuZXJhdGl2ZWxhbmd1YWdlLmdvb2dsZWFwaXMuY29t").decode()
 
     raw = ""
+    last_err = ""
     for mdl in ordered:
         if not gemini_key:
             break
@@ -634,7 +651,11 @@ def propose_github_fix(instruction: str, file_path: str = ""):
                 data=_json.dumps({
                     "systemInstruction": {"parts": [{"text": sys_p}]},
                     "contents": [{"role": "user", "parts": [{"text": usr_p}]}],
-                    "generationConfig": {"temperature": 0.15, "maxOutputTokens": 4096},
+                    "generationConfig": {
+                        "temperature": 0.1,
+                        "maxOutputTokens": 4096,
+                        "responseMimeType": "application/json",
+                    },
                 }).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
@@ -646,29 +667,33 @@ def propose_github_fix(instruction: str, file_path: str = ""):
                 raw = "".join(p.get("text", "") for p in cands[0].get("content", {}).get("parts", [])).strip()
             if raw:
                 break
-        except Exception:
+        except Exception as exc:
+            last_err = str(exc)
             continue
 
     if not raw:
-        raise RuntimeError("AI model did not return a patch response.")
+        raise RuntimeError(f"AI model did not return a patch ({last_err or 'empty response'}).")
 
     raw = _re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
-    patch_obj = _json.loads(raw)
-    find_str = patch_obj.get("find", "")
+    patch_obj = _json.loads(raw, strict=False)
+    s_line = int(patch_obj["start_line"])
+    e_line = int(patch_obj["end_line"])
     rep_str = patch_obj.get("replace", "")
-    summary = patch_obj.get("summary", "Applied requested code fix.")
+    summary = patch_obj.get("summary", "Applied requested update.")
 
-    if not find_str or find_str not in orig_code:
-        raise RuntimeError("Proposed patch target snippet did not match the live GitHub file.")
+    if s_line < 1 or e_line < s_line or e_line > len(orig_lines):
+        raise RuntimeError(f"Invalid line range {s_line}-{e_line} for {len(orig_lines)}-line file.")
 
-    new_code = orig_code.replace(find_str, rep_str, 1)
+    rep_lines = rep_str.splitlines()
+    updated_lines = orig_lines[:s_line - 1] + rep_lines + orig_lines[e_line:]
+    new_code = "\n".join(updated_lines) + ("\n" if orig_code.endswith("\n") else "")
     compile(new_code, target_file, "exec")
 
     return {
         "repo": repo,
         "file_path": target_file,
         "sha": sha,
-        "summary": summary,
+        "summary": f"{summary} (lines {s_line}-{e_line})",
         "new_code": new_code,
     }
 
