@@ -12,8 +12,8 @@ from typing import Any
 from bot.brain import Brain
 from bot.engine import EngineManager
 
-PRIMARY_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-FALLBACK_MODEL = "gemini-2.5-flash-lite"
+PRIMARY_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+FALLBACK_MODEL = "gemini-3.5-flash-lite"
 
 CODE_KEYWORDS = (
     "code", "file", "bug", "error", "fix", "logic", "threshold", "gate",
