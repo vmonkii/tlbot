@@ -408,7 +408,7 @@ def build_daily_reset_review() -> str:
         "• *Samurai Focus:* Stick strictly to your highest-R setups and guard your drawdown."
     )
 
-def ask_bot_ai(question: str, extra_context: str = "", **kwargs):
+def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", available_cmds: str = "", **kwargs):
     import json as _json
     import os as _os
     import re as _re
@@ -432,13 +432,15 @@ def ask_bot_ai(question: str, extra_context: str = "", **kwargs):
         "If the user reveals lasting facts about who they are, their trading rules, schedule, or preferences, "
         'append a tag at the very end in the format: <MEMORY_LEARN imp="3" core="false">fact</MEMORY_LEARN> '
         '(use core="true" and imp="5" only for core identity or permanent rules). '
-        "Never leak raw tags to the user."
+        "You have FULL permission to execute ANY bot command requested by the user (including /allout, /run, /stop, /live, /accounts, /setcreds, /fees, /brain, etc.). Whenever the user asks to run a command or change any setting, append: <BOT_ACTIONS>[\"/command args\"]</BOT_ACTIONS> using exact valid commands from AVAILABLE BOT COMMANDS. Use RECENT TELEGRAM CHAT LOG to understand ongoing context and what the user needs help with. Never leak raw tags to the user."
     )
 
     user_prompt = (
         f"LOCKED CORE PROFILE:\n{core_str}\n\n"
         f"RECENT OBSERVATIONS:\n{notes_str}\n\n"
         f"CURRENT BRAIN STATS:\n{brain_summary}\n\n"
+        f"AVAILABLE BOT COMMANDS:\n{available_cmds or \"(all standard bot commands)\"}\n\n"
+        f"RECENT TELEGRAM CHAT LOG:\n{chat_history or \"(no prior messages logged yet)\"}\n\n"
         f"EXTRA CONTEXT:\n{extra_context}\n\n"
         f"USER MESSAGE:\n{question}"
     )

@@ -1,8 +1,12 @@
 from __future__ import annotations
 import asyncio
+import json
+import os
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
 
 import asyncio
+import json
+import os
 import html as _html
 import re
 import math
@@ -888,7 +892,42 @@ class TelegramTradingBot:
                 await update.message.reply_animation(animation=f, caption=quote, parse_mode="Markdown")
         else:
             await update.message.reply_text(f"{quote}\n\n_(Tip: upload bot/samurai.gif to see the animation)_", parse_mode="Markdown")
-    async def _run_ronin_question(self, update, question: str) -> None:
+    def _chat_log_path(self) -> Path:
+        raw = os.getenv("STORAGE_PATH", "").strip()
+        base = Path(raw).parent if (raw and Path(raw).suffix) else (Path(raw) if raw else Path("data"))
+        base.mkdir(parents=True, exist_ok=True)
+        return base / "ronin_chat_log.json"
+
+    def _append_chat_log(self, role: str, text: str) -> None:
+        clean = (text or "").strip()
+        if not clean:
+            return
+        try:
+            p = self._chat_log_path()
+            items = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
+            if not isinstance(items, list):
+                items = []
+            ts = datetime.now(timezone.utc).strftime("%H:%M UTC")
+            items.append({"ts": ts, "role": role, "text": clean[:800]})
+            items = items[-40:]
+            p.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _get_chat_history_text(self) -> str:
+        try:
+            p = self._chat_log_path()
+            if not p.exists():
+                return ""
+            items = json.loads(p.read_text(encoding="utf-8"))
+            return "\n".join(f"[{x.get('ts','')}] {x.get('role','')}: {x.get('text','')}" for x in items[-30:])
+        except Exception:
+            return ""
+
+    async def _passive_chat_logger(self, update, context) -> None:
+        if update.message and update.message.text:
+            self._append_chat_log("USER", update.message.text)
+    async def _run_ronin_question(self, update, context, question: str) -> None:
         await update.message.reply_text("⚔️ *Lil Ronin is studying the scrolls...*", parse_mode="Markdown")
         extra = ""
         try:
@@ -896,25 +935,58 @@ class TelegramTradingBot:
                 extra = str(self._manager.get_status_summary())
         except Exception:
             pass
-        res = ask_bot_ai(question, extra_context=extra)
+
+        cmd_map = {}
+        for m in sorted(dir(self)):
+            if not callable(getattr(self, m)):
+                continue
+            if m.startswith("_cmd_"):
+                cmd_map[m[5:]] = getattr(self, m)
+            elif m.endswith("_command") and m.startswith("_"):
+                cmd_map[m[1:-8]] = getattr(self, m)
+        for alias in ("start", "menu", "help", "setbroker", "setcreds", "accounts", "setaccount", "setmode", "setstrategy", "setrisk", "risk", "settargets", "settrailing", "settrailpreset", "run", "stop", "dashboard", "status", "showconfig", "clearcreds", "listsymbols", "setsymbol", "setlevels"):
+            fn = getattr(self, f"_{alias}", None)
+            if callable(fn):
+                cmd_map[alias] = fn
+        avail_cmds = ", ".join(f"/{k}" for k in sorted(cmd_map))
+        history_txt = self._get_chat_history_text()
+
+        res = ask_bot_ai(
+            question,
+            extra_context=extra,
+            chat_history=history_txt,
+            available_cmds=avail_cmds,
+        )
         if isinstance(res, tuple):
             reply, actions = res
         else:
             reply, actions = str(res), []
+
         applied = []
         for act in actions or []:
             try:
-                cmd = str(act.get("command") or act.get("cmd") or "").lstrip("/").lower()
-                if cmd in ("live", "allout"):
+                raw_cmd = act if isinstance(act, str) else str(act.get("command") or act.get("cmd") or "")
+                parts = raw_cmd.strip().split()
+                if not parts:
                     continue
-                if hasattr(self, "_manager") and hasattr(self._manager, "apply_ai_action"):
-                    out = self._manager.apply_ai_action(act)
-                    if out:
-                        applied.append(str(out))
-            except Exception:
-                pass
+                base = parts[0].lstrip("/").lower()
+                args = parts[1:]
+                handler_fn = cmd_map.get(base)
+                if callable(handler_fn):
+                    old_args = getattr(context, "args", None)
+                    context.args = args
+                    try:
+                        await handler_fn(update, context)
+                        applied.append(raw_cmd if raw_cmd.startswith("/") else f"/{raw_cmd}")
+                    finally:
+                        context.args = old_args
+            except Exception as exc:
+                applied.append(f"{raw_cmd} (err: {exc})")
+
         if applied:
-            reply += "\n\n*Applied commands:*\n" + "\n".join(f"• {a}" for a in applied)
+            reply += "\n\n*Executed commands:*\n" + "\n".join(f"• `{a}`" for a in applied)
+
+        self._append_chat_log("LIL_RONIN", reply)
 
         gif_path = Path("bot/samurai.gif")
         if gif_path.exists():
@@ -948,7 +1020,7 @@ class TelegramTradingBot:
         if any(k in txt.lower() for k in ("fix the error", "fix error", "fix bug", "patch ", "self fix", "fix advisor", "fix telegram")):
             await self._propose_fix_ui(update, context, txt)
             return
-        await self._run_ronin_question(update, txt)
+        await self._run_ronin_question(update, context, txt)
     async def _propose_fix_ui(self, update, context, instruction: str) -> None:
         await update.message.reply_text("🛠️ *Lil Ronin is inspecting GitHub code & preparing a verified patch...*", parse_mode="Markdown")
         try:
