@@ -648,12 +648,12 @@ QUICK_STATUS = "📊 Status"
 QUICK_RUN = "▶️ Run"
 QUICK_STOP = "⏹ Stop"
 QUICK_MENU = "🏠 Menu"
+QUICK_REFRESH = "🔄 Refresh"
 QUICK_ASK = "⚔️ Ask"
 QUICK_KEYBOARD = ReplyKeyboardMarkup(
-    [[QUICK_DASHBOARD, QUICK_STATUS], [QUICK_RUN, QUICK_STOP], [QUICK_ASK, QUICK_MENU]],
+    [[QUICK_DASHBOARD, QUICK_STATUS, QUICK_REFRESH], [QUICK_RUN, QUICK_STOP], [QUICK_ASK, QUICK_MENU]],
     resize_keyboard=True,
 )
-
 
 def _esc(value: Any) -> str:
     """HTML-escape any value for Telegram HTML parse mode."""
