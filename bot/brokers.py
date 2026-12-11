@@ -7,7 +7,6 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
-
 import requests
 
 from bot.models import TradovateCredentials
