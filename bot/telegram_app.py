@@ -8,7 +8,7 @@ import re
 import math
 import time
 import uuid
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, time as dt_time, timedelta, timezone, tzinfo
 try:                       # zoneinfo ships with 3.9+
     from zoneinfo import ZoneInfo
 except Exception:          # pragma: no cover - very old Python
@@ -644,8 +644,9 @@ QUICK_STATUS = "📊 Status"
 QUICK_RUN = "▶️ Run"
 QUICK_STOP = "⏹ Stop"
 QUICK_MENU = "🏠 Menu"
+QUICK_ASK = "⚔️ Ask"
 QUICK_KEYBOARD = ReplyKeyboardMarkup(
-    [[QUICK_DASHBOARD, QUICK_STATUS], [QUICK_RUN, QUICK_STOP], [QUICK_MENU]],
+    [[QUICK_DASHBOARD, QUICK_STATUS], [QUICK_RUN, QUICK_STOP], [QUICK_ASK, QUICK_MENU]],
     resize_keyboard=True,
 )
 
@@ -835,7 +836,9 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("dashboard", self._dashboard))
         self._app.add_handler(CommandHandler("status", self._status))
         self._app.add_handler(CommandHandler("ask", self._cmd_ask))
+        self._app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_ronin_chat), group=10)
         self._app.add_handler(CommandHandler("ronin", self._cmd_ronin))
+        self._app.add_handler(CommandHandler("memory", self._cmd_memory))
         self._app.add_handler(CommandHandler("showconfig", self._showconfig))
         self._app.add_handler(CommandHandler("clearcreds", self._clearcreds))
         self._app.add_handler(CommandHandler("listsymbols", self._listsymbols))
@@ -883,6 +886,64 @@ class TelegramTradingBot:
                 await update.message.reply_animation(animation=f, caption=quote, parse_mode="Markdown")
         else:
             await update.message.reply_text(f"{quote}\n\n_(Tip: upload bot/samurai.gif to see the animation)_", parse_mode="Markdown")
+    async def _run_ronin_question(self, update, question: str) -> None:
+        await update.message.reply_text("⚔️ *Lil Ronin is studying the scrolls...*", parse_mode="Markdown")
+        extra = ""
+        try:
+            if hasattr(self, "_manager") and hasattr(self._manager, "get_status_summary"):
+                extra = str(self._manager.get_status_summary())
+        except Exception:
+            pass
+        res = ask_bot_ai(question, extra_context=extra)
+        if isinstance(res, tuple):
+            reply, actions = res
+        else:
+            reply, actions = str(res), []
+        applied = []
+        for act in actions or []:
+            try:
+                cmd = str(act.get("command") or act.get("cmd") or "").lstrip("/").lower()
+                if cmd in ("live", "allout"):
+                    continue
+                if hasattr(self, "_manager") and hasattr(self._manager, "apply_ai_action"):
+                    out = self._manager.apply_ai_action(act)
+                    if out:
+                        applied.append(str(out))
+            except Exception:
+                pass
+        if applied:
+            reply += "\n\n*Applied commands:*\n" + "\n".join(f"• {a}" for a in applied)
+
+        gif_path = Path("bot/samurai.gif")
+        if gif_path.exists():
+            try:
+                with gif_path.open("rb") as f:
+                    if len(reply) <= 1000:
+                        await update.message.reply_animation(animation=f, caption=reply, parse_mode="Markdown")
+                        return
+                    else:
+                        await update.message.reply_animation(animation=f)
+            except Exception:
+                pass
+        await update.message.reply_text(reply, parse_mode="Markdown")
+
+    async def _handle_ronin_chat(self, update, context) -> None:
+        if not update.message or not update.message.text:
+            return
+        txt = update.message.text.strip()
+        if txt in ("⚔️ Ask", "Ask"):
+            context.user_data["ronin_chat_active"] = True
+            await update.message.reply_text(
+                "⚔️ *Lil Ronin is listening.* Type anything you want to ask or discuss — no `/ask` needed!",
+                parse_mode="Markdown",
+            )
+            return
+        if txt.startswith("/"):
+            return
+        if txt in ("📊 Dashboard", "📈 Status", "▶️ Run", "⏹️ Stop", "🏠 Menu", "Dashboard", "Status", "Run", "Stop", "Menu"):
+            context.user_data["ronin_chat_active"] = False
+            return
+        await self._run_ronin_question(update, txt)
     async def _cmd_ask(self, update, context) -> None:
         question = " ".join(context.args).strip() if getattr(context, "args", None) else ""
         if not question:
@@ -967,7 +1028,7 @@ class TelegramTradingBot:
             pass
 
     def run(self) -> None:
-        if self._app.job_queue: self._app.job_queue.run_repeating(self._samurai_random_checkin, interval=7200, first=900)
+        if self._app.job_queue: self._app.job_queue.run_daily(self._samurai_daily_reset_review, time=dt_time(hour=22, minute=5, tzinfo=timezone.utc))
         self._app.run_polling(drop_pending_updates=True)
 
     def _disarm_allout(self, user_id: int) -> str:
