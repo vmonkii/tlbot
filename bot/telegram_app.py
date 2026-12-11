@@ -828,6 +828,7 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("settrailpreset", self._settrailpreset))
         self._app.add_handler(CommandHandler("run", self._run))
         self._app.add_handler(CommandHandler("allout", self._allout_command))
+        self._app.add_handler(CommandHandler("alloutsymbols", self._alloutsymbols_command))
         self._app.add_handler(CommandHandler("brain", self._cmd_brain_clean))
         self._app.add_handler(CommandHandler("plan", self._plan_command))
         self._app.add_handler(CommandHandler("today", self._today_command))
@@ -937,17 +938,23 @@ class TelegramTradingBot:
             pass
 
         cmd_map = {}
+        try:
+            for grp_handlers in getattr(self._app, "handlers", {}).values():
+                for h in grp_handlers:
+                    cmds = getattr(h, "commands", None)
+                    cb = getattr(h, "callback", None)
+                    if cmds and callable(cb):
+                        for c in cmds:
+                            cmd_map[str(c).lstrip("/").lower()] = cb
+        except Exception:
+            pass
         for m in sorted(dir(self)):
             if not callable(getattr(self, m)):
                 continue
             if m.startswith("_cmd_"):
-                cmd_map[m[5:]] = getattr(self, m)
+                cmd_map.setdefault(m[5:].lower(), getattr(self, m))
             elif m.endswith("_command") and m.startswith("_"):
-                cmd_map[m[1:-8]] = getattr(self, m)
-        for alias in ("start", "menu", "help", "setbroker", "setcreds", "accounts", "setaccount", "setmode", "setstrategy", "setrisk", "risk", "settargets", "settrailing", "settrailpreset", "run", "stop", "dashboard", "status", "showconfig", "clearcreds", "listsymbols", "setsymbol", "setlevels"):
-            fn = getattr(self, f"_{alias}", None)
-            if callable(fn):
-                cmd_map[alias] = fn
+                cmd_map.setdefault(m[1:-8].lower(), getattr(self, m))
         avail_cmds = ", ".join(f"/{k}" for k in sorted(cmd_map))
         history_txt = self._get_chat_history_text()
 
@@ -1070,47 +1077,9 @@ class TelegramTradingBot:
     async def _cmd_ask(self, update, context) -> None:
         question = " ".join(context.args).strip() if getattr(context, "args", None) else ""
         if not question:
-            await update.message.reply_text("⚔️ Ask Lil Ronin anything — e.g. `/ask how is my win rate looking?`", parse_mode="Markdown")
+            await update.message.reply_text("⚔️ Ask Lil Ronin anything — or just type without `/ask`!", parse_mode="Markdown")
             return
-        await update.message.reply_text("⚔️ *Lil Ronin is studying the scrolls...*", parse_mode="Markdown")
-        extra = ""
-        try:
-            if hasattr(self, "_manager") and hasattr(self._manager, "get_status_summary"):
-                extra = str(self._manager.get_status_summary())
-        except Exception:
-            pass
-        res = ask_bot_ai(question, extra_context=extra)
-        if isinstance(res, tuple):
-            reply, actions = res
-        else:
-            reply, actions = str(res), []
-        applied = []
-        for act in actions or []:
-            try:
-                cmd = str(act.get("command") or act.get("cmd") or "").lstrip("/").lower()
-                if cmd in ("live", "allout"):
-                    continue
-                if hasattr(self, "_manager") and hasattr(self._manager, "apply_ai_action"):
-                    out = self._manager.apply_ai_action(act)
-                    if out:
-                        applied.append(str(out))
-            except Exception:
-                pass
-        if applied:
-            reply += "\n\n*Applied commands:*\n" + "\n".join(f"• {a}" for a in applied)
-
-        gif_path = Path("bot/samurai.gif")
-        if gif_path.exists():
-            try:
-                with gif_path.open("rb") as f:
-                    if len(reply) <= 1000:
-                        await update.message.reply_animation(animation=f, caption=reply, parse_mode="Markdown")
-                        return
-                    else:
-                        await update.message.reply_animation(animation=f)
-            except Exception:
-                pass
-        await update.message.reply_text(reply, parse_mode="Markdown")
+        await self._run_ronin_question(update, context, question)
 
     async def _cmd_memory(self, update, context) -> None:
         mem = load_memory()
@@ -1150,8 +1119,26 @@ class TelegramTradingBot:
         except Exception:
             pass
 
+    async def _daily_reset_loop(self, app) -> None:
+        last_sent_day = ""
+        while True:
+            try:
+                now_utc = datetime.now(timezone.utc)
+                day_key = now_utc.strftime("%Y-%m-%d")
+                if now_utc.hour == 22 and now_utc.minute == 5 and last_sent_day != day_key:
+                    last_sent_day = day_key
+                    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+                    if chat_id:
+                        review = build_daily_reset_review()
+                        await app.bot.send_message(chat_id=int(chat_id), text=review, parse_mode="Markdown")
+            except Exception:
+                pass
+            await asyncio.sleep(30)
+
+    async def _on_post_init(self, app) -> None:
+        asyncio.create_task(self._daily_reset_loop(app))
     def run(self) -> None:
-        if self._app.job_queue: self._app.job_queue.run_daily(self._samurai_daily_reset_review, time=dt_time(hour=22, minute=5, tzinfo=timezone.utc))
+        self._app.post_init = self._on_post_init
         self._app.run_polling(drop_pending_updates=True)
 
     def _disarm_allout(self, user_id: int) -> str:
@@ -2511,6 +2498,8 @@ class TelegramTradingBot:
             if self._live_dashboards.get(key) is asyncio.current_task():
                 self._live_dashboards.pop(key, None)
 
+    async def _alloutsymbols_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self._allout_apply(update, ["symbols"] + list(context.args or []))
     async def _allout_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self._allout_apply(update, list(context.args or []))
 

@@ -432,7 +432,7 @@ def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", a
         "If the user reveals lasting facts about who they are, their trading rules, schedule, or preferences, "
         'append a tag at the very end in the format: <MEMORY_LEARN imp="3" core="false">fact</MEMORY_LEARN> '
         '(use core="true" and imp="5" only for core identity or permanent rules). '
-        "You have FULL permission to execute ANY bot command requested by the user (including /allout, /run, /stop, /live, /accounts, /setcreds, /fees, /brain, etc.). Whenever the user asks to run a command or change any setting, append: <BOT_ACTIONS>[\"/command args\"]</BOT_ACTIONS> using exact valid commands from AVAILABLE BOT COMMANDS. Use RECENT TELEGRAM CHAT LOG to understand ongoing context and what the user needs help with. Never leak raw tags to the user."
+        "You have FULL permission to execute ANY bot command requested by the user (including /allout, /run, /stop, /live, /accounts, /setcreds, /fees, /brain, etc.). Whenever the user asks to run a command or change any setting, append: <BOT_ACTIONS>[\"/command args\"]</BOT_ACTIONS> using exact valid commands from AVAILABLE BOT COMMANDS. Subcommands reference: /allout symbols <SYM1,SYM2|all>, /allout setups <mode|all>, /allout tf <5s 15s 1m>, /allout rr <1.5>, /allout style <all|rapid|classic>, /allout trail <on|off>, /allout slots <N>, /allout exec <account|paper>, /allout levels <on|off>, /plan <run|revert|reset|on|off>. Use RECENT TELEGRAM CHAT LOG to understand ongoing context and what the user needs help with. Never leak raw tags to the user."
     )
 
     user_prompt = (
