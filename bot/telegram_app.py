@@ -884,7 +884,6 @@ class TelegramTradingBot:
         except Exception:  # noqa: BLE001 - never let the error handler raise
             pass
 
-    
     async def _cmd_ronin(self, update, context) -> None:
         quote = get_random_samurai_quote()
         gif_path = Path("bot/samurai.gif")
