@@ -854,8 +854,10 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("levels", self._setlevels))
         self._app.add_handler(CommandHandler("levels", self._setlevels))
         from bot.vision_handler import register_vision_handler
-        register_vision_handler(self._app)
-        self._app.add_handler(CallbackQueryHandler(self._menu_callback))
+        try:
+            register_vision_handler(self._app)
+        except Exception:
+            pass
         # A handler that raises used to fail silently - the user saw nothing at
         # all (this is what made /fees look broken). Always answer instead.
         self._app.add_error_handler(self._on_error)
