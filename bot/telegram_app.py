@@ -1,5 +1,3 @@
-from __future__ import annotations
-import asyncio
 import json
 import os
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
