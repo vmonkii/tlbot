@@ -46,7 +46,7 @@ BLOCKED_EXACT = ("/live", "/allout", "/delete", "/logout", "/reset")
 
 
 def _memory_path(user_id: int) -> Path:
-    base = MEMORY_DIR if MEMORY_DIR.exists() else Path("data")
+    base = MEMORY_DIR.parent if MEMORY_DIR.suffix else MEMORY_DIR
     base.mkdir(parents=True, exist_ok=True)
     return base / f"samurai_mem_{user_id}.json"
 

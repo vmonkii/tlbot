@@ -898,8 +898,12 @@ class TelegramTradingBot:
         if random.random() > 0.35:
             return
         data_dir = Path(os.getenv("STORAGE_PATH", "/app/data"))
+        if data_dir.suffix: data_dir = data_dir.parent
+        if data_dir.suffix: data_dir = data_dir.parent
         if not data_dir.exists():
             data_dir = Path("data")
+        if data_dir.suffix: data_dir = data_dir.parent
+        if data_dir.suffix: data_dir = data_dir.parent
         if not data_dir.exists():
             return
         for mem_file in data_dir.glob("samurai_mem_*.json"):
