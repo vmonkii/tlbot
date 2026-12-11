@@ -408,4 +408,4 @@ def build_daily_reset_review() -> str:
         "• *Samurai Focus:* Stick strictly to your highest-R setups and guard your drawdown."
     )
 
-ask_bot_ai = load_memory
+ask_bot_ai = record_learning

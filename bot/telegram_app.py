@@ -835,6 +835,7 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("dashboard", self._dashboard))
         self._app.add_handler(CommandHandler("status", self._status))
         self._app.add_handler(CommandHandler("ask", self._cmd_ask))
+        self._app.add_handler(CommandHandler("ronin", self._cmd_ronin))
         self._app.add_handler(CommandHandler("showconfig", self._showconfig))
         self._app.add_handler(CommandHandler("clearcreds", self._clearcreds))
         self._app.add_handler(CommandHandler("listsymbols", self._listsymbols))
@@ -874,6 +875,14 @@ class TelegramTradingBot:
             pass
 
     
+    async def _cmd_ronin(self, update, context) -> None:
+        quote = get_random_samurai_quote()
+        gif_path = Path("bot/samurai.gif")
+        if gif_path.exists():
+            with gif_path.open("rb") as f:
+                await update.message.reply_animation(animation=f, caption=quote, parse_mode="Markdown")
+        else:
+            await update.message.reply_text(f"{quote}\n\n_(Tip: upload bot/samurai.gif to see the animation)_", parse_mode="Markdown")
     async def _cmd_ask(self, update, context) -> None:
         question = " ".join(context.args).strip() if getattr(context, "args", None) else ""
         if not question:
