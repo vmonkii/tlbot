@@ -856,7 +856,6 @@ class TelegramTradingBot:
         except Exception as e:
             import logging
             logging.getLogger(__name__).warning(f"Vision handler registration skipped or encountered 404/error: {e}")
-
     async def _on_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         error = getattr(context, "error", None)
         if isinstance(error, (Conflict, NetworkError, TimedOut)):
