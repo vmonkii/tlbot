@@ -1,6 +1,6 @@
 from __future__ import annotations
 import asyncio
-from bot.advisor import ask_bot_ai
+from bot.advisor import ask_bot_ai, get_random_samurai_quote, load_memory, get_random_samurai_quote, load_memory, get_random_samurai_quote, load_memory
 
 import asyncio
 import html as _html
@@ -874,19 +874,76 @@ class TelegramTradingBot:
             pass
 
     
+    async def _send_samurai_popup(self, chat_id: int, bot) -> None:
+        for name in ("bot/samurai.gif", "bot/samurai.png", "bot/samurai.jpg"):
+            p = Path(name)
+            if p.exists():
+                try:
+                    with p.open("rb") as f:
+                        if name.endswith(".gif"):
+                            await bot.send_animation(chat_id=chat_id, animation=f)
+                        else:
+                            await bot.send_photo(chat_id=chat_id, photo=f)
+                    return
+                except Exception:
+                    pass
+        gif_url = os.getenv("SAMURAI_GIF_URL", "").strip()
+        if gif_url:
+            try:
+                await bot.send_animation(chat_id=chat_id, animation=gif_url)
+            except Exception:
+                pass
+
+    async def _samurai_random_checkin(self, context) -> None:
+        if random.random() > 0.35:
+            return
+        data_dir = Path(os.getenv("STORAGE_PATH", "/app/data"))
+        if not data_dir.exists():
+            data_dir = Path("data")
+        if not data_dir.exists():
+            return
+        for mem_file in data_dir.glob("samurai_mem_*.json"):
+            try:
+                mem = json.loads(mem_file.read_text(encoding="utf-8"))
+                chat_id = int(mem.get("chat_id", 0))
+                if not chat_id:
+                    continue
+                snap = self._manager.status(chat_id)
+                quote = get_random_samurai_quote()
+                await self._send_samurai_popup(chat_id, context.bot)
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=f"⚔️ *Lil Ronin popped in!*\n{quote}\n\nStatus: `{snap.state}` | Today: `{snap.daily_pnl:+.2f}` | Trades: `{snap.daily_trades}`",
+                    parse_mode="Markdown",
+                )
+            except Exception:
+                continue
+
+    async def _cmd_memory(self, update, context) -> None:
+        user_id = update.effective_user.id
+        mem = load_memory(user_id)
+        notes = mem.get("notes") or ["Nothing saved yet - chat with /ask and I'll learn as we go!"]
+        text = "⚔️ *Lil Ronin's Memory:*\n" + chr(10).join(f"- {n}" for n in notes)
+        await update.message.reply_text(text, parse_mode="Markdown")
+
     async def _cmd_ask(self, update, context) -> None:
         user_id = update.effective_user.id
+        chat_id = update.effective_chat.id
         question = " ".join(context.args or []).strip()
         if not question:
+            await self._send_samurai_popup(chat_id, context.bot)
             await update.message.reply_text(
-                "Ask anything or tell me what settings to change.\n"
-                "Examples:\n"
-                "- /ask how are my wins and losses looking today?\n"
-                "- /ask add XAUUSD SPX500 NAS100, set RR to 2, and activate bot"
+                "⚔️ *Lil Ronin here!* What's the move, homie?\n"
+                "- `/ask how are my wins and losses today?`\n"
+                "- `/ask remember I only want A+ setups during NY open`\n"
+                "- `/memory` to see what I've learned about you",
+                parse_mode="Markdown",
             )
             return
-        wait_msg = await update.message.reply_text("Analyzing & checking settings...")
-        answer, actions = await asyncio.to_thread(ask_bot_ai, user_id, question, self._manager)
+
+        await self._send_samurai_popup(chat_id, context.bot)
+        wait_msg = await update.message.reply_text("⚔️ *Lil Ronin is checking the scrolls...*", parse_mode="Markdown")
+        answer, actions = await asyncio.to_thread(ask_bot_ai, user_id, question, self._manager, chat_id)
         try:
             await wait_msg.delete()
         except Exception:
@@ -899,24 +956,24 @@ class TelegramTradingBot:
                 payload["update_id"] = int(payload.get("update_id", 0)) + 1
                 payload["message"]["text"] = cmd
                 cmd_word = cmd.split()[0]
-                payload["entities"] = [
+                payload["message"]["entities"] = [
                     {"offset": 0, "length": len(cmd_word), "type": "bot_command"}
                 ]
-                payload["message"]["entities"] = payload["entities"]
                 synthetic = Update.de_json(payload, context.bot)
                 await self._app.process_update(synthetic)
                 executed.append(cmd)
             except Exception as exc:
                 executed.append(f"{cmd} (failed: {exc})")
 
+        full_reply = "⚔️ *Lil Ronin:*\n" + answer
         if executed:
-            answer = f"{answer}\n\nApplied commands:\n" + "\n".join(f"- [c]" for c in executed)
+            full_reply += "\n\nApplied commands:\n" + chr(10).join(f"- {c}" for c in executed)
 
-        for i in range(0, len(answer), 4000):
-            await update.message.reply_text(answer[i : i + 4000])
-
+        for i in range(0, len(full_reply), 4000):
+            await update.message.reply_text(full_reply[i : i + 4000])
 
     def run(self) -> None:
+        if self._app.job_queue: self._app.job_queue.run_repeating(self._samurai_random_checkin, interval=7200, first=900)
         self._app.run_polling(drop_pending_updates=True)
 
     def _disarm_allout(self, user_id: int) -> str:
