@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 import asyncio
 from bot.advisor import ask_bot_ai
 
@@ -174,34 +174,34 @@ STRATEGY_MODE_ALIASES = {
     "confluence_master": "confluence_master",
 }
 STRATEGY_MODE_NAMES = {
-    "rapid_trend_flip": "â™»ï¸ Rapid Trend Flip (always-in stop-and-reverse)",
+    "rapid_trend_flip": "♻️ Rapid Trend Flip (always-in stop-and-reverse)",
     "ema_cross_sma_filter": "EMA Cross + SMA Filter",
     "supertrend_flip_sma_filter": "Supertrend Flip + SMA Filter",
     "ema_rsi_momentum": "EMA + RSI Momentum",
     "ema_retest_continuation": "EMA Retest Continuation",
     "breakout_sma_momentum": "Breakout + SMA Momentum",
-    "liquidity_sweep_reversal": "ðŸ”ª Liquidity Sweep + Reversal (SMC)",
-    "order_block_reversal": "ðŸ§± Order Block Continuation (SMC)",
-    "bollinger_mean_revert": "ðŸŒŠ Bollinger Mean Reversion",
-    "macd_trend_pullback": "âš¡ MACD Trend Pullback",
-    "donchian_breakout": "ðŸš€ Donchian Breakout",
-    "vwap_reversion": "ðŸ“ VWAP Reversion",
-    "engulfing_reversal": "ðŸ”„ Engulfing Reversal",
-    "rsi2_reversion": "ðŸŽ¯ RSI(2) Reversion (65%+ WR)",
-    "cum_rsi2_reversion": "ðŸŽ¯ Cumulative RSI(2) (65%+ WR)",
-    "double_seven_reversion": "7ï¸âƒ£ Double-7 Reversion (65%+ WR)",
-    "williams_r_reversion": "ðŸ“‰ Williams %R Reversion (65%+ WR)",
-    "three_bar_pullback": "ðŸ”» 3-Bar Pullback (65%+ WR)",
-    "call_wall_rejection": "ðŸ§± Call Wall Rejection (est. 55-62%)",
-    "put_wall_bounce": "ðŸ›¡ Put Wall Bounce (est. 55-62%)",
-    "gex_wall_breakout": "ðŸ’¥ GEX Wall Breakout (est. 40-50%, high R:R)",
-    "gamma_flip_regime": "ðŸ§² Gamma Flip Regime (est. 52-60%)",
-    "iv_wall_fade": "ðŸ“ IV Wall Fade (est. 58-66%)",
-    "value_area_reentry": "ðŸ“¦ Value Area Re-entry / 80% Rule (est. 58-68%)",
-    "poc_magnet": "ðŸŽ¯ POC Magnet (est. 58-66%)",
-    "orderflow_delta_divergence": "ðŸŒŠ Delta Divergence (est. 52-60%)",
-    "orderflow_stacked_imbalance": "ðŸ“¶ Stacked Imbalance (est. 45-55%)",
-    "confluence_master": "ðŸ‘‘ Confluence Master (est. 62-72%, fewer trades)",
+    "liquidity_sweep_reversal": "🔪 Liquidity Sweep + Reversal (SMC)",
+    "order_block_reversal": "🧱 Order Block Continuation (SMC)",
+    "bollinger_mean_revert": "🌊 Bollinger Mean Reversion",
+    "macd_trend_pullback": "⚡ MACD Trend Pullback",
+    "donchian_breakout": "🚀 Donchian Breakout",
+    "vwap_reversion": "📍 VWAP Reversion",
+    "engulfing_reversal": "🔄 Engulfing Reversal",
+    "rsi2_reversion": "🎯 RSI(2) Reversion (65%+ WR)",
+    "cum_rsi2_reversion": "🎯 Cumulative RSI(2) (65%+ WR)",
+    "double_seven_reversion": "7️⃣ Double-7 Reversion (65%+ WR)",
+    "williams_r_reversion": "📉 Williams %R Reversion (65%+ WR)",
+    "three_bar_pullback": "🔻 3-Bar Pullback (65%+ WR)",
+    "call_wall_rejection": "🧱 Call Wall Rejection (est. 55-62%)",
+    "put_wall_bounce": "🛡 Put Wall Bounce (est. 55-62%)",
+    "gex_wall_breakout": "💥 GEX Wall Breakout (est. 40-50%, high R:R)",
+    "gamma_flip_regime": "🧲 Gamma Flip Regime (est. 52-60%)",
+    "iv_wall_fade": "📏 IV Wall Fade (est. 58-66%)",
+    "value_area_reentry": "📦 Value Area Re-entry / 80% Rule (est. 58-68%)",
+    "poc_magnet": "🎯 POC Magnet (est. 58-66%)",
+    "orderflow_delta_divergence": "🌊 Delta Divergence (est. 52-60%)",
+    "orderflow_stacked_imbalance": "📶 Stacked Imbalance (est. 45-55%)",
+    "confluence_master": "👑 Confluence Master (est. 62-72%, fewer trades)",
 }
 
 # Modes that read user-supplied key levels (/setlevels). Any ONE of the listed
@@ -616,19 +616,19 @@ STRATEGY_QUICK_SETUPS: dict[str, dict[str, float | str]] = {
         "preset": "ema_scalp_5_10",
     },
     "crypto_btc": {
-        "label": "â‚¿ BTC 24/7 Scalp",
+        "label": "₿ BTC 24/7 Scalp",
         "symbol": "BTCUSDT",
         "quantity": 0.001,
         "preset": "crypto_scalp",
     },
     "crypto_eth": {
-        "label": "Îž ETH 24/7 Scalp",
+        "label": "Ξ ETH 24/7 Scalp",
         "symbol": "ETHUSDT",
         "quantity": 0.01,
         "preset": "crypto_scalp",
     },
     "crypto_sol": {
-        "label": "â—Ž SOL 24/7 Sweep",
+        "label": "◎ SOL 24/7 Sweep",
         "symbol": "SOLUSDT",
         "quantity": 0.1,
         "preset": "crypto_sweep_reversal",
@@ -638,12 +638,12 @@ STRATEGY_QUICK_SETUPS: dict[str, dict[str, float | str]] = {
 
 # ======================= UI helpers (look & feel) =======================
 HTML = "HTML"
-DIVIDER = "â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”â”"
-QUICK_DASHBOARD = "ðŸ“‰ Dashboard"
-QUICK_STATUS = "ðŸ“Š Status"
-QUICK_RUN = "â–¶ï¸ Run"
-QUICK_STOP = "â¹ Stop"
-QUICK_MENU = "ðŸ  Menu"
+DIVIDER = "━━━━━━━━━━━━━━━━━━━━"
+QUICK_DASHBOARD = "📉 Dashboard"
+QUICK_STATUS = "📊 Status"
+QUICK_RUN = "▶️ Run"
+QUICK_STOP = "⏹ Stop"
+QUICK_MENU = "🏠 Menu"
 QUICK_KEYBOARD = ReplyKeyboardMarkup(
     [[QUICK_DASHBOARD, QUICK_STATUS], [QUICK_RUN, QUICK_STOP], [QUICK_MENU]],
     resize_keyboard=True,
@@ -662,7 +662,7 @@ def _strip_tags(text: str) -> str:
 def _signed_money(value: float | None) -> str:
     if value is None:
         return "n/a"
-    icon = "ðŸŸ¢" if value > 0 else "ðŸ”´" if value < 0 else "âšª"
+    icon = "🟢" if value > 0 else "🔴" if value < 0 else "⚪"
     return f"{icon} {value:+,.2f}"
 
 
@@ -670,24 +670,24 @@ def _session_window(block: int, zone: tzinfo) -> str:
     """A stored 4-hour UTC session block, printed in the user's own clock."""
     start = datetime.now(timezone.utc).replace(hour=block * 4 % 24, minute=0, second=0, microsecond=0)
     end = start + timedelta(hours=4)
-    return (start.astimezone(zone).strftime("%H:%M") + "â€“"
+    return (start.astimezone(zone).strftime("%H:%M") + "–"
             + end.astimezone(zone).strftime("%H:%M") + " " + tz_label(zone))
 
 
 def _quality_bar(quality: float) -> str:
     q = max(0.0, min(1.0, float(quality)))
     filled = int(round(q * 10))
-    return "â–ˆ" * filled + "â–‘" * (10 - filled) + f" {q * 100:.0f}%"
+    return "█" * filled + "░" * (10 - filled) + f" {q * 100:.0f}%"
 
 
 def _position_badge(position: str | None) -> str:
     pos = (position or "flat").strip()
     low = pos.lower()
     if low.startswith("long"):
-        return f"ðŸŸ¢ {_esc(pos)}"
+        return f"🟢 {_esc(pos)}"
     if low.startswith("short"):
-        return f"ðŸ”´ {_esc(pos)}"
-    return f"âšª {_esc(pos or 'flat')}"
+        return f"🔴 {_esc(pos)}"
+    return f"⚪ {_esc(pos or 'flat')}"
 
 
 def _host_tz() -> tzinfo:
@@ -765,7 +765,7 @@ STRATEGY_MODE_ALIASES.update({
     "stop_and_reverse": "rapid_trend_flip", "stopreverse": "rapid_trend_flip",
 })
 STRATEGY_MODE_NAMES.update({
-    "rapid_trend_flip": "â™»ï¸ Rapid Trend Flip (always-in stop-and-reverse)",
+    "rapid_trend_flip": "♻️ Rapid Trend Flip (always-in stop-and-reverse)",
     "rapid_fire_sar": "Rapid-Fire Micro-Range",
     "rapid_fire_pullback": "Rapid-Fire Trend Pullback",
     "vwap_gamma_fade": "VWAP Proxy + Gamma Fade",
@@ -774,22 +774,22 @@ STRATEGY_MODE_NAMES.update({
 
 
 def _allout_badge(mode: str) -> str:
-    return {"live": "ðŸ”´ LIVE Â· real money", "demo": "ðŸŸ¡ DEMO Â· real orders on the demo account"}.get(
-        mode, "ðŸ“ PAPER Â· simulation, no orders")
+    return {"live": "🔴 LIVE · real money", "demo": "🟡 DEMO · real orders on the demo account"}.get(
+        mode, "📝 PAPER · simulation, no orders")
 
 
 def _allout_title(snapshot: StatusSnapshot) -> str:
-    return {"live": "AllOut Â· LIVE", "demo": "AllOut Â· DEMO"}.get(snapshot.allout_mode, "AllOut Â· Paper")
+    return {"live": "AllOut · LIVE", "demo": "AllOut · DEMO"}.get(snapshot.allout_mode, "AllOut · Paper")
 
 
 def _paper_lines(snapshot: StatusSnapshot) -> list[str]:
-    lines = ["", f"<b>âš¡ AllOut Â· {_allout_badge(snapshot.allout_mode)}</b>"]
+    lines = ["", f"<b>⚡ AllOut · {_allout_badge(snapshot.allout_mode)}</b>"]
     if snapshot.allout_mode in {"demo", "live"}:
         lines.append(f"Trading account: <code>{_esc(snapshot.allout_account)}</code>")
     lines += [f"Scope: {_esc(snapshot.allout_scope)} | Quoted markets: {snapshot.allout_quoted}/{snapshot.allout_markets}",
               f"Setup combinations: {snapshot.allout_slots} | Timeframes: {_esc(', '.join(str(tf) + 's' for tf in snapshot.allout_timeframes))}"]
     if snapshot.active_mode:
-        lines.append(f"Open setup: {_esc(_strategy_mode_name(snapshot.active_mode))} Â· {snapshot.active_tf}s Â· risking ${snapshot.last_risk_usd:,.2f} ({snapshot.last_risk_percent:.2f}% Â· {snapshot.risk_multiplier:.2f}Ã— learned)")
+        lines.append(f"Open setup: {_esc(_strategy_mode_name(snapshot.active_mode))} · {snapshot.active_tf}s · risking ${snapshot.last_risk_usd:,.2f} ({snapshot.last_risk_percent:.2f}% · {snapshot.risk_multiplier:.2f}× learned)")
     if snapshot.skip_reason:
         lines.append(f"Last skip: {_esc(snapshot.skip_reason)}")
     return lines
@@ -902,7 +902,7 @@ class TelegramTradingBot:
             brain = Brain.for_store(self._store)
             if brain.settings(user_id)["allout"].get("on"):
                 brain.update_settings(user_id, {"allout": {"on": False}})
-                return "\n\nâ„¹ï¸ AllOut is now off; /run uses this strategy."
+                return "\n\nℹ️ AllOut is now off; /run uses this strategy."
         except Exception:  # noqa: BLE001
             pass
         return ""
@@ -920,36 +920,36 @@ class TelegramTradingBot:
         return InlineKeyboardMarkup(
             [
                 [
-                    InlineKeyboardButton("ðŸ“‰ Dashboard", callback_data="menu:dashboard"),
-                    InlineKeyboardButton("ðŸ“Š Status", callback_data="menu:status"),
+                    InlineKeyboardButton("📉 Dashboard", callback_data="menu:dashboard"),
+                    InlineKeyboardButton("📊 Status", callback_data="menu:status"),
                 ],
                 [
-                    InlineKeyboardButton("â–¶ï¸ Run", callback_data="menu:run"),
-                    InlineKeyboardButton("â¹ Stop", callback_data="menu:stop"),
+                    InlineKeyboardButton("▶️ Run", callback_data="menu:run"),
+                    InlineKeyboardButton("⏹ Stop", callback_data="menu:stop"),
                 ],
                 [
                     InlineKeyboardButton(
-                        "ðŸŽ¯ Strategy + Risk + Time",
+                        "🎯 Strategy + Risk + Time",
                         callback_data="menu:strategy",
                     ),
                     InlineKeyboardButton(
-                        "ðŸ§  Trade Setups",
+                        "🧠 Trade Setups",
                         callback_data="menu:setups",
                     ),
                 ],
                 [
                     InlineKeyboardButton(
-                        "ðŸª™ Instruments (Crypto/FX/Indices/Metals/Futures)",
+                        "🪙 Instruments (Crypto/FX/Indices/Metals/Futures)",
                         callback_data="menu:instruments",
                     ),
                 ],
                 [
-                    InlineKeyboardButton("ðŸ“‚ Accounts", callback_data="menu:accounts"),
-                    InlineKeyboardButton("âž• Add Account", callback_data="menu:addacct"),
+                    InlineKeyboardButton("📂 Accounts", callback_data="menu:accounts"),
+                    InlineKeyboardButton("➕ Add Account", callback_data="menu:addacct"),
                 ],
                 [
-                    InlineKeyboardButton("ðŸ§¾ Config", callback_data="menu:config"),
-                    InlineKeyboardButton("â“ Help", callback_data="menu:help"),
+                    InlineKeyboardButton("🧾 Config", callback_data="menu:config"),
+                    InlineKeyboardButton("❓ Help", callback_data="menu:help"),
                 ],
             ]
         )
@@ -958,22 +958,22 @@ class TelegramTradingBot:
     def _strategy_menu_markup() -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton("âš¡ AllOut Â· all strategies, fires on active account", callback_data="allout:menu")],
+                [InlineKeyboardButton("⚡ AllOut · all strategies, fires on active account", callback_data="allout:menu")],
                 [
-                    InlineKeyboardButton("âš¡ EURUSD Quick", callback_data="stratquick:fx_eurusd"),
-                    InlineKeyboardButton("âš¡ XAUUSD Quick", callback_data="stratquick:gold_xauusd"),
+                    InlineKeyboardButton("⚡ EURUSD Quick", callback_data="stratquick:fx_eurusd"),
+                    InlineKeyboardButton("⚡ XAUUSD Quick", callback_data="stratquick:gold_xauusd"),
                 ],
                 [
-                    InlineKeyboardButton("âš¡ NAS100 Quick", callback_data="stratquick:nas100_index"),
-                    InlineKeyboardButton("âš¡ MES Quick", callback_data="stratquick:mes_futures"),
+                    InlineKeyboardButton("⚡ NAS100 Quick", callback_data="stratquick:nas100_index"),
+                    InlineKeyboardButton("⚡ MES Quick", callback_data="stratquick:mes_futures"),
                 ],
                 [
-                    InlineKeyboardButton("â‚¿ BTC 24/7", callback_data="stratquick:crypto_btc"),
-                    InlineKeyboardButton("Îž ETH 24/7", callback_data="stratquick:crypto_eth"),
-                    InlineKeyboardButton("â—Ž SOL 24/7", callback_data="stratquick:crypto_sol"),
+                    InlineKeyboardButton("₿ BTC 24/7", callback_data="stratquick:crypto_btc"),
+                    InlineKeyboardButton("Ξ ETH 24/7", callback_data="stratquick:crypto_eth"),
+                    InlineKeyboardButton("◎ SOL 24/7", callback_data="stratquick:crypto_sol"),
                 ],
                 [
-                    InlineKeyboardButton("ðŸª™ Choose Instrument", callback_data="menu:instruments"),
+                    InlineKeyboardButton("🪙 Choose Instrument", callback_data="menu:instruments"),
                 ],
                 [
                     InlineKeyboardButton("Mode: EMA", callback_data="stratmode:ema_cross_sma_filter"),
@@ -985,50 +985,50 @@ class TelegramTradingBot:
                 ],
                 [
                     InlineKeyboardButton("Mode: Breakout", callback_data="stratmode:breakout_sma_momentum"),
-                    InlineKeyboardButton("Mode: ðŸ”ª Sweep", callback_data="stratmode:liquidity_sweep_reversal"),
+                    InlineKeyboardButton("Mode: 🔪 Sweep", callback_data="stratmode:liquidity_sweep_reversal"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: ðŸ§± OrderBlock", callback_data="stratmode:order_block_reversal"),
-                    InlineKeyboardButton("Mode: ðŸŒŠ Bollinger", callback_data="stratmode:bollinger_mean_revert"),
+                    InlineKeyboardButton("Mode: 🧱 OrderBlock", callback_data="stratmode:order_block_reversal"),
+                    InlineKeyboardButton("Mode: 🌊 Bollinger", callback_data="stratmode:bollinger_mean_revert"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: âš¡ MACD", callback_data="stratmode:macd_trend_pullback"),
-                    InlineKeyboardButton("Mode: ðŸš€ Donchian", callback_data="stratmode:donchian_breakout"),
+                    InlineKeyboardButton("Mode: ⚡ MACD", callback_data="stratmode:macd_trend_pullback"),
+                    InlineKeyboardButton("Mode: 🚀 Donchian", callback_data="stratmode:donchian_breakout"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: ðŸ“ VWAP", callback_data="stratmode:vwap_reversion"),
-                    InlineKeyboardButton("Mode: ðŸ”„ Engulfing", callback_data="stratmode:engulfing_reversal"),
+                    InlineKeyboardButton("Mode: 📍 VWAP", callback_data="stratmode:vwap_reversion"),
+                    InlineKeyboardButton("Mode: 🔄 Engulfing", callback_data="stratmode:engulfing_reversal"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: ðŸŽ¯ RSI2", callback_data="stratmode:rsi2_reversion"),
-                    InlineKeyboardButton("Mode: ðŸŽ¯ CumRSI2", callback_data="stratmode:cum_rsi2_reversion"),
+                    InlineKeyboardButton("Mode: 🎯 RSI2", callback_data="stratmode:rsi2_reversion"),
+                    InlineKeyboardButton("Mode: 🎯 CumRSI2", callback_data="stratmode:cum_rsi2_reversion"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: 7ï¸âƒ£ Double-7", callback_data="stratmode:double_seven_reversion"),
-                    InlineKeyboardButton("Mode: ðŸ“‰ Williams %R", callback_data="stratmode:williams_r_reversion"),
+                    InlineKeyboardButton("Mode: 7️⃣ Double-7", callback_data="stratmode:double_seven_reversion"),
+                    InlineKeyboardButton("Mode: 📉 Williams %R", callback_data="stratmode:williams_r_reversion"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: ðŸ”» 3-Bar", callback_data="stratmode:three_bar_pullback"),
+                    InlineKeyboardButton("Mode: 🔻 3-Bar", callback_data="stratmode:three_bar_pullback"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: ðŸ§± Call Wall", callback_data="stratmode:call_wall_rejection"),
-                    InlineKeyboardButton("Mode: ðŸ›¡ Put Wall", callback_data="stratmode:put_wall_bounce"),
+                    InlineKeyboardButton("Mode: 🧱 Call Wall", callback_data="stratmode:call_wall_rejection"),
+                    InlineKeyboardButton("Mode: 🛡 Put Wall", callback_data="stratmode:put_wall_bounce"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: ðŸ’¥ GEX Break", callback_data="stratmode:gex_wall_breakout"),
-                    InlineKeyboardButton("Mode: ðŸ§² Î“ Flip", callback_data="stratmode:gamma_flip_regime"),
+                    InlineKeyboardButton("Mode: 💥 GEX Break", callback_data="stratmode:gex_wall_breakout"),
+                    InlineKeyboardButton("Mode: 🧲 Γ Flip", callback_data="stratmode:gamma_flip_regime"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: ðŸ“ IV Fade", callback_data="stratmode:iv_wall_fade"),
-                    InlineKeyboardButton("Mode: ðŸ“¦ Value Area", callback_data="stratmode:value_area_reentry"),
+                    InlineKeyboardButton("Mode: 📏 IV Fade", callback_data="stratmode:iv_wall_fade"),
+                    InlineKeyboardButton("Mode: 📦 Value Area", callback_data="stratmode:value_area_reentry"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: ðŸŽ¯ POC", callback_data="stratmode:poc_magnet"),
-                    InlineKeyboardButton("Mode: ðŸŒŠ Î” Diverge", callback_data="stratmode:orderflow_delta_divergence"),
+                    InlineKeyboardButton("Mode: 🎯 POC", callback_data="stratmode:poc_magnet"),
+                    InlineKeyboardButton("Mode: 🌊 Δ Diverge", callback_data="stratmode:orderflow_delta_divergence"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: ðŸ“¶ Imbalance", callback_data="stratmode:orderflow_stacked_imbalance"),
-                    InlineKeyboardButton("Mode: ðŸ‘‘ Confluence", callback_data="stratmode:confluence_master"),
+                    InlineKeyboardButton("Mode: 📶 Imbalance", callback_data="stratmode:orderflow_stacked_imbalance"),
+                    InlineKeyboardButton("Mode: 👑 Confluence", callback_data="stratmode:confluence_master"),
                 ],
                 [
                     InlineKeyboardButton("Risk 1-2%", callback_data="risk:conservative"),
@@ -1066,8 +1066,8 @@ class TelegramTradingBot:
                     InlineKeyboardButton("Preset: Runner", callback_data="trailpreset:runner"),
                     InlineKeyboardButton("Preset: Off", callback_data="trailpreset:off"),
                 ],
-                [InlineKeyboardButton("ðŸ“ˆ Advanced Presets", callback_data="menu:presets")],
-                [InlineKeyboardButton("â¬…ï¸ Back", callback_data="menu:main")],
+                [InlineKeyboardButton("📈 Advanced Presets", callback_data="menu:presets")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="menu:main")],
             ]
         )
 
@@ -1093,7 +1093,7 @@ class TelegramTradingBot:
                     InlineKeyboardButton("15 sec TF", callback_data="tf:15"),
                     InlineKeyboardButton("30 sec TF", callback_data="tf:30"),
                 ],
-                [InlineKeyboardButton("â¬…ï¸ Back", callback_data="menu:main")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="menu:main")],
             ]
         )
 
@@ -1106,8 +1106,8 @@ class TelegramTradingBot:
                 [InlineKeyboardButton("EMA + RSI Momentum", callback_data="preset:ema_rsi_momentum")],
                 [InlineKeyboardButton("EMA Retest HF", callback_data="preset:ema_retest_hf")],
                 [InlineKeyboardButton("Breakout Momentum HF", callback_data="preset:breakout_momentum_hf")],
-                [InlineKeyboardButton("ðŸ§  More: Premium Setups", callback_data="menu:setups")],
-                [InlineKeyboardButton("â¬…ï¸ Back", callback_data="menu:strategy")],
+                [InlineKeyboardButton("🧠 More: Premium Setups", callback_data="menu:setups")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")],
             ]
         )
     @staticmethod
@@ -1115,46 +1115,46 @@ class TelegramTradingBot:
         """Premium trade setups: SMC, mean reversion, breakouts."""
         return InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton("âš¡ AllOut", callback_data="allout:menu")],
+                [InlineKeyboardButton("⚡ AllOut", callback_data="allout:menu")],
                 [InlineKeyboardButton("Micro-Range", callback_data="stratmode:rapid_fire_sar"),
                  InlineKeyboardButton("Trend Pullback", callback_data="stratmode:rapid_fire_pullback")],
                 [InlineKeyboardButton("VWAP + Gamma", callback_data="stratmode:vwap_gamma_fade"),
                  InlineKeyboardButton("Opening Range", callback_data="stratmode:orb_ma_trend")],
                 [InlineKeyboardButton(
-                    "ðŸ”ª Liquidity Sweep + Reversal (SMC)",
+                    "🔪 Liquidity Sweep + Reversal (SMC)",
                     callback_data="preset:liquidity_sweep_reversal",
                 )],
                 [InlineKeyboardButton(
-                    "ðŸ§± Order Block Continuation (SMC)",
+                    "🧱 Order Block Continuation (SMC)",
                     callback_data="preset:order_block_reversal",
                 )],
                 [InlineKeyboardButton(
-                    "ðŸŒŠ Bollinger Mean Reversion",
+                    "🌊 Bollinger Mean Reversion",
                     callback_data="preset:bollinger_mean_revert",
                 )],
                 [InlineKeyboardButton(
-                    "âš¡ MACD Trend Pullback",
+                    "⚡ MACD Trend Pullback",
                     callback_data="preset:macd_trend_pullback",
                 )],
                 [InlineKeyboardButton(
-                    "ðŸš€ Donchian Breakout",
+                    "🚀 Donchian Breakout",
                     callback_data="preset:donchian_breakout",
                 )],
                 [InlineKeyboardButton(
-                    "ðŸ“ VWAP Reversion",
+                    "📍 VWAP Reversion",
                     callback_data="preset:vwap_reversion",
                 )],
                 [InlineKeyboardButton(
-                    "ðŸ”„ Engulfing Reversal",
+                    "🔄 Engulfing Reversal",
                     callback_data="preset:engulfing_reversal",
                 )],
-                [InlineKeyboardButton("ðŸŽ¯ RSI(2) Reversion", callback_data="preset:rsi2_reversion")],
-                [InlineKeyboardButton("ðŸŽ¯ Cumulative RSI(2)", callback_data="preset:cum_rsi2_reversion")],
-                [InlineKeyboardButton("7ï¸âƒ£ Double-7 Reversion", callback_data="preset:double_seven_reversion")],
-                [InlineKeyboardButton("ðŸ“‰ Williams %R Reversion", callback_data="preset:williams_r_reversion")],
-                [InlineKeyboardButton("ðŸ”» 3-Bar Pullback", callback_data="preset:three_bar_pullback")],
-                [InlineKeyboardButton("ðŸ§² Options Â· Levels Â· Order Flow âž¡ï¸", callback_data="menu:setups2")],
-                [InlineKeyboardButton("â¬…ï¸ Back", callback_data="menu:strategy")],
+                [InlineKeyboardButton("🎯 RSI(2) Reversion", callback_data="preset:rsi2_reversion")],
+                [InlineKeyboardButton("🎯 Cumulative RSI(2)", callback_data="preset:cum_rsi2_reversion")],
+                [InlineKeyboardButton("7️⃣ Double-7 Reversion", callback_data="preset:double_seven_reversion")],
+                [InlineKeyboardButton("📉 Williams %R Reversion", callback_data="preset:williams_r_reversion")],
+                [InlineKeyboardButton("🔻 3-Bar Pullback", callback_data="preset:three_bar_pullback")],
+                [InlineKeyboardButton("🧲 Options · Levels · Order Flow ➡️", callback_data="menu:setups2")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")],
             ]
         )
 
@@ -1163,26 +1163,26 @@ class TelegramTradingBot:
         """Options-level / volume-profile / order-flow setups."""
         return InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton("ðŸ“ Key Levels (set GEX / IV walls)", callback_data="menu:levels")],
-                [InlineKeyboardButton("ðŸ‘‘ Confluence Master", callback_data="preset:confluence_master")],
+                [InlineKeyboardButton("📐 Key Levels (set GEX / IV walls)", callback_data="menu:levels")],
+                [InlineKeyboardButton("👑 Confluence Master", callback_data="preset:confluence_master")],
                 [
-                    InlineKeyboardButton("ðŸ§± Call Wall", callback_data="preset:call_wall_rejection"),
-                    InlineKeyboardButton("ðŸ›¡ Put Wall", callback_data="preset:put_wall_bounce"),
+                    InlineKeyboardButton("🧱 Call Wall", callback_data="preset:call_wall_rejection"),
+                    InlineKeyboardButton("🛡 Put Wall", callback_data="preset:put_wall_bounce"),
                 ],
                 [
-                    InlineKeyboardButton("ðŸ’¥ GEX Breakout", callback_data="preset:gex_wall_breakout"),
-                    InlineKeyboardButton("ðŸ§² Gamma Flip", callback_data="preset:gamma_flip_regime"),
+                    InlineKeyboardButton("💥 GEX Breakout", callback_data="preset:gex_wall_breakout"),
+                    InlineKeyboardButton("🧲 Gamma Flip", callback_data="preset:gamma_flip_regime"),
                 ],
-                [InlineKeyboardButton("ðŸ“ IV Wall Fade", callback_data="preset:iv_wall_fade")],
+                [InlineKeyboardButton("📏 IV Wall Fade", callback_data="preset:iv_wall_fade")],
                 [
-                    InlineKeyboardButton("ðŸ“¦ Value Area 80%", callback_data="preset:value_area_reentry"),
-                    InlineKeyboardButton("ðŸŽ¯ POC Magnet", callback_data="preset:poc_magnet"),
+                    InlineKeyboardButton("📦 Value Area 80%", callback_data="preset:value_area_reentry"),
+                    InlineKeyboardButton("🎯 POC Magnet", callback_data="preset:poc_magnet"),
                 ],
                 [
-                    InlineKeyboardButton("ðŸŒŠ Delta Divergence", callback_data="preset:orderflow_delta_divergence"),
-                    InlineKeyboardButton("ðŸ“¶ Stacked Imbalance", callback_data="preset:orderflow_stacked_imbalance"),
+                    InlineKeyboardButton("🌊 Delta Divergence", callback_data="preset:orderflow_delta_divergence"),
+                    InlineKeyboardButton("📶 Stacked Imbalance", callback_data="preset:orderflow_stacked_imbalance"),
                 ],
-                [InlineKeyboardButton("â¬…ï¸ Back", callback_data="menu:setups")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="menu:setups")],
             ]
         )
 
@@ -1190,8 +1190,8 @@ class TelegramTradingBot:
     def _levels_menu_markup() -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton("ðŸ§² Options Setups", callback_data="menu:setups2")],
-                [InlineKeyboardButton("ðŸ  Main", callback_data="menu:main")],
+                [InlineKeyboardButton("🧲 Options Setups", callback_data="menu:setups2")],
+                [InlineKeyboardButton("🏠 Main", callback_data="menu:main")],
             ]
         )
 
@@ -1201,21 +1201,21 @@ class TelegramTradingBot:
             return f"<code>{value:,.2f}</code>" if value and value > 0 else "<i>not set</i>"
 
         return (
-            "ðŸ“ <b>KEY LEVELS</b>\n"
+            "📐 <b>KEY LEVELS</b>\n"
             f"{DIVIDER}\n"
-            f"ðŸ§± Call wall: {lv(strategy.gex_call_wall)}\n"
-            f"ðŸ›¡ Put wall: {lv(strategy.gex_put_wall)}\n"
-            f"ðŸ§² Gamma flip: {lv(strategy.gex_flip)}\n"
-            f"ðŸ“ IV upper: {lv(strategy.iv_upper)}\n"
-            f"ðŸ“ IV lower: {lv(strategy.iv_lower)}\n\n"
+            f"🧱 Call wall: {lv(strategy.gex_call_wall)}\n"
+            f"🛡 Put wall: {lv(strategy.gex_put_wall)}\n"
+            f"🧲 Gamma flip: {lv(strategy.gex_flip)}\n"
+            f"📏 IV upper: {lv(strategy.iv_upper)}\n"
+            f"📏 IV lower: {lv(strategy.iv_lower)}\n\n"
             f"Proximity tolerance: <code>{strategy.level_tolerance_pct}%</code> of price\n"
-            f"Profile lookback: <code>{strategy.profile_lookback}</code> bars  Â·  "
+            f"Profile lookback: <code>{strategy.profile_lookback}</code> bars  ·  "
             f"Delta lookback: <code>{strategy.delta_lookback}</code> bars\n\n"
             "Set from your options-data tool (SpotGamma, Barchart, TradingView, Deribit...):\n"
             "<code>/setlevels call=5400 put=5200 flip=5300 ivhi=5450 ivlo=5180</code>\n"
             "Optional: <code>tol=0.05 profile=300 delta=20</code>\n"
-            "Remove one: <code>/setlevels call=off</code>  Â·  Reset all: <code>/setlevels clear</code>\n\n"
-            "âš ï¸ <i>Walls move daily - refresh them each session. Stale levels = bad trades.</i>"
+            "Remove one: <code>/setlevels call=off</code>  ·  Reset all: <code>/setlevels clear</code>\n\n"
+            "⚠️ <i>Walls move daily - refresh them each session. Stale levels = bad trades.</i>"
         )
 
     @staticmethod
@@ -1226,7 +1226,7 @@ class TelegramTradingBot:
         if any(float(getattr(strategy, key, 0.0) or 0.0) > 0 for key in needed):
             return ""
         return (
-            "\n\nâš ï¸ This setup trades off key levels and none are set - it will stay flat. "
+            "\n\n⚠️ This setup trades off key levels and none are set - it will stay flat. "
             "Set them with /setlevels (e.g. /setlevels call=5400 put=5200)."
         )
 
@@ -1240,7 +1240,7 @@ class TelegramTradingBot:
                     callback_data=f"cat:{category}",
                 )]
             )
-        rows.append([InlineKeyboardButton("â¬…ï¸ Back", callback_data="menu:main")])
+        rows.append([InlineKeyboardButton("⬅️ Back", callback_data="menu:main")])
         return InlineKeyboardMarkup(rows)
 
     @staticmethod
@@ -1256,30 +1256,30 @@ class TelegramTradingBot:
                 bucket = []
         if bucket:
             rows.append(bucket)
-        rows.append([InlineKeyboardButton("â¬…ï¸ Asset Classes", callback_data="menu:instruments")])
+        rows.append([InlineKeyboardButton("⬅️ Asset Classes", callback_data="menu:instruments")])
         return InlineKeyboardMarkup(rows)
 
     @staticmethod
     def _dashboard_markup() -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton("Live refresh Â· 5 min", callback_data="dashboard:live"),
+                [InlineKeyboardButton("Live refresh · 5 min", callback_data="dashboard:live"),
                  InlineKeyboardButton("AllOut", callback_data="allout:menu")],
                 [
-                    InlineKeyboardButton("ðŸ”„ Refresh", callback_data="dashboard:refresh"),
-                    InlineKeyboardButton("ðŸ“Š Status", callback_data="menu:status"),
+                    InlineKeyboardButton("🔄 Refresh", callback_data="dashboard:refresh"),
+                    InlineKeyboardButton("📊 Status", callback_data="menu:status"),
                 ],
                 [
-                    InlineKeyboardButton("â–¶ï¸ Run", callback_data="menu:run"),
-                    InlineKeyboardButton("â¹ Stop", callback_data="menu:stop"),
+                    InlineKeyboardButton("▶️ Run", callback_data="menu:run"),
+                    InlineKeyboardButton("⏹ Stop", callback_data="menu:stop"),
                 ],
                 [
-                    InlineKeyboardButton("ðŸŽ¯ Strategy", callback_data="menu:strategy"),
-                    InlineKeyboardButton("ðŸ§  Setups", callback_data="menu:setups"),
+                    InlineKeyboardButton("🎯 Strategy", callback_data="menu:strategy"),
+                    InlineKeyboardButton("🧠 Setups", callback_data="menu:setups"),
                 ],
                 [
-                    InlineKeyboardButton("ðŸ§¾ Config", callback_data="menu:config"),
-                    InlineKeyboardButton("ðŸ  Main", callback_data="menu:main"),
+                    InlineKeyboardButton("🧾 Config", callback_data="menu:config"),
+                    InlineKeyboardButton("🏠 Main", callback_data="menu:main"),
                 ],
             ]
         )
@@ -1294,9 +1294,9 @@ class TelegramTradingBot:
                 ],
                 [
                     InlineKeyboardButton("NinjaTrader", callback_data="broker:ninjatrader"),
-                    InlineKeyboardButton("â‚¿ Crypto (24/7 Paper)", callback_data="broker:crypto_paper"),
+                    InlineKeyboardButton("₿ Crypto (24/7 Paper)", callback_data="broker:crypto_paper"),
                 ],
-                [InlineKeyboardButton("â¬…ï¸ Back", callback_data="menu:main")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="menu:main")],
             ]
         )
 
@@ -1357,13 +1357,13 @@ class TelegramTradingBot:
             if account_environment in {"live", "demo"}:
                 callback_data = f"acct:{account_environment}:{account_id}"
                 button_text = (
-                    f"âœ… [{account_environment}] {label}"
+                    f"✅ [{account_environment}] {label}"
                     if is_selected
                     else f"Use [{account_environment}] {label}"
                 )
             else:
                 callback_data = f"acct:{account_id}"
-                button_text = f"âœ… {label}" if is_selected else f"Use {label}"
+                button_text = f"✅ {label}" if is_selected else f"Use {label}"
             rows.append(
                 [
                     InlineKeyboardButton(
@@ -1374,8 +1374,8 @@ class TelegramTradingBot:
             )
         rows.append(
             [
-                InlineKeyboardButton("ðŸ”„ Refresh", callback_data="menu:accounts"),
-                InlineKeyboardButton("â¬…ï¸ Back", callback_data="menu:main"),
+                InlineKeyboardButton("🔄 Refresh", callback_data="menu:accounts"),
+                InlineKeyboardButton("⬅️ Back", callback_data="menu:main"),
             ]
         )
         return InlineKeyboardMarkup(rows)
@@ -1520,13 +1520,13 @@ class TelegramTradingBot:
     @staticmethod
     def _strategy_brief(strategy: Any) -> str:
         return (
-            f"ðŸŽ¯ Mode: {_strategy_mode_name(strategy.strategy_mode)}\n"
-            f"ðŸ“Œ Symbol: {strategy.symbol}  Â·  Qty: {strategy.quantity}\n"
-            f"ðŸ“ˆ EMA {strategy.ema_fast_period}/{strategy.ema_slow_period}  Â·  "
+            f"🎯 Mode: {_strategy_mode_name(strategy.strategy_mode)}\n"
+            f"📌 Symbol: {strategy.symbol}  ·  Qty: {strategy.quantity}\n"
+            f"📈 EMA {strategy.ema_fast_period}/{strategy.ema_slow_period}  ·  "
             f"TF {strategy.timeframe_seconds}s\n"
-            f"âš–ï¸ Risk: {strategy.min_risk_percent:.1f}-{strategy.max_risk_percent:.1f}%\n"
-            f"ðŸ›¡ SL {strategy.stop_loss_points:.1f}pts  Â·  TP {strategy.take_profit_points:.1f}pts\n"
-            f"ðŸ” Trail {strategy.trailing_stop_points:.1f}pts "
+            f"⚖️ Risk: {strategy.min_risk_percent:.1f}-{strategy.max_risk_percent:.1f}%\n"
+            f"🛡 SL {strategy.stop_loss_points:.1f}pts  ·  TP {strategy.take_profit_points:.1f}pts\n"
+            f"🔁 Trail {strategy.trailing_stop_points:.1f}pts "
             f"(act {strategy.trailing_activation_points:.1f} / "
             f"lock {strategy.trailing_lock_in_points:.1f})"
         )
@@ -1605,10 +1605,10 @@ class TelegramTradingBot:
         else:
             sl_op, tp_op = "", ""
         rows = [
-            ("ðŸ›‘ Stop loss", sl_op, snapshot.stop_loss_price),
-            ("ðŸŽ¯ Take profit", tp_op, snapshot.take_profit_price),
-            ("ðŸ” Trailing SL", sl_op, snapshot.trailing_sl_price),
-            ("ðŸ“¡ Broker stop", sl_op, broker_stop),
+            ("🛑 Stop loss", sl_op, snapshot.stop_loss_price),
+            ("🎯 Take profit", tp_op, snapshot.take_profit_price),
+            ("🔁 Trailing SL", sl_op, snapshot.trailing_sl_price),
+            ("📡 Broker stop", sl_op, broker_stop),
         ]
         return "\n".join(
             f"{label} {op} <code>{fmt(value)}</code>".replace("  ", " ")
@@ -1617,23 +1617,23 @@ class TelegramTradingBot:
 
     @staticmethod
     def _status_text(snapshot: StatusSnapshot, tz: tzinfo | None = None) -> str:
-        state = "ðŸŸ¢ <b>RUNNING</b>" if snapshot.running else "ðŸ”´ <b>STOPPED</b>"
+        state = "🟢 <b>RUNNING</b>" if snapshot.running else "🔴 <b>STOPPED</b>"
         fmt_price = TelegramTradingBot._format_price
         fmt_money = TelegramTradingBot._format_money
         lines = [
-            "ðŸ“Š <b>BOT STATUS</b>",
+            "📊 <b>BOT STATUS</b>",
             DIVIDER,
-            f"{state}  Â·  <b>{_esc(snapshot.symbol or 'n/a')}</b>",
+            f"{state}  ·  <b>{_esc(snapshot.symbol or 'n/a')}</b>",
             "",
-            "ðŸ’¹ <b>Market</b>",
+            "💹 <b>Market</b>",
             f"Last price: <code>{fmt_price(snapshot.last_price)}</code>",
             f"Position: {_position_badge(snapshot.position)}",
             f"Entry: <code>{fmt_price(snapshot.entry_price)}</code>",
             "",
-            "ðŸ›¡ <b>Exit levels</b>",
+            "🛡 <b>Exit levels</b>",
             TelegramTradingBot._exit_levels_html(snapshot),
             "",
-            "ðŸ’° <b>P&amp;L</b>",
+            "💰 <b>P&amp;L</b>",
             f"Equity: <code>{fmt_money(getattr(snapshot, 'equity', None))}</code>",
             f"Free margin: <code>{fmt_money(snapshot.account_balance)}</code>",
             f"Unrealized: {_signed_money(snapshot.unrealized_pnl)}",
@@ -1641,20 +1641,20 @@ class TelegramTradingBot:
             f"Today total: {_signed_money(snapshot.total_pnl)}",
             f"Trades today: <b>{snapshot.trade_count}</b>",
             "",
-            "ðŸ§  <b>Last signal</b>",
+            "🧠 <b>Last signal</b>",
             f"Quality: <code>{_quality_bar(snapshot.last_signal_quality)}</code>",
             f"Risk used: <code>${snapshot.last_risk_usd:,.2f} ({snapshot.last_risk_percent:.2f}%)</code>",
             f"Last exit: {_esc(snapshot.last_exit_reason or 'n/a')}",
         ]
-        lines.append(f"Estimated costs today: {_signed_money(snapshot.daily_fees)} Â· Entries filtered: {snapshot.fee_blocked}")
+        lines.append(f"Estimated costs today: {_signed_money(snapshot.daily_fees)} · Entries filtered: {snapshot.fee_blocked}")
         if snapshot.allout:
             lines.extend(_paper_lines(snapshot))
         if snapshot.last_error:
-            lines += ["", f"âš ï¸ <b>Last error</b>\n<code>{_esc(snapshot.last_error)}</code>"]
+            lines += ["", f"⚠️ <b>Last error</b>\n<code>{_esc(snapshot.last_error)}</code>"]
         zone = tz or _host_tz()
         midnight = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
         roll = midnight.astimezone(zone).strftime("%H:%M ") + tz_label(zone)
-        lines += ["", f"ðŸ•’ Updated {stamp_in(zone)} Â· day resets {roll}"]
+        lines += ["", f"🕒 Updated {stamp_in(zone)} · day resets {roll}"]
         return "\n".join(lines)
 
     async def _dashboard_text(self, user_id: int) -> str:
@@ -1685,7 +1685,7 @@ class TelegramTradingBot:
             if config is not None
             else "n/a"
         )
-        state = "ðŸŸ¢ <b>RUNNING</b>" if snapshot.running else "ðŸ”´ <b>STOPPED</b>"
+        state = "🟢 <b>RUNNING</b>" if snapshot.running else "🔴 <b>STOPPED</b>"
         acct = _esc(account_id or "n/a")
         if account_spec:
             acct += f" ({_esc(account_spec)})"
@@ -1693,22 +1693,22 @@ class TelegramTradingBot:
             acct = _esc(snapshot.allout_account)   # the account AllOut is really trading, even if /setaccount changed since
 
         lines = [
-            "ðŸ“‰ <b>TRADING DASHBOARD</b>",
+            "📉 <b>TRADING DASHBOARD</b>",
             DIVIDER,
-            f"{state}  Â·  ðŸ¦ {_esc(broker_name)}",
+            f"{state}  ·  🏦 {_esc(broker_name)}",
             f"Account: <code>{acct}</code>",
             f"Symbol: <b>{_esc(snapshot.symbol or 'n/a')}</b>",
             f"Strategy: <b>{_esc(strategy_mode)}</b>",
             "",
-            "ðŸ’¹ <b>Market</b>",
+            "💹 <b>Market</b>",
             f"Last price: <code>{self._format_price(snapshot.last_price)}</code>",
             f"Position: {_position_badge(snapshot.position)}",
             f"Entry: <code>{self._format_price(snapshot.entry_price)}</code>",
             "",
-            "ðŸ›¡ <b>Exit levels</b>",
+            "🛡 <b>Exit levels</b>",
             self._exit_levels_html(snapshot),
             "",
-            "ðŸ’° <b>P&amp;L</b>",
+            "💰 <b>P&amp;L</b>",
             f"Equity: <code>{self._format_money(getattr(snapshot, 'equity', None) or account_balance)}</code>",
             f"Free margin: <code>{self._format_money(account_balance)}</code>",
             f"Unrealized: {_signed_money(snapshot.unrealized_pnl)}",
@@ -1716,30 +1716,30 @@ class TelegramTradingBot:
             f"Today total: {_signed_money(snapshot.total_pnl)}",
             f"Trades today: <b>{snapshot.trade_count}</b>",
         ]
-        lines.append(f"Estimated costs today: {_signed_money(snapshot.daily_fees)} Â· Entries filtered: {snapshot.fee_blocked}")
+        lines.append(f"Estimated costs today: {_signed_money(snapshot.daily_fees)} · Entries filtered: {snapshot.fee_blocked}")
         if snapshot.allout:
             lines.extend(_paper_lines(snapshot))
         if snapshot.last_error:
-            lines += ["", f"âš ï¸ <b>Last error</b>\n<code>{_esc(snapshot.last_error)}</code>"]
-        lines += ["", f"ðŸ•’ Updated {stamp_in(self._user_tz(user_id))}"]
+            lines += ["", f"⚠️ <b>Last error</b>\n<code>{_esc(snapshot.last_error)}</code>"]
+        lines += ["", f"🕒 Updated {stamp_in(self._user_tz(user_id))}"]
         return "\n".join(lines)
 
     def _main_menu_text(self, user_id: int) -> str:
         """Home screen: live state at a glance above the menu buttons."""
-        lines = ["ðŸ  <b>MAIN MENU</b>", DIVIDER]
+        lines = ["🏠 <b>MAIN MENU</b>", DIVIDER]
         try:
             snapshot = self._manager.status(user_id)
             config = self._store.get_user_config(user_id)
         except Exception:  # noqa: BLE001
-            return "ðŸ  <b>MAIN MENU</b>"
+            return "🏠 <b>MAIN MENU</b>"
         lines.append(
-            "ðŸŸ¢ <b>RUNNING</b>" if snapshot.running else "ðŸ”´ <b>STOPPED</b>"
+            "🟢 <b>RUNNING</b>" if snapshot.running else "🔴 <b>STOPPED</b>"
         )
         if config is None or not config.credentials:
-            lines.append("âš ï¸ No account linked yet - tap <b>âž• Add Account</b> to begin.")
+            lines.append("⚠️ No account linked yet - tap <b>➕ Add Account</b> to begin.")
         else:
             lines.append(
-                f"ðŸ¦ {_esc(config.broker)}  Â·  ðŸ“Œ <b>{_esc(config.strategy.symbol)}</b>"
+                f"🏦 {_esc(config.broker)}  ·  📌 <b>{_esc(config.strategy.symbol)}</b>"
             )
             try:
                 scan = Brain.for_store(self._store).settings(user_id)["allout"]
@@ -1747,14 +1747,14 @@ class TelegramTradingBot:
             except Exception:  # noqa: BLE001
                 plan = None
             if plan is not None:
-                lines.append(f"ðŸŽ¯ âš¡ AllOut Â· {_allout_badge(plan.mode)}")
+                lines.append(f"🎯 ⚡ AllOut · {_allout_badge(plan.mode)}")
             else:
                 lines.append(
-                    f"ðŸŽ¯ {_esc(_strategy_mode_name(config.strategy.strategy_mode))}"
+                    f"🎯 {_esc(_strategy_mode_name(config.strategy.strategy_mode))}"
                 )
         lines.append(f"Position: {_position_badge(snapshot.position)}")
         lines.append(
-            f"ðŸ’° Today: {_signed_money(snapshot.total_pnl)}  Â·  Trades: <b>{snapshot.trade_count}</b>"
+            f"💰 Today: {_signed_money(snapshot.total_pnl)}  ·  Trades: <b>{snapshot.trade_count}</b>"
         )
         return "\n".join(lines)
 
@@ -1782,8 +1782,8 @@ class TelegramTradingBot:
 
     async def _start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text(
-            "ðŸ‘‹ <b>Trading Bot ready</b>\n"
-            "Quick controls are pinned below âŒ¨ï¸ - tap <b>ðŸ  Menu</b> any time.\n"
+            "👋 <b>Trading Bot ready</b>\n"
+            "Quick controls are pinned below ⌨️ - tap <b>🏠 Menu</b> any time.\n"
             "Full command list: /help",
             parse_mode=HTML,
             reply_markup=QUICK_KEYBOARD,
@@ -1809,21 +1809,21 @@ class TelegramTradingBot:
     @staticmethod
     def _help_text() -> str:
         return (
-            "â“ <b>HELP &amp; COMMANDS</b>\n"
+            "❓ <b>HELP &amp; COMMANDS</b>\n"
             f"{DIVIDER}\n"
-            "âš¡ <b>Quick start</b>\n"
-            "1) /setbroker â†’ 2) /setcreds â†’ 3) /accounts â†’ 4) /setaccount\n"
-            "5) Pick a setup in /menu â†’ ðŸ§  Trade Setups\n"
+            "⚡ <b>Quick start</b>\n"
+            "1) /setbroker → 2) /setcreds → 3) /accounts → 4) /setaccount\n"
+            "5) Pick a setup in /menu → 🧠 Trade Setups\n"
             "6) /run  (watch it with /dashboard)\n\n"
-            "ðŸ”Œ <b>Broker &amp; account</b>\n"
+            "🔌 <b>Broker &amp; account</b>\n"
             "<code>/setbroker &lt;tradovate|tradelocker|ninjatrader|crypto_paper&gt;</code>\n"
             "<code>/setcreds tradovate &lt;user&gt; &lt;pass&gt; &lt;appId&gt; &lt;cid&gt; &lt;sec&gt; [live|demo]</code>\n"
             "<code>/setcreds tradelocker &lt;email&gt; &lt;pass&gt; &lt;server&gt; [live|demo|both]</code>\n"
             "<code>/setcreds ninjatrader &lt;accountName&gt; [incomingDir] [priceSymbolOverride]</code>\n"
             "<code>/setcreds crypto_paper [startingBalance=10000] [accountName=PAPER-CRYPTO]</code>\n"
-            "<code>/accounts</code>  Â·  <code>/setaccount &lt;accountId|accNum|name|live:id|demo:id&gt;</code>\n"
+            "<code>/accounts</code>  ·  <code>/setaccount &lt;accountId|accNum|name|live:id|demo:id&gt;</code>\n"
             "<code>/clearcreds</code>\n\n"
-            "ðŸŽ¯ <b>Strategy</b>\n"
+            "🎯 <b>Strategy</b>\n"
             "<code>/setmode &lt;ema|supertrend|ema_rsi|ema_retest|breakout|sweep|order_block|bollinger|macd|donchian|vwap|engulfing|rsi2|cum_rsi2|double7|williams|three_bar|callwall|putwall|gexbreak|gflip|ivfade|va|poc|deltadiv|imbalance|confluence&gt;</code>\n"
             "<code>/setstrategy &lt;symbol&gt; [qty] [emaFast] [emaSlow] [sma] [atrP] [atrMult] [wilder] [tfSec 1-30] [minRisk] [maxRisk]</code>\n"
             "<code>/risk</code> | <code>/risk auto</code> | <code>/risk usd 25</code> | <code>/risk pct 1.5</code> | "
@@ -1833,22 +1833,22 @@ class TelegramTradingBot:
             "<code>/settrailing &lt;trailPoints&gt; [activationPoints] [lockInPoints]</code>\n"
             "<code>/settrailpreset &lt;cut_fast|balanced|runner|off&gt;</code>\n"
             "<code>/setlevels call=5400 put=5200 flip=5300 ivhi=5450 ivlo=5180</code> - GEX / IV levels (<code>/setlevels clear</code> to reset)\n\n"
-            "ðŸª™ <b>Symbols</b>\n"
+            "🪙 <b>Symbols</b>\n"
             "<code>/listsymbols [prefix...]</code> - what your broker offers\n"
             "<code>/setsymbol &lt;SYMBOL&gt; [qty]</code> - set the symbol manually\n\n"
-            "âš¡ <b>AllOut</b> (every strategy Ã— market Ã— timeframe)\n"
+            "⚡ <b>AllOut</b> (every strategy × market × timeframe)\n"
             "Fires real orders on whichever account is <b>active</b>: demo or live. Switch with /accounts. "
             "LIVE asks for a confirmation each time you /run.\n"
-            "<code>/allout</code> menu  Â·  <code>/allout exec account|paper</code> (paper = simulate only)  Â·  "
+            "<code>/allout</code> menu  ·  <code>/allout exec account|paper</code> (paper = simulate only)  ·  "
             "<code>/setmode allout</code>\n\n"
-            "ðŸ•¹ <b>Control</b>\n"
-            "/run  Â·  /stop  Â·  /dashboard  Â·  /status  Â·  /showconfig  Â·  /menu  Â·  /link\n\n"
-            "ðŸ’¡ <b>Tips</b>\n"
-            "â€¢ TradeLocker says 'instrument not found'? Run <code>/listsymbols btc</code>, "
+            "🕹 <b>Control</b>\n"
+            "/run  ·  /stop  ·  /dashboard  ·  /status  ·  /showconfig  ·  /menu  ·  /link\n\n"
+            "💡 <b>Tips</b>\n"
+            "• TradeLocker says 'instrument not found'? Run <code>/listsymbols btc</code>, "
             "then <code>/setsymbol &lt;THAT_NAME&gt;</code>.\n"
-            "â€¢ ðŸŽ¯ setups (RSI2, CumRSI2, Double-7, Williams %R, 3-Bar) are in /menu â†’ ðŸ§  Trade Setups.\n"
-            "â€¢ â‚¿ Crypto trades 24/7 via the built-in Binance feed + paper broker.\n\n"
-            "âš ï¸ <i>This bot places real automated orders once /run is active. Paper trade first.</i>"
+            "• 🎯 setups (RSI2, CumRSI2, Double-7, Williams %R, 3-Bar) are in /menu → 🧠 Trade Setups.\n"
+            "• ₿ Crypto trades 24/7 via the built-in Binance feed + paper broker.\n\n"
+            "⚠️ <i>This bot places real automated orders once /run is active. Paper trade first.</i>"
         )
 
     async def _help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2037,7 +2037,7 @@ class TelegramTradingBot:
                 acc_num = account.get("accNum")
                 acc_num_suffix = f" accNum={acc_num}" if acc_num is not None else ""
                 selected_marker = (
-                    " âœ…"
+                    " ✅"
                     if str(account.get("id", "")).strip() == str(config.account_id or "").strip()
                     and (
                         selected_environment is None
@@ -2047,7 +2047,7 @@ class TelegramTradingBot:
                     else ""
                 )
                 selected_marker = (
-                    " âœ…"
+                    " ✅"
                     if str(account.get("id", "")).strip() == str(config.account_id or "").strip()
                     and (
                         selected_environment is None
@@ -2133,7 +2133,7 @@ class TelegramTradingBot:
             environment = str(account.get("environment", "")).strip().lower()
             env_suffix = f" env={environment}" if environment in {"live", "demo"} else ""
             selected_marker = (
-                " âœ…"
+                " ✅"
                 if str(account_id or "").strip() == str(config.account_id or "").strip()
                 and (
                     selected_environment is None
@@ -2300,7 +2300,7 @@ class TelegramTradingBot:
                             raise ValueError("Example: /allout tf 5s 15s 1m 5m")
                         times.add(int(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]])
                     if not 1 <= len(times) <= 8 or not all(1 <= tf <= 86400 for tf in times):
-                        raise ValueError("Choose 1â€“8 timeframes between 1s and 1d.")
+                        raise ValueError("Choose 1–8 timeframes between 1s and 1d.")
                     patch = {"timeframes": sorted(times)}
                 elif cmd == "symbols" and len(args) > 1:
                     symbols = re.split(r"[ ,]+", " ".join(args[1:]).upper().strip())
@@ -2350,50 +2350,50 @@ class TelegramTradingBot:
         config = self._store.get_user_config(uid)
         plan = resolve_execution(config, opts) if config else None
         if plan is None:
-            target = "âš ï¸ No broker linked yet: /setcreds, then /accounts."
+            target = "⚠️ No broker linked yet: /setcreds, then /accounts."
         elif not plan.real:
             why = "Crypto Paper broker" if plan.broker == "crypto_paper" else "simulate-only is selected"
-            target = f"ðŸ“ <b>Simulation only</b> ({why}): no orders are sent."
+            target = f"📝 <b>Simulation only</b> ({why}): no orders are sent."
         elif not plan.account_id:
-            target = (f"âš ï¸ <b>No account selected.</b> AllOut will fire on the account you choose "
-                      f"({'LIVE' if plan.mode == 'live' else 'DEMO'} environment) â€” tap ðŸ“‚ below.")
+            target = (f"⚠️ <b>No account selected.</b> AllOut will fire on the account you choose "
+                      f"({'LIVE' if plan.mode == 'live' else 'DEMO'} environment) — tap 📂 below.")
         elif plan.mode == "live":
-            target = (f"ðŸ”´ <b>LIVE</b> Â· real orders on <code>{_esc(plan.account_label)}</code>\n"
+            target = (f"🔴 <b>LIVE</b> · real orders on <code>{_esc(plan.account_label)}</code>\n"
                       "You are asked to confirm every time you press Run.")
         else:
-            target = f"ðŸŸ¡ <b>DEMO</b> Â· real orders on <code>{_esc(plan.account_label)}</code>"
-        text = (f"<b>âš¡ AllOut</b> Â· {'Armed' if opts.get('on') else 'Off'}\n"
-                f"ðŸŽ¯ Fires on: {target}\n"
-                f"Scope: {_esc(opts.get('scope'))} | Style: {_esc(opts.get('style', 'all'))} | R:R â‰¥ {opts['min_rr']:g} after costs\n"
+            target = f"🟡 <b>DEMO</b> · real orders on <code>{_esc(plan.account_label)}</code>"
+        text = (f"<b>⚡ AllOut</b> · {'Armed' if opts.get('on') else 'Off'}\n"
+                f"🎯 Fires on: {target}\n"
+                f"Scope: {_esc(opts.get('scope'))} | Style: {_esc(opts.get('style', 'all'))} | R:R ≥ {opts['min_rr']:g} after costs\n"
                 f"Trailing stop: {'on (rides behind price)' if opts.get('trail', True) else 'off (fixed at entry)'}"
                 f" | Slots: {opts.get('slots', 1)}\n"
                 f"Timeframes (seconds): {_esc(opts.get('timeframes'))}\nSymbols: {_esc(symbols)}\n"
                 f"Setups: {_esc(', '.join(opts.get('setups') or []) or 'every setup (style ' + str(opts.get('style', 'all')) + ')')}\n"
                 f"Free options feed: {'on' if settings.get('auto_levels') else 'off'}\n\n"
-                "It fires on whichever account is active: pick a demo or live account under ðŸ“‚ and AllOut follows. "
+                "It fires on whichever account is active: pick a demo or live account under 📂 and AllOut follows. "
                 "Rapid style keeps you in the market: the stop sits under a long and over a short, and every hit "
                 "flips the position (buy with the sell stop under it, sell with the buy stop over it) - no take-profit. "
                 "One position at a time; your quantity, risk % and daily-loss limit always apply.\n\n"
-                "/allout setups list|all|<name>... Â· /allout tf 5s 15s 1m Â· /allout symbols all Â· /allout rr 1.5 Â· /allout style all|rapid|classic\n"
-                "/allout trail on|off Â· /allout slots 3 Â· "
-                "/allout exec account|paper Â· /allout levels on Â· /fees Â· /brain Â· /run Â· /stop")
+                "/allout setups list|all|<name>... · /allout tf 5s 15s 1m · /allout symbols all · /allout rr 1.5 · /allout style all|rapid|classic\n"
+                "/allout trail on|off · /allout slots 3 · "
+                "/allout exec account|paper · /allout levels on · /fees · /brain · /run · /stop")
         if notice:
             text += "\n\n" + _esc(notice)
         exec_now = str(opts.get("exec", "account"))
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("All strategies Â· all markets", callback_data="allout:all")],
+            [InlineKeyboardButton("All strategies · all markets", callback_data="allout:all")],
             [InlineKeyboardButton("All strategies", callback_data="allout:strategies"),
              InlineKeyboardButton("All markets", callback_data="allout:markets")],
             [InlineKeyboardButton("Current market + strategy", callback_data="allout:market")],
-            [InlineKeyboardButton(("âœ… " if opts.get("trail", True) else "") + "Trailing stop",
+            [InlineKeyboardButton(("✅ " if opts.get("trail", True) else "") + "Trailing stop",
                                   callback_data="allout:trailon"),
-             InlineKeyboardButton(("âœ… " if not opts.get("trail", True) else "") + "Fixed stop",
+             InlineKeyboardButton(("✅ " if not opts.get("trail", True) else "") + "Fixed stop",
                                   callback_data="allout:trailoff")],
-            [InlineKeyboardButton(("âœ… " if exec_now == "account" else "") + "Fire on active account", callback_data="allout:execaccount"),
-             InlineKeyboardButton(("âœ… " if exec_now == "paper" else "") + "Simulate only", callback_data="allout:execpaper")],
-            [InlineKeyboardButton("ðŸ“‚ Choose account (demo / live)", callback_data="menu:accounts")],
-            [InlineKeyboardButton("â–¶ï¸ Run", callback_data="menu:run"),
-             InlineKeyboardButton("â¹ Stop", callback_data="menu:stop")],
+            [InlineKeyboardButton(("✅ " if exec_now == "account" else "") + "Fire on active account", callback_data="allout:execaccount"),
+             InlineKeyboardButton(("✅ " if exec_now == "paper" else "") + "Simulate only", callback_data="allout:execpaper")],
+            [InlineKeyboardButton("📂 Choose account (demo / live)", callback_data="menu:accounts")],
+            [InlineKeyboardButton("▶️ Run", callback_data="menu:run"),
+             InlineKeyboardButton("⏹ Stop", callback_data="menu:stop")],
             [InlineKeyboardButton("Off", callback_data="allout:off"),
              InlineKeyboardButton("Dashboard", callback_data="menu:dashboard")],
         ])
@@ -2410,11 +2410,11 @@ class TelegramTradingBot:
         grouped = await asyncio.to_thread(brain._grouped, uid, paper_scan="real" if real else True)
         adapt = brain.settings(uid).get("adapt", True)
         ranked = sorted(grouped["arm"].items(), key=lambda item: item[1]["exp_r"] * item[1]["n"] / (item[1]["n"] + 20), reverse=True)
-        lines = [f"<b>ðŸ§  AllOut learning</b> Â· {'on' if adapt else 'off'}",
+        lines = [f"<b>🧠 AllOut learning</b> · {'on' if adapt else 'off'}",
                  f"Closed {'account (demo + live)' if real else 'simulated'} trades: {grouped['rows']}",
                  "Net R after estimated trading costs (n = trades):"]
         for (mode, symbol, tf), stat in ranked[:8]:
-            lines.append(f"{_esc(symbol)} Â· {_esc(_strategy_mode_name(mode))} Â· {tf}s: {stat['exp_r']:+.2f}R (n={stat['n']})")
+            lines.append(f"{_esc(symbol)} · {_esc(_strategy_mode_name(mode))} · {tf}s: {stat['exp_r']:+.2f}R (n={stat['n']})")
         if not ranked:
             lines.append("Waiting for closed trades; no performance claimed.")
         tz = self._user_tz(uid)
@@ -2480,7 +2480,7 @@ class TelegramTradingBot:
         hints = "Usage: /setfees pct <round-trip %> | usd <commission per contract per side> | slip <ticks per side> | gate <target/cost multiple> | reset"
         if not args:
             current = brain.settings(uid)
-            await self._send_menu_message(update, f"{hints}\nOverrides: {current['fees'] or 'defaults'} Â· gate: {current['fee_gate_x']:g}Ã—")
+            await self._send_menu_message(update, f"{hints}\nOverrides: {current['fees'] or 'defaults'} · gate: {current['fee_gate_x']:g}×")
             return
         names = {"pct": "pct_round_trip", "usd": "usd_per_contract_side", "slip": "slip_ticks_side"}
         try:
@@ -2521,8 +2521,8 @@ class TelegramTradingBot:
                 update,
                 "Fee screen could not read your saved settings "
                 f"({type(exc).__name__}). Defaults still apply:\n"
-                "Crypto ~0.12% Â· FX ~0.012% Â· Indices ~0.025% Â· Metals ~0.02% Â· Energy ~0.05% round trip\n"
-                "Micro futures $0.75 / contract / side Â· Standard $2.25 Â· Slippage 0.5 ticks per side\n"
+                "Crypto ~0.12% · FX ~0.012% · Indices ~0.025% · Metals ~0.02% · Energy ~0.05% round trip\n"
+                "Micro futures $0.75 / contract / side · Standard $2.25 · Slippage 0.5 ticks per side\n"
                 "/setfees reset clears a broken override.",
             )
             return
@@ -2539,8 +2539,8 @@ class TelegramTradingBot:
         except (TypeError, ValueError):
             gate = 1.5
 
-        lines.append("ðŸ’µ Trading costs")
-        lines.append(f"Fee gate: trade must clear {gate:g}Ã— the round-trip cost (0 = off)")
+        lines.append("💵 Trading costs")
+        lines.append(f"Fee gate: trade must clear {gate:g}× the round-trip cost (0 = off)")
         if fees:
             lines.append("Custom overrides:")
             for key, label, unit in (
@@ -2551,16 +2551,16 @@ class TelegramTradingBot:
                 if key not in fees:
                     continue
                 try:
-                    lines.append(f"  â€¢ {label}: {float(fees[key]):g}{unit}")
+                    lines.append(f"  • {label}: {float(fees[key]):g}{unit}")
                 except (TypeError, ValueError):
-                    lines.append(f"  â€¢ {label}: <invalid save: {fees[key]!r}> â€” /setfees reset")
+                    lines.append(f"  • {label}: <invalid save: {fees[key]!r}> — /setfees reset")
         else:
             lines.append("Custom overrides: none (defaults below)")
         lines.append("")
         lines.append("Defaults")
-        lines.append("  â€¢ Crypto 0.12% Â· FX 0.012% Â· Indices 0.025% Â· Metals 0.02% Â· Energy 0.05% round trip")
-        lines.append("  â€¢ Micro futures (MES, MNQ, M2K, MYM, MGC, MCL): $0.75 / contract / side")
-        lines.append("  â€¢ Standard futures: $2.25 / contract / side Â· slippage 0.5 ticks / side")
+        lines.append("  • Crypto 0.12% · FX 0.012% · Indices 0.025% · Metals 0.02% · Energy 0.05% round trip")
+        lines.append("  • Micro futures (MES, MNQ, M2K, MYM, MGC, MCL): $0.75 / contract / side")
+        lines.append("  • Standard futures: $2.25 / contract / side · slippage 0.5 ticks / side")
 
         # Show the real numbers for the symbol that is actually being traded.
         symbol = None
@@ -2581,15 +2581,15 @@ class TelegramTradingBot:
                 per_point = (tick_value / tick_size) if tick_size > 0 else 1.0
                 money = cost_p * per_point
                 lines.append("")
-                lines.append(f"Your symbol {symbol}" + ("" if price > 0 else " (no quote yet â€” per 1.0 price)"))
-                lines.append(f"  â€¢ Round trip â‰ˆ {cost_p:.4g} price ({ticks:.1f} ticks â‰ˆ ${money:.2f} per contract)")
-                lines.append(f"  â€¢ Minimum move to clear the gate â‰ˆ {need:.4g} price ({need / tick_size:.1f} ticks)"
-                             if tick_size > 0 else f"  â€¢ Minimum move to clear the gate â‰ˆ {need:.4g} price")
+                lines.append(f"Your symbol {symbol}" + ("" if price > 0 else " (no quote yet — per 1.0 price)"))
+                lines.append(f"  • Round trip ≈ {cost_p:.4g} price ({ticks:.1f} ticks ≈ ${money:.2f} per contract)")
+                lines.append(f"  • Minimum move to clear the gate ≈ {need:.4g} price ({need / tick_size:.1f} ticks)"
+                             if tick_size > 0 else f"  • Minimum move to clear the gate ≈ {need:.4g} price")
             except Exception as exc:  # noqa: BLE001
                 lines.append("")
                 lines.append(f"Your symbol {symbol}: cost preview unavailable ({type(exc).__name__}).")
         lines.append("")
-        lines.append("/setfees pct 0.12 Â· /setfees usd 0.75 Â· /setfees slip 0.5 Â· /setfees gate 1.5 Â· /setfees reset")
+        lines.append("/setfees pct 0.12 · /setfees usd 0.75 · /setfees slip 0.5 · /setfees gate 1.5 · /setfees reset")
         await self._send_menu_message(update, "\n".join(lines))
 
     def _user_tz(self, user_id: int) -> tzinfo:
@@ -2632,7 +2632,7 @@ class TelegramTradingBot:
             (head + "\n"
              f"Right now: {datetime.now(zone).strftime('%a %d %b %H:%M:%S')}\n"
              f"Trading day rolls over at {self._day_boundary_text(uid)}\n\n"
-             "Change it: /timezone America/Phoenix Â· /timezone -7 Â· /timezone auto "
+             "Change it: /timezone America/Phoenix · /timezone -7 · /timezone auto "
              "(auto follows the machine the bot runs on)."),
         )
 
@@ -2721,7 +2721,7 @@ class TelegramTradingBot:
 
         text = self._levels_text(strategy)
         if problems:
-            text += "\n\nâš ï¸ <b>Check:</b> " + _esc("; ".join(problems))
+            text += "\n\n⚠️ <b>Check:</b> " + _esc("; ".join(problems))
         await self._send_menu_message(
             update,
             text,
@@ -2984,10 +2984,10 @@ class TelegramTradingBot:
         )
 
     _STARTED_TEXT = {
-        "paper_started": "ðŸŸ¢ <b>AllOut STARTED</b> Â· ðŸ“ simulation, no orders",
-        "demo_started": "ðŸŸ¢ <b>AllOut STARTED</b> Â· ðŸŸ¡ real orders on your <b>DEMO</b> account",
-        "live_started": "ðŸŸ¢ <b>AllOut STARTED</b> Â· ðŸ”´ real orders on your <b>LIVE</b> account",
-        "started": "ðŸŸ¢ <b>Auto trading STARTED</b>",
+        "paper_started": "🟢 <b>AllOut STARTED</b> · 📝 simulation, no orders",
+        "demo_started": "🟢 <b>AllOut STARTED</b> · 🟡 real orders on your <b>DEMO</b> account",
+        "live_started": "🟢 <b>AllOut STARTED</b> · 🔴 real orders on your <b>LIVE</b> account",
+        "started": "🟢 <b>Auto trading STARTED</b>",
     }
 
     async def _do_run(self, update: Update, user_id: int, *, confirm_live: bool = False) -> None:
@@ -3000,7 +3000,7 @@ class TelegramTradingBot:
             await self._send_menu_message(update, f"Could not start bot: {exc}", reply_markup=self._main_menu_markup())
             return
         if state == "already_running":
-            await self._send_menu_message(update, "ðŸŸ¡ <b>Bot is already running.</b>",
+            await self._send_menu_message(update, "🟡 <b>Bot is already running.</b>",
                                           reply_markup=self._dashboard_markup(), parse_mode=HTML)
             return
         text = self._STARTED_TEXT.get(state, self._STARTED_TEXT["started"])
@@ -3012,31 +3012,31 @@ class TelegramTradingBot:
         limits = ""
         if config:
             st = config.strategy
-            limits = (f"Limits: max qty <b>{st.quantity:g}</b> Â· risk <b>{st.min_risk_percent:g}â€“{st.max_risk_percent:g}%</b> per trade Â· "
-                      f"daily loss stop <b>${st.max_daily_loss:,.0f}</b> Â· max <b>{st.max_trades_per_session}</b> trades/day\n\n")
+            limits = (f"Limits: max qty <b>{st.quantity:g}</b> · risk <b>{st.min_risk_percent:g}–{st.max_risk_percent:g}%</b> per trade · "
+                      f"daily loss stop <b>${st.max_daily_loss:,.0f}</b> · max <b>{st.max_trades_per_session}</b> trades/day\n\n")
         self._live_pending[user_id] = (str(plan.account_id), time.time() + 120)
-        text = ("ðŸ”´ <b>LIVE ACCOUNT Â· REAL MONEY</b>\n" + DIVIDER + "\n"
+        text = ("🔴 <b>LIVE ACCOUNT · REAL MONEY</b>\n" + DIVIDER + "\n"
                 f"AllOut will place real orders on <code>{_esc(plan.account_label)}</code> ({_esc(plan.broker)}).\n"
                 "It opens and closes positions on its own, one at a time.\n\n"
                 f"{limits}"
                 "Want to test first? Choose a demo account, or simulate only.")
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("âœ… Yes â€” trade LIVE", callback_data="allout:golive")],
-            [InlineKeyboardButton("ðŸ“‚ Choose a demo account", callback_data="menu:accounts"),
-             InlineKeyboardButton("ðŸ“ Simulate only", callback_data="allout:execpaper")],
-            [InlineKeyboardButton("âœ– Cancel", callback_data="menu:main")],
+            [InlineKeyboardButton("✅ Yes — trade LIVE", callback_data="allout:golive")],
+            [InlineKeyboardButton("📂 Choose a demo account", callback_data="menu:accounts"),
+             InlineKeyboardButton("📝 Simulate only", callback_data="allout:execpaper")],
+            [InlineKeyboardButton("✖ Cancel", callback_data="menu:main")],
         ])
         await self._send_menu_message(update, text, reply_markup=keyboard, parse_mode=HTML)
 
     async def _stop_reply(self, update: Update, user_id: int, state: str) -> None:
         if state == "not_running":
-            await self._send_menu_message(update, "âšª <b>Bot was not running.</b>",
+            await self._send_menu_message(update, "⚪ <b>Bot was not running.</b>",
                                           reply_markup=self._main_menu_markup(), parse_mode=HTML)
             return
-        text = "ðŸ”´ <b>Auto trading STOPPED</b>"
+        text = "🔴 <b>Auto trading STOPPED</b>"
         if state == "stopped_open":
             detail = self._manager.status(user_id).last_error
-            text = ("ðŸ”´ <b>AllOut STOPPED</b>\nâš ï¸ <b>A position may still be OPEN on your account.</b> "
+            text = ("🔴 <b>AllOut STOPPED</b>\n⚠️ <b>A position may still be OPEN on your account.</b> "
                     "Check it and close it manually.\n" + (f"<code>{_esc(detail)}</code>" if detail else ""))
         await self._send_menu_message(update, text, reply_markup=self._dashboard_markup(), parse_mode=HTML)
 
@@ -3079,9 +3079,9 @@ class TelegramTradingBot:
             return f"{label}: <code>{_esc(value)}</code>"
 
         lines = [
-            "ðŸ§¾ <b>CONFIGURATION</b>",
+            "🧾 <b>CONFIGURATION</b>",
             DIVIDER,
-            "ðŸ¦ <b>Account</b>",
+            "🏦 <b>Account</b>",
             row("Broker", config.broker),
             row("Credentials", "saved" if config.credentials else "missing"),
             row("Account ID", config.account_id),
@@ -3100,7 +3100,7 @@ class TelegramTradingBot:
             picked = allout.get("symbols") or []
             lines += [
                 "",
-                "âš¡ <b>AllOut is ON â€” this is what trades</b>",
+                "⚡ <b>AllOut is ON — this is what trades</b>",
                 row("Scope", scope_text),
                 row("Setups", ", ".join(allout.get("setups") or []) or f"every setup ({allout.get('style', 'all')})"),
                 row("Markets at once", allout.get("slots", 1)),
@@ -3111,7 +3111,7 @@ class TelegramTradingBot:
             ]
         lines += [
             "",
-            ("ðŸŽ¯ <b>Strategy</b> (used when AllOut is off)" if allout_on else "ðŸŽ¯ <b>Strategy</b>"),
+            ("🎯 <b>Strategy</b> (used when AllOut is off)" if allout_on else "🎯 <b>Strategy</b>"),
             row("Symbol", st.symbol),
             row("Qty", ("adaptive from balance + stop" if st.flip_fixed_qty <= 0
                         else f"{st.flip_fixed_qty:g} fixed")),
@@ -3131,7 +3131,7 @@ class TelegramTradingBot:
                              f"{st.min_risk_percent:.1f}-{st.max_risk_percent:.1f}% per trade"))
         lines += [
             "",
-            "âš–ï¸ <b>Risk</b>",
+            "⚖️ <b>Risk</b>",
             row("Risk range", f"{st.min_risk_percent:.1f}-{st.max_risk_percent:.1f}%"),
         ]
         if detailed:
@@ -3141,7 +3141,7 @@ class TelegramTradingBot:
             row("Max trades", st.max_trades_per_session),
             row("Cooldown", f"{st.cooldown_seconds}s"),
             "",
-            "ðŸ›¡ <b>Exits</b>",
+            "🛡 <b>Exits</b>",
             row("Stop loss", f"{st.stop_loss_points:.1f} pts"),
             row("Take profit", f"{st.take_profit_points:.1f} pts"),
             row("Trailing stop", f"{st.trailing_stop_points:.1f} pts"),
@@ -3171,7 +3171,7 @@ class TelegramTradingBot:
                     row("Price symbol override", creds.get("price_symbol_override", "n/a")),
                 ]
             if extra:
-                lines += ["", "ðŸ”Œ <b>Broker details</b>"] + extra
+                lines += ["", "🔌 <b>Broker details</b>"] + extra
         return "\n".join(lines)
 
     async def _showconfig(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3275,7 +3275,7 @@ class TelegramTradingBot:
         matched = [s for s in all_symbols
                    if any(s.startswith(p) for p in filter_prefixes)]
         if not matched:
-            # No match â€” show first 20 symbols so user sees the naming style
+            # No match — show first 20 symbols so user sees the naming style
             sample = all_symbols[:20]
             await update.message.reply_text(
                 f"No symbols matched prefixes {filter_prefixes}. "
@@ -3328,7 +3328,7 @@ class TelegramTradingBot:
                 return
         self._store.save_user_config(user_id, config)
         await update.message.reply_text(
-            f"âœ… Symbol set to {new_symbol}\n"
+            f"✅ Symbol set to {new_symbol}\n"
             f"Quantity: {config.strategy.quantity}\n\n"
             f"{self._strategy_brief(config.strategy)}"
         )
@@ -3350,7 +3350,7 @@ class TelegramTradingBot:
             config = self._store.get_user_config(user_id)
             if not pending or pending[1] < time.time() or not config or str(config.account_id) != pending[0]:
                 await self._send_menu_message(
-                    update, "That confirmation expired or the active account changed. Press â–¶ï¸ Run again.",
+                    update, "That confirmation expired or the active account changed. Press ▶️ Run again.",
                     reply_markup=self._main_menu_markup())
                 return
             await self._do_run(update, user_id, confirm_live=True)
@@ -3384,7 +3384,7 @@ class TelegramTradingBot:
             config = self._get_or_create_config(user_id)
             await self._send_menu_message(
                 update,
-                "ðŸª™ Choose an asset class to browse instruments.\n\n"
+                "🪙 Choose an asset class to browse instruments.\n\n"
                 f"Current symbol: {config.strategy.symbol}\n"
                 f"Asset class: {config.strategy.asset_class}\n\n"
                 "Crypto instruments trade 24/7 via the built-in Binance\n"
@@ -3396,17 +3396,17 @@ class TelegramTradingBot:
         if data == "menu:setups2":
             await self._send_menu_message(
                 update,
-                "ðŸ§² <b>Options Â· Levels Â· Order Flow</b>\n"
+                "🧲 <b>Options · Levels · Order Flow</b>\n"
                 f"{DIVIDER}\n"
-                "Level setups need your GEX / IV levels (ðŸ“ Key Levels). "
+                "Level setups need your GEX / IV levels (📐 Key Levels). "
                 "Profile and order-flow setups work with no extra input.\n\n"
-                "ðŸ‘‘ Confluence Master - needs 3+ agreeing signals\n"
-                "ðŸ§± Call Wall Â· ðŸ›¡ Put Wall - fade the wall\n"
-                "ðŸ’¥ GEX Breakout - trade a wall that breaks\n"
-                "ðŸ§² Gamma Flip - dip-buy above, rip-sell below\n"
-                "ðŸ“ IV Wall Fade - fade the expected-move edge\n"
-                "ðŸ“¦ Value Area 80% Â· ðŸŽ¯ POC Magnet - time-at-price profile\n"
-                "ðŸŒŠ Delta Divergence Â· ðŸ“¶ Stacked Imbalance - tick-delta proxy\n\n"
+                "👑 Confluence Master - needs 3+ agreeing signals\n"
+                "🧱 Call Wall · 🛡 Put Wall - fade the wall\n"
+                "💥 GEX Breakout - trade a wall that breaks\n"
+                "🧲 Gamma Flip - dip-buy above, rip-sell below\n"
+                "📏 IV Wall Fade - fade the expected-move edge\n"
+                "📦 Value Area 80% · 🎯 POC Magnet - time-at-price profile\n"
+                "🌊 Delta Divergence · 📶 Stacked Imbalance - tick-delta proxy\n\n"
                 "<i>Win rates shown in names are rough estimates, not backtests.</i>",
                 reply_markup=self._setups2_menu_markup(),
                 parse_mode=HTML,
@@ -3426,15 +3426,15 @@ class TelegramTradingBot:
         if data == "menu:setups":
             await self._send_menu_message(
                 update,
-                "ðŸ§  Premium Trade Setups - one tap to apply.\n"
+                "🧠 Premium Trade Setups - one tap to apply.\n"
                 "Each preset auto-tunes EMA / ATR / SL / TP / trailing.\n\n"
-                "ðŸ”ª Sweep+Reversal  - SMC stop-hunt reclaim\n"
-                "ðŸ§± Order Block      - retest of impulse origin\n"
-                "ðŸŒŠ Bollinger MR    - fade extreme back to mean\n"
-                "âš¡ MACD Pullback    - trend-aligned MACD cross\n"
-                "ðŸš€ Donchian Break  - 20-bar range break\n"
-                "ðŸ“ VWAP Reversion  - fade stretched extension\n"
-                "ðŸ”„ Engulfing      - reversal candle near level",
+                "🔪 Sweep+Reversal  - SMC stop-hunt reclaim\n"
+                "🧱 Order Block      - retest of impulse origin\n"
+                "🌊 Bollinger MR    - fade extreme back to mean\n"
+                "⚡ MACD Pullback    - trend-aligned MACD cross\n"
+                "🚀 Donchian Break  - 20-bar range break\n"
+                "📍 VWAP Reversion  - fade stretched extension\n"
+                "🔄 Engulfing      - reversal candle near level",
                 reply_markup=self._setups_menu_markup(),
             )
             return
@@ -3489,14 +3489,14 @@ class TelegramTradingBot:
             config.strategy.asset_class = inst.category
             self._store.save_user_config(user_id, config)
             tail = (
-                "\n\nâ‚¿ Auto-switched to 24/7 Crypto Paper broker so this market is always tradable."
+                "\n\n₿ Auto-switched to 24/7 Crypto Paper broker so this market is always tradable."
                 if switched_broker
                 else ""
             )
             twenty_four = " (open 24/7)" if inst.open_24_7 else ""
             await self._send_menu_message(
                 update,
-                f"âœ… Instrument set: {inst.label}{twenty_four}\n"
+                f"✅ Instrument set: {inst.label}{twenty_four}\n"
                 f"symbol = {symbol}\n"
                 f"default quantity = {config.strategy.quantity}\n"
                 f"asset_class = {inst.category}{tail}\n\n"
@@ -3574,7 +3574,7 @@ class TelegramTradingBot:
                 acc_num = account.get("accNum")
                 acc_num_suffix = f" accNum={acc_num}" if acc_num is not None else ""
                 selected_marker = (
-                    " âœ…"
+                    " ✅"
                     if str(account.get("id", "")).strip() == str(config.account_id or "").strip()
                     and (
                         selected_environment is None
