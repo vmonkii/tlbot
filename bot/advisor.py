@@ -408,4 +408,60 @@ def build_daily_reset_review() -> str:
         "• *Samurai Focus:* Stick strictly to your highest-R setups and guard your drawdown."
     )
 
-ask_bot_ai = record_learning
+def ask_bot_ai(question: str, extra_context: str = "", **kwargs):
+    import inspect as _insp
+    _skip = {
+        "ask_bot_ai", "load_memory", "save_memory", "record_learning",
+        "update_memory", "format_clean_brain_report", "build_daily_reset_review",
+        "get_random_samurai_quote", "collect_all_trades",
+    }
+    _target = None
+    for _name, _fn in globals().items():
+        if _name.startswith("_") or _name in _skip or not callable(_fn):
+            continue
+        if getattr(_fn, "__module__", "") == __name__:
+            _params = list(_insp.signature(_fn).parameters.keys())
+            if _params and any(k in _params[0].lower() for k in ("q", "prompt", "msg", "message", "text", "user")):
+                _target = _fn
+                break
+    if _target is None:
+        return "⚔️ *Lil Ronin error:* AI chat handler not found in advisor.py.", []
+
+    _sig = _insp.signature(_target)
+    _pnames = list(_sig.parameters.keys())
+    _call_kwargs = {}
+    if len(_pnames) >= 2:
+        _call_kwargs[_pnames[1]] = extra_context
+    for _k, _v in kwargs.items():
+        if _k in _sig.parameters:
+            _call_kwargs[_k] = _v
+    return _target(question, **_call_kwargs)
+
+def ask_bot_ai(question: str, extra_context: str = "", **kwargs):
+    import inspect as _insp
+    _skip = {
+        "ask_bot_ai", "load_memory", "save_memory", "record_learning",
+        "update_memory", "format_clean_brain_report", "build_daily_reset_review",
+        "get_random_samurai_quote", "collect_all_trades",
+    }
+    _target = None
+    for _name, _fn in list(globals().items()):
+        if _name.startswith("_") or _name in _skip or not callable(_fn):
+            continue
+        if getattr(_fn, "__module__", "") == __name__:
+            _params = list(_insp.signature(_fn).parameters.keys())
+            if _params and any(k in _params[0].lower() for k in ("q", "prompt", "msg", "message", "text", "user")):
+                _target = _fn
+                break
+    if _target is None:
+        return "⚔️ *Lil Ronin error:* AI chat handler not found in advisor.py.", []
+
+    _sig = _insp.signature(_target)
+    _pnames = list(_sig.parameters.keys())
+    _call_kwargs = {}
+    if len(_pnames) >= 2:
+        _call_kwargs[_pnames[1]] = extra_context
+    for _k, _v in kwargs.items():
+        if _k in _sig.parameters:
+            _call_kwargs[_k] = _v
+    return _target(question, **_call_kwargs)
