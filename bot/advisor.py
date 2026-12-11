@@ -439,8 +439,8 @@ def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", a
         f"LOCKED CORE PROFILE:\n{core_str}\n\n"
         f"RECENT OBSERVATIONS:\n{notes_str}\n\n"
         f"CURRENT BRAIN STATS:\n{brain_summary}\n\n"
-        f"AVAILABLE BOT COMMANDS:\n{available_cmds or \"(all standard bot commands)\"}\n\n"
-        f"RECENT TELEGRAM CHAT LOG:\n{chat_history or \"(no prior messages logged yet)\"}\n\n"
+        f"AVAILABLE BOT COMMANDS:\n{available_cmds or '(all standard bot commands)'}\n\n"
+        f"RECENT TELEGRAM CHAT LOG:\n{chat_history or '(no prior messages logged yet)'}\n\n"
         f"EXTRA CONTEXT:\n{extra_context}\n\n"
         f"USER MESSAGE:\n{question}"
     )
