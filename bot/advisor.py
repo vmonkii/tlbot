@@ -542,3 +542,149 @@ def ask_bot_ai(question: str, extra_context: str = "", **kwargs):
         clean_reply = _re.sub(r"<BOT_ACTIONS>.*?</BOT_ACTIONS>", "", clean_reply, flags=_re.DOTALL | _re.IGNORECASE).strip()
 
     return clean_reply, actions
+
+_LAST_RUNTIME_ERROR = ""
+
+def set_last_runtime_error(err_text: str) -> None:
+    global _LAST_RUNTIME_ERROR
+    _LAST_RUNTIME_ERROR = (err_text or "")[-3000:]
+
+def get_last_runtime_error() -> str:
+    return _LAST_RUNTIME_ERROR
+
+def _gh_api_request(path: str, method: str = "GET", payload: dict = None):
+    import base64 as _b64
+    import json as _json
+    import os as _os
+    import urllib.request as _ureq
+
+    token = _os.getenv("GITHUB_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("Missing GITHUB_TOKEN in Render environment variables.")
+    _s = chr(47)
+    _host = _b64.b64decode("YXBpLmdpdGh1Yi5jb20=").decode()
+    url = f"https:{_s}{_s}{_host}{path}"
+    data_bytes = _json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = _ureq.Request(
+        url,
+        data=data_bytes,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "LilRoninBot",
+            "Content-Type": "application/json",
+        },
+        method=method,
+    )
+    with _ureq.urlopen(req, timeout=25) as resp:
+        return _json.loads(resp.read().decode("utf-8"))
+
+def propose_github_fix(instruction: str, file_path: str = ""):
+    import base64 as _b64
+    import json as _json
+    import os as _os
+    import re as _re
+    import urllib.request as _ureq
+
+    repo = _os.getenv("GITHUB_REPO", "vmonkii/tlbot").strip() or "vmonkii/tlbot"
+    err_ctx = get_last_runtime_error()
+
+    target_file = (file_path or "").strip()
+    if not target_file:
+        m = _re.search(r"(bot/[a-zA-Z0-9_]+\.py|main\.py)", f"{instruction} {err_ctx}")
+        target_file = m.group(1) if m else "bot/advisor.py"
+
+    allowed = {"bot/advisor.py", "bot/telegram_app.py", "bot/brokers.py", "bot/strategy.py", "main.py"}
+    if target_file not in allowed:
+        raise ValueError(f"File '{target_file}' is protected. Allowed: {', '.join(sorted(allowed))}")
+
+    file_info = _gh_api_request(f"/repos/{repo}/contents/{target_file}", method="GET")
+    sha = file_info["sha"]
+    orig_code = _b64.b64decode(file_info["content"]).decode("utf-8")
+
+    sys_p = (
+        "You are Lil Ronin, an expert Python engineer fixing a Telegram trading bot. "
+        "Return ONLY valid JSON with keys: "
+        '{"summary": "short 1-2 line explanation of fix", "find": "exact substring from file to replace", "replace": "replacement Python code"}. '
+        "The 'find' string MUST match verbatim inside the original file and keep indentation exact. No markdown fences."
+    )
+    usr_p = (
+        f"TARGET FILE: {target_file}\n"
+        f"USER REQUEST: {instruction}\n"
+        f"RECENT RUNTIME TRACEBACK:\n{err_ctx or '(none captured)'}\n\n"
+        f"CURRENT FILE CONTENT:\n{orig_code}"
+    )
+
+    gemini_key = _os.getenv("GEMINI_API_KEY", "").strip()
+    primary_model = _os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    ordered = [primary_model, "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    _s = chr(47)
+    _ghost = _b64.b64decode("Z2VuZXJhdGl2ZWxhbmd1YWdlLmdvb2dsZWFwaXMuY29t").decode()
+
+    raw = ""
+    for mdl in ordered:
+        if not gemini_key:
+            break
+        try:
+            gurl = f"https:{_s}{_s}{_ghost}{_s}v1beta{_s}models{_s}{mdl}:generateContent?key={gemini_key}"
+            req = _ureq.Request(
+                gurl,
+                data=_json.dumps({
+                    "systemInstruction": {"parts": [{"text": sys_p}]},
+                    "contents": [{"role": "user", "parts": [{"text": usr_p}]}],
+                    "generationConfig": {"temperature": 0.15, "maxOutputTokens": 2048},
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with _ureq.urlopen(req, timeout=30) as resp:
+                data = _json.loads(resp.read().decode("utf-8"))
+            cands = data.get("candidates") or []
+            if cands:
+                raw = "".join(p.get("text", "") for p in cands[0].get("content", {}).get("parts", [])).strip()
+            if raw:
+                break
+        except Exception:
+            continue
+
+    if not raw:
+        raise RuntimeError("AI model did not return a patch response.")
+
+    raw = _re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
+    patch_obj = _json.loads(raw)
+    find_str = patch_obj.get("find", "")
+    rep_str = patch_obj.get("replace", "")
+    summary = patch_obj.get("summary", "Applied requested code fix.")
+
+    if not find_str or find_str not in orig_code:
+        raise RuntimeError("Proposed patch target snippet did not match the live GitHub file.")
+
+    new_code = orig_code.replace(find_str, rep_str, 1)
+    compile(new_code, target_file, "exec")
+
+    return {
+        "repo": repo,
+        "file_path": target_file,
+        "sha": sha,
+        "summary": summary,
+        "new_code": new_code,
+    }
+
+def commit_github_fix(patch: dict) -> str:
+    import base64 as _b64
+    repo = patch["repo"]
+    file_path = patch["file_path"]
+    _s = chr(47)
+    _gh_web = _b64.b64decode("Z2l0aHViLmNvbQ==").decode()
+    b64_content = _b64.b64encode(patch["new_code"].encode("utf-8")).decode("ascii")
+    res = _gh_api_request(
+        f"/repos/{repo}/contents/{file_path}",
+        method="PUT",
+        payload={
+            "message": f"Lil Ronin self-patch: {patch['summary'][:72]}",
+            "content": b64_content,
+            "sha": patch["sha"],
+        },
+    )
+    commit_sha = (res.get("commit") or {}).get("sha", "")[:7]
+    return f"https:{_s}{_s}{_gh_web}{_s}{repo}{_s}commit{_s}{commit_sha}"

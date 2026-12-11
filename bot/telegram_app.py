@@ -1,6 +1,6 @@
 from __future__ import annotations
 import asyncio
-from bot.advisor import ask_bot_ai, build_daily_reset_review, format_clean_brain_report, get_random_samurai_quote, load_memory
+from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
 
 import asyncio
 import html as _html
@@ -839,6 +839,8 @@ class TelegramTradingBot:
         self._app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_ronin_chat), group=10)
         self._app.add_handler(CommandHandler("ronin", self._cmd_ronin))
         self._app.add_handler(CommandHandler("memory", self._cmd_memory))
+        self._app.add_handler(CommandHandler("fix", self._cmd_fix))
+        self._app.add_handler(CallbackQueryHandler(self._on_ronin_fix_callback, pattern=r"^ronin_fix:"), group=-1)
         self._app.add_handler(CommandHandler("showconfig", self._showconfig))
         self._app.add_handler(CommandHandler("clearcreds", self._clearcreds))
         self._app.add_handler(CommandHandler("listsymbols", self._listsymbols))
@@ -867,7 +869,7 @@ class TelegramTradingBot:
             # Transport trouble, not a broken command. main.py already logs it;
             # replying would spam the chat on every network blip.
             return
-        detail = f"{type(error).__name__}: {error}" if error is not None else "unknown error"
+        import traceback as _tb; detail = f"{type(error).__name__}: {error}" if error is not None else "unknown error"; set_last_runtime_error("".join(_tb.format_exception(type(error), error, error.__traceback__)) if error else detail)
         try:
             if isinstance(update, Update) and update.effective_message is not None:
                 await update.effective_message.reply_text(
@@ -943,7 +945,56 @@ class TelegramTradingBot:
         if txt in ("📊 Dashboard", "📈 Status", "▶️ Run", "⏹️ Stop", "🏠 Menu", "Dashboard", "Status", "Run", "Stop", "Menu"):
             context.user_data["ronin_chat_active"] = False
             return
+        if any(k in txt.lower() for k in ("fix the error", "fix error", "fix bug", "patch ", "self fix", "fix advisor", "fix telegram")):
+            await self._propose_fix_ui(update, context, txt)
+            return
         await self._run_ronin_question(update, txt)
+    async def _propose_fix_ui(self, update, context, instruction: str) -> None:
+        await update.message.reply_text("🛠️ *Lil Ronin is inspecting GitHub code & preparing a verified patch...*", parse_mode="Markdown")
+        try:
+            patch = propose_github_fix(instruction)
+        except Exception as exc:
+            await update.message.reply_text(f"⚠️ *Could not prepare patch:* `{exc}`", parse_mode="Markdown")
+            return
+        context.user_data["pending_gh_patch"] = patch
+        kb = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("✅ Approve & Push Fix", callback_data="ronin_fix:approve"),
+                InlineKeyboardButton("❌ Cancel", callback_data="ronin_fix:cancel"),
+            ]
+        ])
+        msg = (
+            f"⚔️ *LIL RONIN SELF-PATCH READY*\n\n"
+            f"• *File:* `{patch['file_path']}`\n"
+            f"• *Syntax Check:* `PASSED ✅`\n"
+            f"• *Fix:* {patch['summary']}\n\n"
+            "Tap below to commit directly to GitHub and trigger Render redeploy:"
+        )
+        await update.message.reply_text(msg, reply_markup=kb, parse_mode="Markdown")
+
+    async def _cmd_fix(self, update, context) -> None:
+        instr = " ".join(context.args).strip() if getattr(context, "args", None) else "Fix the most recent runtime error"
+        await self._propose_fix_ui(update, context, instr)
+
+    async def _on_ronin_fix_callback(self, update, context) -> None:
+        q = update.callback_query
+        await q.answer()
+        if q.data == "ronin_fix:cancel":
+            context.user_data.pop("pending_gh_patch", None)
+            await q.edit_message_text("❌ *Patch cancelled.* Nothing was pushed to GitHub.", parse_mode="Markdown")
+            return
+        patch = context.user_data.pop("pending_gh_patch", None)
+        if not patch:
+            await q.edit_message_text("⚠️ *Patch expired or already applied.*", parse_mode="Markdown")
+            return
+        try:
+            commit_url = commit_github_fix(patch)
+            await q.edit_message_text(
+                f"✅ *Pushed to GitHub!* Render is redeploying now.\n• *File:* `{patch['file_path']}`\n• *Commit:* {commit_url}",
+                parse_mode="Markdown",
+            )
+        except Exception as exc:
+            await q.edit_message_text(f"❌ *GitHub push failed:* `{exc}`", parse_mode="Markdown")
     async def _cmd_ask(self, update, context) -> None:
         question = " ".join(context.args).strip() if getattr(context, "args", None) else ""
         if not question:
