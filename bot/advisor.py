@@ -131,3 +131,4 @@ def ask_bot_ai(user_id: int, question: str, manager: EngineManager) -> str:
         return f"Gemini API error ({exc.code}): {detail}"
     except Exception as exc:
         return f"AI request failed: {exc}"
+

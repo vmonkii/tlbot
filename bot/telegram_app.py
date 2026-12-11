@@ -1,6 +1,6 @@
-﻿import asyncio
+﻿from __future__ import annotations
+import asyncio
 from bot.advisor import ask_bot_ai
-from __future__ import annotations
 
 import asyncio
 import html as _html
@@ -3925,4 +3925,5 @@ class TelegramTradingBot:
             return
 
         await self._show_main_menu(update)
+
 
