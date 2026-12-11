@@ -409,59 +409,132 @@ def build_daily_reset_review() -> str:
     )
 
 def ask_bot_ai(question: str, extra_context: str = "", **kwargs):
-    import inspect as _insp
-    _skip = {
-        "ask_bot_ai", "load_memory", "save_memory", "record_learning",
-        "update_memory", "format_clean_brain_report", "build_daily_reset_review",
-        "get_random_samurai_quote", "collect_all_trades",
-    }
-    _target = None
-    for _name, _fn in globals().items():
-        if _name.startswith("_") or _name in _skip or not callable(_fn):
-            continue
-        if getattr(_fn, "__module__", "") == __name__:
-            _params = list(_insp.signature(_fn).parameters.keys())
-            if _params and any(k in _params[0].lower() for k in ("q", "prompt", "msg", "message", "text", "user")):
-                _target = _fn
-                break
-    if _target is None:
-        return "⚔️ *Lil Ronin error:* AI chat handler not found in advisor.py.", []
+    import json as _json
+    import os as _os
+    import re as _re
+    import urllib.error as _uerr
+    import urllib.request as _ureq
 
-    _sig = _insp.signature(_target)
-    _pnames = list(_sig.parameters.keys())
-    _call_kwargs = {}
-    if len(_pnames) >= 2:
-        _call_kwargs[_pnames[1]] = extra_context
-    for _k, _v in kwargs.items():
-        if _k in _sig.parameters:
-            _call_kwargs[_k] = _v
-    return _target(question, **_call_kwargs)
+    mem = load_memory()
+    brain_summary = format_clean_brain_report()
 
-def ask_bot_ai(question: str, extra_context: str = "", **kwargs):
-    import inspect as _insp
-    _skip = {
-        "ask_bot_ai", "load_memory", "save_memory", "record_learning",
-        "update_memory", "format_clean_brain_report", "build_daily_reset_review",
-        "get_random_samurai_quote", "collect_all_trades",
-    }
-    _target = None
-    for _name, _fn in list(globals().items()):
-        if _name.startswith("_") or _name in _skip or not callable(_fn):
-            continue
-        if getattr(_fn, "__module__", "") == __name__:
-            _params = list(_insp.signature(_fn).parameters.keys())
-            if _params and any(k in _params[0].lower() for k in ("q", "prompt", "msg", "message", "text", "user")):
-                _target = _fn
-                break
-    if _target is None:
-        return "⚔️ *Lil Ronin error:* AI chat handler not found in advisor.py.", []
+    core_str = "\n".join(f"- {c['text']}" for c in mem.get("core_profile", [])) or "- (none yet)"
+    notes_str = "\n".join(
+        f"- [imp:{n.get('importance', 2)}, hits:{n.get('hits', 1)}] {n['text']}"
+        for n in mem.get("notes", [])
+    ) or "- (none yet)"
 
-    _sig = _insp.signature(_target)
-    _pnames = list(_sig.parameters.keys())
-    _call_kwargs = {}
-    if len(_pnames) >= 2:
-        _call_kwargs[_pnames[1]] = extra_context
-    for _k, _v in kwargs.items():
-        if _k in _sig.parameters:
-            _call_kwargs[_k] = _v
-    return _target(question, **_call_kwargs)
+    system_prompt = (
+        "You are Lil Ronin, a sharp, disciplined samurai trading advisor inside a Telegram trading bot. "
+        "Keep answers concise, practical, and tailored to the user. "
+        "If the user reveals lasting facts about who they are, their trading rules, schedule, or preferences, "
+        'append a tag at the very end in the format: <MEMORY_LEARN imp="3" core="false">fact</MEMORY_LEARN> '
+        '(use core="true" and imp="5" only for core identity or permanent rules). '
+        "Never leak raw tags to the user."
+    )
+
+    user_prompt = (
+        f"LOCKED CORE PROFILE:\n{core_str}\n\n"
+        f"RECENT OBSERVATIONS:\n{notes_str}\n\n"
+        f"CURRENT BRAIN STATS:\n{brain_summary}\n\n"
+        f"EXTRA CONTEXT:\n{extra_context}\n\n"
+        f"USER MESSAGE:\n{question}"
+    )
+
+    gemini_key = _os.getenv("GEMINI_API_KEY", "").strip()
+    primary_model = _os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    candidates = [primary_model, "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    seen = set()
+    ordered = [m for m in candidates if not (m in seen or seen.add(m))]
+
+    raw_reply = ""
+    errors = []
+
+    if gemini_key:
+        for mdl in ordered:
+            try:
+                url = f"https://googleapis.com{mdl}:generateContent?key={gemini_key}"
+                payload = {
+                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                    "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                    "generationConfig": {"temperature": 0.45, "maxOutputTokens": 900},
+                }
+                req = _ureq.Request(
+                    url,
+                    data=_json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with _ureq.urlopen(req, timeout=25) as resp:
+                    data = _json.loads(resp.read().decode("utf-8"))
+                cands = data.get("candidates") or []
+                if cands:
+                    parts = cands[0].get("content", {}).get("parts", [])
+                    raw_reply = "".join(p.get("text", "") for p in parts).strip()
+                if raw_reply:
+                    break
+            except _uerr.HTTPError as he:
+                errors.append(f"{mdl}: HTTP {he.code}")
+                continue
+            except Exception as exc:
+                errors.append(f"{mdl}: {exc}")
+                continue
+
+    if not raw_reply:
+        or_key = _os.getenv("OPENROUTER_API_KEY", "").strip()
+        if or_key:
+            try:
+                req = _ureq.Request(
+                    "https://openrouter.ai",
+                    data=_json.dumps({
+                        "model": "nousresearch/hermes-3-llama-3.1-405b:free",
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                        "max_tokens": 900,
+                    }).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {or_key}",
+                    },
+                    method="POST",
+                )
+                with _ureq.urlopen(req, timeout=25) as resp:
+                    data = _json.loads(resp.read().decode("utf-8"))
+                raw_reply = data["choices"][0]["message"]["content"].strip()
+            except Exception as exc:
+                errors.append(f"openrouter: {exc}")
+
+    if not raw_reply:
+        err_detail = "; ".join(errors) if errors else "Missing GEMINI_API_KEY"
+        return f"⚔️ *Lil Ronin hit a temporary API block:* `{err_detail}`", []
+
+    saver = globals().get("record_learning") or globals().get("update_memory")
+    for m in _re.finditer(r'<MEMORY_LEARN\s+imp="(\d+)"\s+core="(true|false)">(.*?)</MEMORY_LEARN>', raw_reply, flags=_re.DOTALL | _re.IGNORECASE):
+        imp_v = int(m.group(1))
+        is_c = m.group(2).lower() == "true"
+        fact_txt = m.group(3).strip()
+        if callable(saver):
+            try:
+                saver(fact_txt, importance=imp_v, is_core=is_c)
+            except TypeError:
+                try:
+                    saver(fact_txt)
+                except Exception:
+                    pass
+
+    clean_reply = _re.sub(r"<MEMORY_LEARN.*?</MEMORY_LEARN>", "", raw_reply, flags=_re.DOTALL | _re.IGNORECASE).strip()
+
+    actions = []
+    act_match = _re.search(r"<BOT_ACTIONS>(.*?)</BOT_ACTIONS>", clean_reply, flags=_re.DOTALL | _re.IGNORECASE)
+    if act_match:
+        try:
+            parsed = _json.loads(act_match.group(1).strip())
+            if isinstance(parsed, list):
+                actions = parsed
+        except Exception:
+            pass
+        clean_reply = _re.sub(r"<BOT_ACTIONS>.*?</BOT_ACTIONS>", "", clean_reply, flags=_re.DOTALL | _re.IGNORECASE).strip()
+
+    return clean_reply, actions
