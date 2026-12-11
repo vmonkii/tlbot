@@ -608,7 +608,7 @@ def propose_github_fix(instruction: str, file_path: str = ""):
         "You are Lil Ronin, an expert Python engineer fixing a Telegram trading bot. "
         "Return ONLY valid JSON with keys: "
         '{"summary": "short 1-2 line explanation of fix", "find": "exact substring from file to replace", "replace": "replacement Python code"}. '
-        "The 'find' string MUST match verbatim inside the original file and keep indentation exact. No markdown fences."
+        "Keep 'find' short (2 to 6 unique lines verbatim from the file) with exact indentation. No markdown fences."
     )
     usr_p = (
         f"TARGET FILE: {target_file}\n"
@@ -634,7 +634,7 @@ def propose_github_fix(instruction: str, file_path: str = ""):
                 data=_json.dumps({
                     "systemInstruction": {"parts": [{"text": sys_p}]},
                     "contents": [{"role": "user", "parts": [{"text": usr_p}]}],
-                    "generationConfig": {"temperature": 0.15, "maxOutputTokens": 2048},
+                    "generationConfig": {"temperature": 0.15, "maxOutputTokens": 4096},
                 }).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
