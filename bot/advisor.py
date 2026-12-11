@@ -418,11 +418,13 @@ def ask_bot_ai(question: str, extra_context: str = "", **kwargs):
     mem = load_memory()
     brain_summary = format_clean_brain_report()
 
-    core_str = "\n".join(f"- {c['text']}" for c in mem.get("core_profile", [])) or "- (none yet)"
-    notes_str = "\n".join(
-        f"- [imp:{n.get('importance', 2)}, hits:{n.get('hits', 1)}] {n['text']}"
-        for n in mem.get("notes", [])
-    ) or "- (none yet)"
+    def _item_txt(item):
+        if isinstance(item, dict):
+            return str(item.get("text") or item.get("fact") or item)
+        return str(item)
+
+    core_str = "\n".join(f"- {_item_txt(c)}" for c in mem.get("core_profile", [])) or "- (none yet)"
+    notes_str = "\n".join(f"- {_item_txt(n)}" for n in mem.get("notes", [])) or "- (none yet)"
 
     system_prompt = (
         "You are Lil Ronin, a sharp, disciplined samurai trading advisor inside a Telegram trading bot. "

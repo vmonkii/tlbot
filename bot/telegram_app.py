@@ -914,12 +914,26 @@ class TelegramTradingBot:
                 pass
         if applied:
             reply += "\n\n*Applied commands:*\n" + "\n".join(f"• {a}" for a in applied)
+
+        gif_path = Path("bot/samurai.gif")
+        if gif_path.exists():
+            try:
+                with gif_path.open("rb") as f:
+                    if len(reply) <= 1000:
+                        await update.message.reply_animation(animation=f, caption=reply, parse_mode="Markdown")
+                        return
+                    else:
+                        await update.message.reply_animation(animation=f)
+            except Exception:
+                pass
         await update.message.reply_text(reply, parse_mode="Markdown")
 
     async def _cmd_memory(self, update, context) -> None:
         mem = load_memory()
-        core_lines = [f"• {c['text']}" for c in mem.get("core_profile", [])] or ["• (None locked yet)"]
-        note_lines = [f"• {n['text']} (imp:{n.get('importance', 2)}, hits:{n.get('hits', 1)})" for n in mem.get("notes", [])] or ["• (No active notes yet)"]
+        def _fmt(item):
+            return item["text"] if isinstance(item, dict) else str(item)
+        core_lines = [f"• {_fmt(c)}" for c in mem.get("core_profile", [])] or ["• (None locked yet)"]
+        note_lines = [f"• {_fmt(n)}" for n in mem.get("notes", [])] or ["• (No active notes yet)"]
         msg = (
             "🧠 *LIL RONIN MEMORY BANK*\n\n"
             "*Locked Core Profile (Permanent):*\n" + "\n".join(core_lines) + "\n\n"
