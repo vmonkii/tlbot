@@ -874,6 +874,49 @@ class TelegramTradingBot:
             pass
 
     
+    async def _cmd_ask(self, update, context) -> None:
+        question = " ".join(context.args).strip() if getattr(context, "args", None) else ""
+        if not question:
+            await update.message.reply_text("⚔️ Ask Lil Ronin anything — e.g. `/ask how is my win rate looking?`", parse_mode="Markdown")
+            return
+        await update.message.reply_text("⚔️ *Lil Ronin is studying the scrolls...*", parse_mode="Markdown")
+        extra = ""
+        try:
+            if hasattr(self, "_manager") and hasattr(self._manager, "get_status_summary"):
+                extra = str(self._manager.get_status_summary())
+        except Exception:
+            pass
+        res = ask_bot_ai(question, extra_context=extra)
+        if isinstance(res, tuple):
+            reply, actions = res
+        else:
+            reply, actions = str(res), []
+        applied = []
+        for act in actions or []:
+            try:
+                cmd = str(act.get("command") or act.get("cmd") or "").lstrip("/").lower()
+                if cmd in ("live", "allout"):
+                    continue
+                if hasattr(self, "_manager") and hasattr(self._manager, "apply_ai_action"):
+                    out = self._manager.apply_ai_action(act)
+                    if out:
+                        applied.append(str(out))
+            except Exception:
+                pass
+        if applied:
+            reply += "\n\n*Applied commands:*\n" + "\n".join(f"• {a}" for a in applied)
+        await update.message.reply_text(reply, parse_mode="Markdown")
+
+    async def _cmd_memory(self, update, context) -> None:
+        mem = load_memory()
+        core_lines = [f"• {c['text']}" for c in mem.get("core_profile", [])] or ["• (None locked yet)"]
+        note_lines = [f"• {n['text']} (imp:{n.get('importance', 2)}, hits:{n.get('hits', 1)})" for n in mem.get("notes", [])] or ["• (No active notes yet)"]
+        msg = (
+            "🧠 *LIL RONIN MEMORY BANK*\n\n"
+            "*Locked Core Profile (Permanent):*\n" + "\n".join(core_lines) + "\n\n"
+            "*Active Learning Notes (Auto-pruned):*\n" + "\n".join(note_lines)
+        )
+        await update.message.reply_text(msg, parse_mode="Markdown")
     async def _cmd_brain_clean(self, update, context) -> None:
         from telegram.constants import ParseMode
         report = format_clean_brain_report()
