@@ -28,6 +28,7 @@ from telegram.ext import (
     filters,
 )
 
+from bot.account_report import trade_locker_report
 from bot.allout import LiveConfirmationRequired, resolve_execution
 from bot.brain import Brain
 from bot.models import SUPPORTED_STRATEGY_MODES
@@ -1092,10 +1093,23 @@ class TelegramTradingBot:
             "*Active Learning Notes (Auto-pruned):*\n" + "\n".join(note_lines)
         )
         await update.message.reply_text(msg, parse_mode="Markdown")
+    async def _selected_trade_locker_report(self, user_id: int, *, include_fills: bool = False) -> str | None:
+        config = self._store.get_user_config(user_id)
+        if config is None or normalize_broker_name(config.broker) != "tradelocker":
+            return None
+        try:
+            return await asyncio.to_thread(trade_locker_report, config, include_fills=include_fills)
+        except Exception:
+            # Do not echo SDK errors: they can contain authentication details.
+            return "TradeLocker report unavailable. Check the account, demo/live environment and connection."
+
     async def _cmd_brain_clean(self, update, context) -> None:
-        from telegram.constants import ParseMode
+        broker_report = await self._selected_trade_locker_report(update.effective_user.id, include_fills=True)
+        if broker_report is not None:
+            await self._send_menu_message(update, _esc(broker_report), parse_mode=HTML)
+            return
         report = format_clean_brain_report()
-        await update.message.reply_text(report, parse_mode=ParseMode.MARKDOWN)
+        await self._send_menu_message(update, report, parse_mode="Markdown")
 
     async def _send_samurai_popup(self, chat_id: int, caption: str) -> None:
         gif_path = os.path.join(os.path.dirname(__file__), "samurai.gif")
@@ -1905,9 +1919,11 @@ class TelegramTradingBot:
         snapshot = self._manager.status(user_id)
         config = self._store.get_user_config(user_id)
 
+        broker_report = await self._selected_trade_locker_report(user_id)
         account_balance = snapshot.account_balance
         if (
-            (not snapshot.allout or snapshot.allout_mode in {"demo", "live"})
+            broker_report is None
+            and (not snapshot.allout or snapshot.allout_mode in {"demo", "live"})
             and account_balance is None
             and config is not None
             and config.credentials is not None
@@ -1960,9 +1976,17 @@ class TelegramTradingBot:
             f"Today total: {_signed_money(snapshot.total_pnl)}",
             f"Trades today: <b>{snapshot.trade_count}</b>",
         ]
-        lines.append(f"Estimated costs today: {_signed_money(snapshot.daily_fees)} · Entries filtered: {snapshot.fee_blocked}")
-        if snapshot.allout:
-            lines.extend(_paper_lines(snapshot))
+        if broker_report is not None:
+            # Keep engine estimates out of the broker section, including on fetch failure.
+            pnl_section = lines.index("💰 <b>P&amp;L</b>")
+            lines[pnl_section:] = ["💰 <b>Selected account · broker figures</b>", _esc(broker_report)]
+            lines.append(f"Bot entries filtered: {snapshot.fee_blocked}")
+            if snapshot.allout:
+                lines.extend(_paper_lines(snapshot))
+        else:
+            lines.append(f"Estimated costs today: {_signed_money(snapshot.daily_fees)} · Entries filtered: {snapshot.fee_blocked}")
+            if snapshot.allout:
+                lines.extend(_paper_lines(snapshot))
         if snapshot.last_error:
             lines += ["", f"⚠️ <b>Last error</b>\n<code>{_esc(snapshot.last_error)}</code>"]
         lines += ["", f"🕒 Updated {stamp_in(self._user_tz(user_id))}"]
@@ -1998,7 +2022,7 @@ class TelegramTradingBot:
                 )
         lines.append(f"Position: {_position_badge(snapshot.position)}")
         lines.append(
-            f"💰 Today: {_signed_money(snapshot.total_pnl)}  ·  Trades: <b>{snapshot.trade_count}</b>"
+            f"💰 Bot estimate today: {_signed_money(snapshot.total_pnl)}  ·  Bot trades: <b>{snapshot.trade_count}</b>"
         )
         return "\n".join(lines)
 
@@ -2700,7 +2724,9 @@ class TelegramTradingBot:
     async def _today_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         uid = update.effective_user.id
         brain = Brain.for_store(self._store)
-        text = await asyncio.to_thread(brain.today_summary, uid)
+        text = await self._selected_trade_locker_report(uid)
+        if text is None:
+            text = await asyncio.to_thread(brain.today_summary, uid)
         await self._send_menu_message(update, _esc(text), parse_mode=HTML)
 
     async def _plan_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3300,6 +3326,10 @@ class TelegramTradingBot:
 
     async def _status(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user_id = update.effective_user.id
+        config = self._store.get_user_config(user_id)
+        if config is not None and normalize_broker_name(config.broker) == "tradelocker":
+            await self._dashboard(update, context)
+            return
         snapshot = self._manager.status(user_id)
         await self._send_menu_message(
             update,
@@ -4138,13 +4168,7 @@ class TelegramTradingBot:
             return
 
         if data == "menu:status":
-            snapshot = self._manager.status(user_id)
-            await self._send_menu_message(
-                update,
-                self._status_text(snapshot, tz=self._user_tz(user_id)),
-                reply_markup=self._dashboard_markup(),
-                parse_mode=HTML,
-            )
+            await self._status(update, context)
             return
 
         if data == "menu:config":

@@ -512,6 +512,7 @@ class TradeLockerBrokerClient:
             else "https://demo.tradelocker.com"
         )
 
+        self._report_environment = "live" if environment == "live" else "demo"
         self._tl = TLAPI(
             environment=base_url,
             username=email,
@@ -667,6 +668,43 @@ class TradeLockerBrokerClient:
         if accounts:
             return _first_float(accounts[0], ("accountBalance", "balance", "equity"))
         return None
+
+    def read_account_report(
+        self, *, account_id: str | None, include_fills: bool = False,
+    ) -> tuple[str, dict[str, Any], list[dict[str, Any]] | None, dict[str, str]]:
+        """Read only the explicitly selected account on this SDK's environment."""
+        selected = str(account_id or "").strip()
+        accounts = _records_from_any(self._call_first(["get_all_accounts", "get_accounts"]))
+        account = next((row for row in accounts
+                        if str(row.get("accountId") or row.get("id") or row.get("account_id")) == selected), {})
+        acc_num = str(account.get("accNum") or account.get("acc_num") or "")
+        if not selected.isdecimal() or not acc_num.isdecimal():
+            raise BrokerApiError("Selected TradeLocker account not found in this environment.")
+        self._account_acc_num[selected] = int(acc_num)
+        routed, _ = self._select_account_context(selected)
+        if (not routed or getattr(self._tl, "account_id", None) != int(selected)
+                or getattr(self._tl, "acc_num", None) != int(acc_num)):
+            raise BrokerApiError("Could not verify TradeLocker account routing.")
+        state = self._call_first(["get_account_state"])
+        if not isinstance(state, dict) or not state:
+            raise BrokerApiError("TradeLocker returned no account state.")
+
+        fills, names = None, {}
+        if include_fills:
+            try:
+                payload = self._call_first(["get_all_executions"])
+                if isinstance(payload, list) or callable(getattr(payload, "to_dict", None)):
+                    fills = _records_from_any(payload)
+            except Exception:  # account state is still independently usable
+                pass
+            if fills:
+                try:
+                    instruments = _records_from_any(self._call_first(["get_all_instruments"]))
+                    names = {str(row["tradableInstrumentId"]): str(row["name"])
+                             for row in instruments if row.get("tradableInstrumentId") is not None and row.get("name")}
+                except Exception:
+                    pass
+        return f"{self._report_environment} #{selected}", state, fills, names
 
     # ------------------------------------------------------------------ margin
     # ---------------------------------------------------------------
