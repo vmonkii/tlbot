@@ -879,20 +879,43 @@ class TelegramTradingBot:
         question = " ".join(context.args or []).strip()
         if not question:
             await update.message.reply_text(
-                "Ask anything about your wins/losses, stats, or code.\n"
+                "Ask anything or tell me what settings to change.\n"
                 "Examples:\n"
                 "- /ask how are my wins and losses looking today?\n"
-                "- /ask check my code and tell me why trades are skipping"
+                "- /ask add XAUUSD SPX500 NAS100, set RR to 2, and activate bot"
             )
             return
-        wait_msg = await update.message.reply_text("Analyzing trade ledger...")
-        answer = await asyncio.to_thread(ask_bot_ai, user_id, question, self._manager)
+        wait_msg = await update.message.reply_text("Analyzing & checking settings...")
+        answer, actions = await asyncio.to_thread(ask_bot_ai, user_id, question, self._manager)
         try:
             await wait_msg.delete()
         except Exception:
             pass
+
+        executed: list[str] = []
+        for cmd in actions:
+            try:
+                payload = update.to_dict()
+                payload["update_id"] = int(payload.get("update_id", 0)) + 1
+                payload["message"]["text"] = cmd
+                cmd_word = cmd.split()[0]
+                payload["entities"] = [
+                    {"offset": 0, "length": len(cmd_word), "type": "bot_command"}
+                ]
+                payload["message"]["entities"] = payload["entities"]
+                synthetic = Update.de_json(payload, context.bot)
+                await self._app.process_update(synthetic)
+                executed.append(cmd)
+            except Exception as exc:
+                executed.append(f"{cmd} (failed: {exc})")
+
+        if executed:
+            answer = f"{answer}\n\nApplied commands:\n" + "\n".join(f"- [c]" for c in executed)
+
         for i in range(0, len(answer), 4000):
             await update.message.reply_text(answer[i : i + 4000])
+
+
     def run(self) -> None:
         self._app.run_polling(drop_pending_updates=True)
 
