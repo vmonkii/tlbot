@@ -852,15 +852,12 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("setsymbol", self._setsymbol))
         self._app.add_handler(CommandHandler("setlevels", self._setlevels))
         self._app.add_handler(CommandHandler("levels", self._setlevels))
-        self._app.add_handler(CommandHandler("levels", self._setlevels))
         from bot.vision_handler import register_vision_handler
         try:
             register_vision_handler(self._app)
         except Exception as e:
             import logging
             logging.getLogger(__name__).warning(f"Vision handler registration skipped or encountered 404/error: {e}")
-        # all (this is what made /fees look broken). Always answer instead.
-        self._app.add_error_handler(self._on_error)
 
     async def _on_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         error = getattr(context, "error", None)
