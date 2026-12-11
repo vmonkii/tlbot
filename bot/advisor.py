@@ -549,11 +549,13 @@ _LAST_RUNTIME_ERROR = ""
 
 def set_last_runtime_error(err_text: str) -> None:
     global _LAST_RUNTIME_ERROR
-    _LAST_RUNTIME_ERROR = (err_text or "")[-3000:]
+    try:
+        _LAST_RUNTIME_ERROR = str(err_text or "")[-3000:]
+    except Exception:
+        _LAST_RUNTIME_ERROR = ""
 
 def get_last_runtime_error() -> str:
-    return _LAST_RUNTIME_ERROR
-
+    return _LAST_RUNTIME_ERROR or "(no recent traceback recorded)"
 def _gh_api_request(path: str, method: str = "GET", payload: dict = None):
     import base64 as _b64
     import json as _json
