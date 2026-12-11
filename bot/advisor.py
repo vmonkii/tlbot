@@ -1,257 +1,409 @@
-from __future__ import annotations
-
-import glob
 import json
 import os
 import random
 import re
-import urllib.error
-import urllib.request
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
+import urllib.request
+import urllib.error
 
-from bot.brain import Brain
-from bot.engine import EngineManager
-
-PRIMARY_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-FALLBACK_MODEL = "gemini-3.5-flash-lite"
-MEMORY_DIR = Path(os.getenv("STORAGE_PATH", "/app/data"))
-
-SAMURAI_QUOTES = [
-    "\u2694\ufe0f *Lil Ronin:* \"The sword stays sheathed until the setup is clean. Don't force a trade out of boredom.\"",
-    "\u2694\ufe0f *Lil Ronin:* \"A small cut on a stop-loss heals in a day; moving your stop loses the whole war.\"",
-    "\u2694\ufe0f *Lil Ronin:* \"Patience is the sharpest blade on the chart. Let price come to your level, homie.\"",
-    "\u2694\ufe0f *Lil Ronin:* \"Protect your capital first - even the greatest samurai cannot fight with a broken sword.\"",
-    "\u2694\ufe0f *Lil Ronin:* \"Two clean A+ setups beat ten impulsive clicks. How's your headspace today?\"",
-    "\u2694\ufe0f *Lil Ronin:* \"Once the target is hit, walk away from the battlefield with your profits intact.\"",
+DEFAULT_MODELS = [
+    os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
 ]
 
-CODE_KEYWORDS = (
-    "code", "file", "bug", "error", "fix", "logic", "threshold", "gate",
-    "indicator", "strategy", "broker", "tradovate", "tradelocker", "function",
-    "py", "skip", "parameter", "setting", "config", "command", "help",
-    "change", "set", "switch", "turn", "enable", "disable", "start", "stop",
-    "add", "remove", "symbol", "rr", "fee", "tf", "timeframe", "setup", "activate",
-)
+SAMURAI_QUOTES = [
+    "Sharp blade, calm mind. Let the setup come to you.",
+    "A ronin never chases a runaway candle—wait for confirmation.",
+    "Protect your capital first; profit follows discipline.",
+    "Small losses are scratches. Revenge trades are fatal.",
+    "Patience in the dojo, precision in the market.",
+    "Even the sharpest katana rests in its sheath between strikes.",
+    "Observe the trend like wind through bamboo—never fight its root.",
+]
 
-ACTION_KEYWORDS = (
-    "change", "set", "switch", "update", "turn on", "turn off", "enable",
-    "disable", "start", "stop", "pause", "resume", "put", "make", "use",
-    "add", "remove", "allow", "activate", "symbol", "pair", "risk", "lot",
-    "lots", "size", "timeframe", "tf", "rr", "fee", "setup", "demo",
-)
-
-BLOCKED_EXACT = ("/live", "/allout", "/delete", "/logout", "/reset")
+MAX_CORE_PROFILE = 15
+MAX_WORKING_NOTES = 25
 
 
-def _memory_path(user_id: int) -> Path:
-    base = MEMORY_DIR.parent if MEMORY_DIR.suffix else MEMORY_DIR
-    base.mkdir(parents=True, exist_ok=True)
-    return base / f"samurai_mem_{user_id}.json"
+def _storage_dir() -> Path:
+    raw = os.getenv("STORAGE_PATH", "").strip()
+    if raw:
+        p = Path(raw)
+        if p.suffix:
+            p = p.parent
+    else:
+        p = Path("storage")
+    p.mkdir(parents=True, exist_ok=True)
+    return p
 
 
-def load_memory(user_id: int) -> dict[str, Any]:
-    path = _memory_path(user_id)
-    if not path.exists():
-        return {"notes": [], "recent_chats": [], "chat_id": user_id}
+def _memory_file() -> Path:
+    return _storage_dir() / "ronin_memory.json"
+
+
+def _default_memory() -> Dict[str, Any]:
+    return {
+        "core_profile": [
+            "User runs the vmonkii/tlbot Telegram trading bot deployed on Render.",
+            "User prefers a concise, loyal cartoon samurai advisor persona named Lil Ronin.",
+            "User timezone is America/Phoenix (MST, UTC-7).",
+            "Never trigger /live or /allout automatically; /run activates trading.",
+        ],
+        "notes": [],
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def load_memory() -> Dict[str, Any]:
+    mf = _memory_file()
+    if not mf.exists():
+        data = _default_memory()
+        save_memory(data)
+        return data
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(mf.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return _default_memory()
+        data.setdefault("core_profile", _default_memory()["core_profile"])
+        data.setdefault("notes", [])
+        return data
     except Exception:
-        return {"notes": [], "recent_chats": [], "chat_id": user_id}
+        return _default_memory()
 
 
-def save_memory(user_id: int, mem: dict[str, Any]) -> None:
-    path = _memory_path(user_id)
-    try:
-        path.write_text(json.dumps(mem, indent=2), encoding="utf-8")
-    except Exception:
-        pass
+def save_memory(mem: Dict[str, Any]) -> None:
+    mem["updated_at"] = datetime.now(timezone.utc).isoformat()
+    _memory_file().write_text(json.dumps(mem, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _normalize_text(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def record_learning(
+    fact: str,
+    category: str = "general",
+    importance: int = 2,
+    pin_core: bool = False,
+) -> Dict[str, Any]:
+    fact = (fact or "").strip()
+    if not fact:
+        return load_memory()
+
+    mem = load_memory()
+    core: List[str] = list(mem.get("core_profile", []))
+    notes: List[Dict[str, Any]] = list(mem.get("notes", []))
+    norm = _normalize_text(fact)
+    now_ts = time.time()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    for idx, c in enumerate(core):
+        if _normalize_text(c) == norm or norm in _normalize_text(c):
+            core[idx] = fact
+            mem["core_profile"] = core[:MAX_CORE_PROFILE]
+            save_memory(mem)
+            return mem
+
+    if pin_core or importance >= 5:
+        if len(core) >= MAX_CORE_PROFILE:
+            core.pop(4 if len(core) > 4 else 0)
+        core.append(fact)
+        mem["core_profile"] = core
+        save_memory(mem)
+        return mem
+
+    matched = False
+    for n in notes:
+        n_norm = _normalize_text(str(n.get("text", "")))
+        if n_norm == norm or (len(norm) > 12 and (norm in n_norm or n_norm in norm)):
+            n["text"] = fact
+            n["hits"] = int(n.get("hits", 1)) + 1
+            n["importance"] = max(int(n.get("importance", 1)), int(importance))
+            n["last_seen"] = now_ts
+            n["updated_at"] = now_iso
+            if category and category != "general":
+                n["category"] = category
+            matched = True
+            if n["hits"] >= 3 or n["importance"] >= 4:
+                notes.remove(n)
+                if len(core) >= MAX_CORE_PROFILE:
+                    core.pop(4 if len(core) > 4 else 0)
+                core.append(fact)
+            break
+
+    if not matched:
+        notes.append({
+            "text": fact,
+            "category": category or "general",
+            "importance": max(1, min(4, int(importance))),
+            "hits": 1,
+            "last_seen": now_ts,
+            "updated_at": now_iso,
+        })
+
+    if len(notes) > MAX_WORKING_NOTES:
+        def _retention_score(item: Dict[str, Any]) -> float:
+            imp = float(item.get("importance", 1))
+            hits = float(item.get("hits", 1))
+            age_days = max(0.0, (now_ts - float(item.get("last_seen", now_ts))) / 86400.0)
+            return (imp * 3.0) + (hits * 2.5) - (age_days * 0.35)
+
+        notes.sort(key=_retention_score, reverse=True)
+        notes = notes[:MAX_WORKING_NOTES]
+
+    mem["core_profile"] = core
+    mem["notes"] = notes
+    save_memory(mem)
+    return mem
 
 
 def get_random_samurai_quote() -> str:
     return random.choice(SAMURAI_QUOTES)
 
 
-def _needs_code(question: str) -> bool:
-    q = question.lower()
-    return any(word in q for word in CODE_KEYWORDS)
+def _find_json_candidates() -> List[Path]:
+    sdir = _storage_dir()
+    files: List[Path] = []
+    for base in [sdir, Path("storage"), Path("data"), Path(".")]:
+        if base.exists() and base.is_dir():
+            for p in base.glob("*.json"):
+                if p.name != "ronin_memory.json" and p not in files:
+                    files.append(p)
+    return files
 
 
-def _wants_action(question: str) -> bool:
-    q = question.lower()
-    return any(word in q for word in ACTION_KEYWORDS)
+def _extract_trades_from_obj(obj: Any, source_hint: str = "") -> List[Dict[str, Any]]:
+    trades: List[Dict[str, Any]] = []
+    if isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, dict) and any(
+                k in item for k in ("pnl", "profit", "r_multiple", "result", "outcome", "setup", "strategy", "side", "symbol", "pair")
+            ):
+                row = dict(item)
+                if source_hint and "_source" not in row:
+                    row["_source"] = source_hint
+                trades.append(row)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in ("trades", "history", "closed_trades", "ledger", "records", "outcomes") and isinstance(v, list):
+                trades.extend(_extract_trades_from_obj(v, source_hint or k))
+            elif isinstance(v, (dict, list)) and k not in ("core_profile", "notes"):
+                trades.extend(_extract_trades_from_obj(v, source_hint or str(k)))
+    return trades
 
 
-def _collect_repo_files(repo_root: str = ".", max_chars: int = 90_000) -> str:
-    chunks: list[str] = []
-    total = 0
-    seen: set[str] = set()
-
-    for raw_path in sorted(glob.glob(os.path.join(repo_root, "**", "*.py"), recursive=True)):
-        norm = os.path.normpath(raw_path)
-        if norm in seen:
-            continue
-        seen.add(norm)
-        if any(part in norm.split(os.sep) for part in (".git", "__pycache__", "venv", ".venv", "data")):
-            continue
+def collect_all_trades() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    all_trades: List[Dict[str, Any]] = []
+    meta: Dict[str, Any] = {"files": [], "arms": {}, "sessions": {}}
+    for p in _find_json_candidates():
         try:
-            text = Path(norm).read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        block = f"\n=== FILE: {norm} ===\n{text}\n"
-        if total + len(block) > max_chars:
-            break
-        chunks.append(block)
-        total += len(block)
-    return "".join(chunks)
-
-
-def _build_trading_context(user_id: int, manager: EngineManager) -> str:
-    snap = manager.status(user_id)
-    brain = Brain.for_store(manager._store)
-
-    exported = brain.export_user(user_id)
-    recent_trades = brain.trades(user_id, since_id=0)[-25:]
-    leaderboard = brain.leaderboard(user_id, limit=10)
-    sessions = brain.session_report(user_id)
-
-    payload: dict[str, Any] = {
-        "live_snapshot": snap.__dict__,
-        "summary_and_arms": exported,
-        "top_arms_leaderboard": leaderboard,
-        "utc_session_report": sessions,
-        "last_25_closed_trades": recent_trades,
-    }
-    return json.dumps(payload, indent=2, default=str)
-
-
-def _call_gemini(model: str, api_key: str, prompt: str) -> str:
-    host = "generativelanguage.googleapis.com"
-    url = f"https://{host}/v1beta/models/{model}:generateContent?key={api_key}"
-    body = json.dumps({
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.3},
-    }).encode("utf-8")
-
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    candidates = data.get("candidates") or []
-    if not candidates:
-        return "Gemini returned an empty response."
-    parts = candidates[0].get("content", {}).get("parts") or []
-    return "".join(p.get("text", "") for p in parts).strip() or "No answer text returned."
-
-
-def parse_reply_tags(raw_reply: str) -> tuple[str, list[str], list[str]]:
-    actions: list[str] = []
-    new_notes: list[str] = []
-
-    act_match = re.search(r"<BOT_ACTIONS>\s*(\[.*?\])\s*</BOT_ACTIONS>", raw_reply, re.DOTALL)
-    if act_match:
-        try:
-            cmds = json.loads(act_match.group(1))
-            if isinstance(cmds, list):
-                for item in cmds:
-                    if isinstance(item, str):
-                        cmd = item.strip()
-                        if cmd.startswith("/") and cmd.lower() not in BLOCKED_EXACT:
-                            actions.append(cmd)
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            meta["files"].append(p.name)
+            if isinstance(raw, dict):
+                if "arms" in raw and isinstance(raw["arms"], dict):
+                    meta["arms"].update(raw["arms"])
+                if "sessions" in raw and isinstance(raw["sessions"], dict):
+                    meta["sessions"].update(raw["sessions"])
+            all_trades.extend(_extract_trades_from_obj(raw, p.stem))
         except Exception:
-            pass
-
-    mem_match = re.search(r"<LEARN_MEMORY>\s*(\[.*?\])\s*</LEARN_MEMORY>", raw_reply, re.DOTALL)
-    if mem_match:
-        try:
-            notes = json.loads(mem_match.group(1))
-            if isinstance(notes, list):
-                new_notes = [str(n).strip() for n in notes if str(n).strip()]
-        except Exception:
-            pass
-
-    clean = re.sub(r"<BOT_ACTIONS>.*?</BOT_ACTIONS>", "", raw_reply, flags=re.DOTALL)
-    clean = re.sub(r"<LEARN_MEMORY>.*?</LEARN_MEMORY>", "", clean, flags=re.DOTALL).strip()
-    return clean, actions, new_notes
+            continue
+    return all_trades, meta
 
 
-def ask_bot_ai(user_id: int, question: str, manager: EngineManager, chat_id: int | None = None) -> tuple[str, list[str]]:
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        return "GEMINI_API_KEY is not set in Render Environment Variables.", []
+def _classify_outcome(t: Dict[str, Any]) -> Tuple[str, float, float]:
+    res = str(t.get("result") or t.get("outcome") or t.get("status") or "").lower()
+    pnl = 0.0
+    for k in ("pnl", "profit", "net_pnl", "realized_pnl"):
+        if t.get(k) is not None:
+            try:
+                pnl = float(t[k])
+                break
+            except Exception:
+                pass
+    r_val = 0.0
+    for k in ("r_multiple", "r", "net_r", "rr"):
+        if t.get(k) is not None:
+            try:
+                r_val = float(t[k])
+                break
+            except Exception:
+                pass
 
-    mem = load_memory(user_id)
-    if chat_id:
-        mem["chat_id"] = chat_id
+    if "win" in res or pnl > 0 or r_val > 0:
+        return "W", pnl, r_val
+    if "loss" in res or "lose" in res or pnl < 0 or r_val < 0:
+        return "L", pnl, r_val
+    return "BE", pnl, r_val
 
-    stats_json = _build_trading_context(user_id, manager)
-    include_code = _needs_code(question) or _wants_action(question)
-    code_section = (
-        f"\n--- DEPLOYED GITHUB CODEBASE ---\n{_collect_repo_files('.')}\n"
-        if include_code
-        else "\n(Source code omitted to save tokens; mention 'code', 'strategy', or a setting to inspect .py files.)\n"
-    )
 
-    action_instructions = ""
-    if _wants_action(question):
-        action_instructions = (
-            "\nACTION EXECUTION CAPABILITY:\n"
-            "- When the user asks to change settings, symbols, RR, fees, timeframes, setups, or start/stop the bot, "
-            "inspect `bot/telegram_app.py` to find the exact slash-command names and argument formats supported by this bot.\n"
-            "- Append a single JSON list of exact slash commands wrapped in "
-            "<BOT_ACTIONS>[\"/cmd arg1\", \"/cmd2 arg2\"]</BOT_ACTIONS>.\n"
-            "- Put /run LAST (not /start) when the user asks to activate/start the trading engine after changing settings.\n"
-            "- NEVER include bare /live or /allout in <BOT_ACTIONS>.\n"
+def format_clean_brain_report() -> str:
+    trades, meta = collect_all_trades()
+    mem = load_memory()
+
+    lines: List[str] = [
+        "🧠 *LIL RONIN — CLEAN BRAIN OVERVIEW*",
+        "",
+        "*1. What Each Brain Module Does*",
+        "• *Brain Ledger:* Logs every closed trade, R-multiple, and PnL.",
+        "• *Bandit / Arm Selector:* Weights setups that win and throttles cold setups.",
+        "• *Session Tracker:* Tracks performance across Asia, London, and NY hours.",
+        "• *Lil Ronin Memory:* Locks core identity/rules & auto-prunes stale notes.",
+        "",
+    ]
+
+    total = len(trades)
+    wins = losses = be = 0
+    total_r = 0.0
+    total_pnl = 0.0
+    by_setup: Dict[str, Dict[str, Any]] = {}
+    by_session: Dict[str, Dict[str, Any]] = {}
+
+    for t in trades:
+        outcome, pnl, r_val = _classify_outcome(t)
+        total_r += r_val
+        total_pnl += pnl
+        if outcome == "W":
+            wins += 1
+        elif outcome == "L":
+            losses += 1
+        else:
+            be += 1
+
+        setup = str(
+            t.get("setup")
+            or t.get("strategy")
+            or t.get("arm")
+            or t.get("signal_type")
+            or t.get("pattern")
+            or "Unspecified"
+        ).strip()
+        mode_raw = str(t.get("mode") or t.get("account") or t.get("_source") or "").lower()
+        is_live = "live" in mode_raw or t.get("is_live") is True
+
+        s_rec = by_setup.setdefault(
+            setup,
+            {"count": 0, "W": 0, "L": 0, "BE": 0, "r": 0.0, "pnl": 0.0, "live": 0, "paper": 0},
+        )
+        s_rec["count"] += 1
+        s_rec[outcome] += 1
+        s_rec["r"] += r_val
+        s_rec["pnl"] += pnl
+        if is_live:
+            s_rec["live"] += 1
+        else:
+            s_rec["paper"] += 1
+
+        sess = str(t.get("session") or t.get("market_session") or "").strip()
+        if not sess:
+            ts_raw = str(t.get("closed_at") or t.get("timestamp") or t.get("time") or "")
+            m = re.search(r"T(\d{2}):", ts_raw)
+            if m:
+                hr = int(m.group(1))
+                if 0 <= hr < 7:
+                    sess = "Asia (00-07 UTC)"
+                elif 7 <= hr < 13:
+                    sess = "London (07-13 UTC)"
+                elif 13 <= hr < 22:
+                    sess = "NY (13-22 UTC)"
+                else:
+                    sess = "Reset/Roll (22-24 UTC)"
+            else:
+                sess = "General"
+
+        sec = by_session.setdefault(sess, {"count": 0, "W": 0, "L": 0, "r": 0.0})
+        sec["count"] += 1
+        if outcome in ("W", "L"):
+            sec[outcome] += 1
+        sec["r"] += r_val
+
+    decided = wins + losses
+    wr = (wins / decided * 100.0) if decided > 0 else 0.0
+
+    lines.extend([
+        "*2. Overall Scoreboard*",
+        f"• *Total Trades:* `{total}` ({wins}W / {losses}L / {be}BE)",
+        f"• *Win Rate:* `{wr:.1f}%` | *Net R:* `{total_r:+.2f}R` | *Net PnL:* `${total_pnl:+.2f}`",
+        "",
+        "*3. Trades Per Setup Type*",
+    ])
+
+    if not by_setup:
+        lines.append("• _No closed setup trades logged yet._")
+    else:
+        sorted_setups = sorted(by_setup.items(), key=lambda kv: (-kv[1]["count"], -kv[1]["r"]))
+        for name, st in sorted_setups:
+            d = st["W"] + st["L"]
+            swr = (st["W"] / d * 100.0) if d > 0 else 0.0
+            lines.append(
+                f"• *{name}*: `{st['count']}` trades (`{st['W']}W/{st['L']}L`, `{swr:.0f}%`) | "
+                f"`{st['r']:+.2f}R` | Live `{st['live']}` / Paper `{st['paper']}`"
+            )
+
+    if meta.get("arms"):
+        lines.extend(["", "*4. Active Bandit Arms*"])
+        for arm_name, arm_data in list(meta["arms"].items())[:10]:
+            if isinstance(arm_data, dict):
+                aw = arm_data.get("wins", arm_data.get("alpha", 0))
+                al = arm_data.get("losses", arm_data.get("beta", 0))
+                lines.append(f"• `{arm_name}` — W/α: `{aw}` | L/β: `{al}`")
+            else:
+                lines.append(f"• `{arm_name}`: `{arm_data}`")
+
+    if by_session:
+        lines.extend(["", "*5. Session Breakdown*"])
+        for sname, sc in sorted(by_session.items(), key=lambda kv: -kv[1]["count"]):
+            sd = sc["W"] + sc["L"]
+            swr = (sc["W"] / sd * 100.0) if sd > 0 else 0.0
+            lines.append(f"• *{sname}*: `{sc['count']}` trades (`{sc['W']}W/{sc['L']}L`, `{swr:.0f}%`) | `{sc['r']:+.2f}R`")
+
+    core_cnt = len(mem.get("core_profile", []))
+    note_cnt = len(mem.get("notes", []))
+    lines.extend([
+        "",
+        f"🗡️ *Memory Slots:* `{core_cnt}/{MAX_CORE_PROFILE}` Core Locked | `{note_cnt}/{MAX_WORKING_NOTES}` Active Notes",
+    ])
+    return chr(10).join(lines)
+
+
+def build_daily_reset_review() -> str:
+    trades, _ = collect_all_trades()
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    todays = [
+        t for t in trades
+        if today_str in str(t.get("closed_at") or t.get("timestamp") or t.get("date") or "")
+    ]
+    sample = todays if todays else trades[-15:]
+    label = f"Today ({today_str} UTC)" if todays else "Recent Trades"
+
+    if not sample:
+        return (
+            "🗡️ *Lil Ronin — Daily Market Reset Journal (22:05 UTC)*\n"
+            "No trades recorded yet for this cycle. Blade stays sharp and ready."
         )
 
-    prompt = (
-        "You are 'Lil Ronin', a tiny loyal samurai homie and sharp quantitative trading partner inside the user's Telegram bot. "
-        "Keep a chill, supportive, disciplined samurai-homie vibe (brief, sharp, loyal, zero fluff) while backing everything with exact numbers.\n\n"
-        "MEMORY & LEARNING:\n"
-        "- Review your saved memory notes and recent conversation history below so you remember the user's preferences, style, and past choices.\n"
-        "- If the user shares a new preference, trading rule, favorite pair, or asks you to remember something, append a short JSON list of facts to save inside "
-        "<LEARN_MEMORY>[\"Prefers RR around 2\", \"Likes XAUUSD, SPX500, NAS100\"]</LEARN_MEMORY> (omit if nothing new to learn).\n"
-        f"{action_instructions}\n"
-        f"--- YOUR SAVED MEMORY ABOUT THE USER ---\n{json.dumps(mem, indent=2)}\n\n"
-        f"--- LIVE STATUS & TRADE LEDGER (WINS/LOSSES) ---\n{stats_json}\n"
-        f"{code_section}\n"
-        f"--- USER MESSAGE ---\n{question}"
+    wins = losses = 0
+    net_r = 0.0
+    setup_r: Dict[str, float] = {}
+    for t in sample:
+        out, _, rv = _classify_outcome(t)
+        net_r += rv
+        if out == "W":
+            wins += 1
+        elif out == "L":
+            losses += 1
+        sp = str(t.get("setup") or t.get("strategy") or "Unspecified")
+        setup_r[sp] = setup_r.get(sp, 0.0) + rv
+
+    best = max(setup_r.items(), key=lambda x: x[1]) if setup_r else ("None", 0.0)
+    worst = min(setup_r.items(), key=lambda x: x[1]) if setup_r else ("None", 0.0)
+    return (
+        f"🗡️ *Lil Ronin — Daily Reset Review ({label})*\n"
+        f"• *Overview:* `{len(sample)}` trades (`{wins}W / {losses}L`) | Net `{net_r:+.2f}R`\n"
+        f"• *Strongest Setup:* `{best[0]}` (`{best[1]:+.2f}R`)\n"
+        f"• *Weakest Setup:* `{worst[0]}` (`{worst[1]:+.2f}R`)\n"
+        "• *Samurai Focus:* Stick strictly to your highest-R setups and guard your drawdown."
     )
-
-    try:
-        raw = _call_gemini(PRIMARY_MODEL, api_key, prompt)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 429 and PRIMARY_MODEL != FALLBACK_MODEL:
-            try:
-                raw = _call_gemini(FALLBACK_MODEL, api_key, prompt)
-            except Exception as fb_exc:
-                return f"Gemini rate-limited on both models: {fb_exc}", []
-        else:
-            detail = exc.read().decode("utf-8", errors="ignore")[:300]
-            return f"Gemini API error ({exc.code}): {detail}", []
-    except Exception as exc:
-        return f"AI request failed: {exc}", []
-
-    clean_reply, actions, new_notes = parse_reply_tags(raw)
-
-    notes_list = mem.setdefault("notes", [])
-    for note in new_notes:
-        if note not in notes_list:
-            notes_list.append(note)
-    mem["notes"] = notes_list[-30:]
-
-    history = mem.setdefault("recent_chats", [])
-    history.append({
-        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-        "user": question[:300],
-        "ronin": clean_reply[:400],
-    })
-    mem["recent_chats"] = history[-10:]
-    save_memory(user_id, mem)
-
-    return clean_reply, actions

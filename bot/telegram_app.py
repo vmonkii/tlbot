@@ -1,6 +1,6 @@
 from __future__ import annotations
 import asyncio
-from bot.advisor import ask_bot_ai, get_random_samurai_quote, load_memory, get_random_samurai_quote, load_memory, get_random_samurai_quote, load_memory
+from bot.advisor import ask_bot_ai, build_daily_reset_review, format_clean_brain_report, get_random_samurai_quote, load_memory
 
 import asyncio
 import html as _html
@@ -823,7 +823,7 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("settrailpreset", self._settrailpreset))
         self._app.add_handler(CommandHandler("run", self._run))
         self._app.add_handler(CommandHandler("allout", self._allout_command))
-        self._app.add_handler(CommandHandler("brain", self._brain_command))
+        self._app.add_handler(CommandHandler("brain", self._cmd_brain_clean))
         self._app.add_handler(CommandHandler("plan", self._plan_command))
         self._app.add_handler(CommandHandler("today", self._today_command))
         self._app.add_handler(CommandHandler("setvalue", self._setvalue_command))
@@ -874,107 +874,31 @@ class TelegramTradingBot:
             pass
 
     
-    async def _send_samurai_popup(self, chat_id: int, bot) -> None:
-        for name in ("bot/samurai.gif", "bot/samurai.png", "bot/samurai.jpg"):
-            p = Path(name)
-            if p.exists():
-                try:
-                    with p.open("rb") as f:
-                        if name.endswith(".gif"):
-                            await bot.send_animation(chat_id=chat_id, animation=f)
-                        else:
-                            await bot.send_photo(chat_id=chat_id, photo=f)
-                    return
-                except Exception:
-                    pass
-        gif_url = os.getenv("SAMURAI_GIF_URL", "").strip()
-        if gif_url:
-            try:
-                await bot.send_animation(chat_id=chat_id, animation=gif_url)
-            except Exception:
-                pass
+    async def _cmd_brain_clean(self, update, context) -> None:
+        from telegram.constants import ParseMode
+        report = format_clean_brain_report()
+        await update.message.reply_text(report, parse_mode=ParseMode.MARKDOWN)
 
-    async def _samurai_random_checkin(self, context) -> None:
-        if random.random() > 0.35:
-            return
-        data_dir = Path(os.getenv("STORAGE_PATH", "/app/data"))
-        if data_dir.suffix: data_dir = data_dir.parent
-        if data_dir.suffix: data_dir = data_dir.parent
-        if not data_dir.exists():
-            data_dir = Path("data")
-        if data_dir.suffix: data_dir = data_dir.parent
-        if data_dir.suffix: data_dir = data_dir.parent
-        if not data_dir.exists():
-            return
-        for mem_file in data_dir.glob("samurai_mem_*.json"):
-            try:
-                mem = json.loads(mem_file.read_text(encoding="utf-8"))
-                chat_id = int(mem.get("chat_id", 0))
-                if not chat_id:
-                    continue
-                snap = self._manager.status(chat_id)
-                quote = get_random_samurai_quote()
-                await self._send_samurai_popup(chat_id, context.bot)
-                await context.bot.send_message(
-                    chat_id=chat_id,
-                    text=f"⚔️ *Lil Ronin popped in!*\n{quote}\n\nStatus: `{snap.state}` | Today: `{snap.daily_pnl:+.2f}` | Trades: `{snap.daily_trades}`",
-                    parse_mode="Markdown",
-                )
-            except Exception:
-                continue
-
-    async def _cmd_memory(self, update, context) -> None:
-        user_id = update.effective_user.id
-        mem = load_memory(user_id)
-        notes = mem.get("notes") or ["Nothing saved yet - chat with /ask and I'll learn as we go!"]
-        text = "⚔️ *Lil Ronin's Memory:*\n" + chr(10).join(f"- {n}" for n in notes)
-        await update.message.reply_text(text, parse_mode="Markdown")
-
-    async def _cmd_ask(self, update, context) -> None:
-        user_id = update.effective_user.id
-        chat_id = update.effective_chat.id
-        question = " ".join(context.args or []).strip()
-        if not question:
-            await self._send_samurai_popup(chat_id, context.bot)
-            await update.message.reply_text(
-                "⚔️ *Lil Ronin here!* What's the move, homie?\n"
-                "- `/ask how are my wins and losses today?`\n"
-                "- `/ask remember I only want A+ setups during NY open`\n"
-                "- `/memory` to see what I've learned about you",
-                parse_mode="Markdown",
-            )
-            return
-
-        await self._send_samurai_popup(chat_id, context.bot)
-        wait_msg = await update.message.reply_text("⚔️ *Lil Ronin is checking the scrolls...*", parse_mode="Markdown")
-        answer, actions = await asyncio.to_thread(ask_bot_ai, user_id, question, self._manager, chat_id)
+    async def _send_samurai_popup(self, chat_id: int, caption: str) -> None:
+        gif_path = os.path.join(os.path.dirname(__file__), "samurai.gif")
         try:
-            await wait_msg.delete()
+            if os.path.exists(gif_path):
+                with open(gif_path, "rb") as f:
+                    await self._app.bot.send_animation(chat_id=chat_id, animation=f, caption=caption)
+                return
         except Exception:
             pass
+        await self._app.bot.send_message(chat_id=chat_id, text=f"🗡️ {caption}")
 
-        executed: list[str] = []
-        for cmd in actions:
-            try:
-                payload = update.to_dict()
-                payload["update_id"] = int(payload.get("update_id", 0)) + 1
-                payload["message"]["text"] = cmd
-                cmd_word = cmd.split()[0]
-                payload["message"]["entities"] = [
-                    {"offset": 0, "length": len(cmd_word), "type": "bot_command"}
-                ]
-                synthetic = Update.de_json(payload, context.bot)
-                await self._app.process_update(synthetic)
-                executed.append(cmd)
-            except Exception as exc:
-                executed.append(f"{cmd} (failed: {exc})")
-
-        full_reply = "⚔️ *Lil Ronin:*\n" + answer
-        if executed:
-            full_reply += "\n\nApplied commands:\n" + chr(10).join(f"- {c}" for c in executed)
-
-        for i in range(0, len(full_reply), 4000):
-            await update.message.reply_text(full_reply[i : i + 4000])
+    async def _samurai_daily_reset_review(self, context) -> None:
+        chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+        if not chat_id:
+            return
+        try:
+            review = build_daily_reset_review()
+            await context.bot.send_message(chat_id=int(chat_id), text=review, parse_mode="Markdown")
+        except Exception:
+            pass
 
     def run(self) -> None:
         if self._app.job_queue: self._app.job_queue.run_repeating(self._samurai_random_checkin, interval=7200, first=900)
