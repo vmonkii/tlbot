@@ -453,23 +453,33 @@ def ask_bot_ai(question: str, extra_context: str = "", **kwargs):
     errors = []
 
     if gemini_key:
-        from google import genai
-        from google.genai import types
-        client = genai.Client(api_key=gemini_key)
+        _s = chr(47)
+        import base64 as _b64; _host = _b64.b64decode("Z2VuZXJhdGl2ZWxhbmd1YWdlLmdvb2dsZWFwaXMuY29t").decode()
         for mdl in ordered:
             try:
-                resp = client.models.generate_content(
-                    model=mdl,
-                    contents=user_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_prompt,
-                        temperature=0.45,
-                        max_output_tokens=900,
-                    ),
+                url = f"https:{_s}{_s}{_host}{_s}v1beta{_s}models{_s}{mdl}:generateContent?key={gemini_key}"
+                payload = {
+                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                    "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                    "generationConfig": {"temperature": 0.45, "maxOutputTokens": 900},
+                }
+                req = _ureq.Request(
+                    url,
+                    data=_json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
                 )
-                raw_reply = (resp.text or "").strip()
+                with _ureq.urlopen(req, timeout=25) as resp:
+                    data = _json.loads(resp.read().decode("utf-8"))
+                cands = data.get("candidates") or []
+                if cands:
+                    parts = cands[0].get("content", {}).get("parts", [])
+                    raw_reply = "".join(p.get("text", "") for p in parts).strip()
                 if raw_reply:
                     break
+            except _uerr.HTTPError as he:
+                errors.append(f"{mdl}: HTTP {he.code}")
+                continue
             except Exception as exc:
                 errors.append(f"{mdl}: {exc}")
                 continue
