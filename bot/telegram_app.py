@@ -844,6 +844,15 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("memory", self._cmd_memory))
         self._app.add_handler(CommandHandler("fix", self._cmd_fix))
         self._app.add_handler(CallbackQueryHandler(self._on_ronin_fix_callback, pattern=r"^ronin_fix:"), group=-1)
+        self._app.add_handler(CallbackQueryHandler(self._menu_callback, pattern=r"^(?!ronin_fix:)"))
+        self._app.add_handler(
+            MessageHandler(
+                filters.Regex(
+                    "^(" + "|".join(re.escape(x) for x in (QUICK_DASHBOARD, QUICK_STATUS, QUICK_RUN, QUICK_STOP, QUICK_MENU)) + ")$"
+                ),
+                self._quick_button,
+            )
+        )
         self._app.add_handler(CommandHandler("showconfig", self._showconfig))
         self._app.add_handler(CommandHandler("clearcreds", self._clearcreds))
         self._app.add_handler(CommandHandler("listsymbols", self._listsymbols))
@@ -1008,7 +1017,7 @@ class TelegramTradingBot:
             return
         if txt.startswith("/"):
             return
-        if txt in ("📊 Dashboard", "📈 Status", "▶️ Run", "⏹️ Stop", "🏠 Menu", "Dashboard", "Status", "Run", "Stop", "Menu"):
+        if txt in (QUICK_DASHBOARD, QUICK_STATUS, QUICK_RUN, QUICK_STOP, QUICK_MENU, "📊 Dashboard", "📈 Status", "▶️ Run", "⏹️ Stop", "Dashboard", "Status", "Run", "Stop", "Menu"):
             context.user_data["ronin_chat_active"] = False
             return
         _low = txt.lower()
