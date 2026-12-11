@@ -3,9 +3,11 @@ from __future__ import annotations
 import glob
 import json
 import os
+import random
 import re
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,16 @@ from bot.engine import EngineManager
 
 PRIMARY_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 FALLBACK_MODEL = "gemini-3.5-flash-lite"
+MEMORY_DIR = Path(os.getenv("STORAGE_PATH", "/app/data"))
+
+SAMURAI_QUOTES = [
+    "\u2694\ufe0f *Lil Ronin:* \"The sword stays sheathed until the setup is clean. Don't force a trade out of boredom.\"",
+    "\u2694\ufe0f *Lil Ronin:* \"A small cut on a stop-loss heals in a day; moving your stop loses the whole war.\"",
+    "\u2694\ufe0f *Lil Ronin:* \"Patience is the sharpest blade on the chart. Let price come to your level, homie.\"",
+    "\u2694\ufe0f *Lil Ronin:* \"Protect your capital first - even the greatest samurai cannot fight with a broken sword.\"",
+    "\u2694\ufe0f *Lil Ronin:* \"Two clean A+ setups beat ten impulsive clicks. How's your headspace today?\"",
+    "\u2694\ufe0f *Lil Ronin:* \"Once the target is hit, walk away from the battlefield with your profits intact.\"",
+]
 
 CODE_KEYWORDS = (
     "code", "file", "bug", "error", "fix", "logic", "threshold", "gate",
@@ -31,6 +43,34 @@ ACTION_KEYWORDS = (
 )
 
 BLOCKED_EXACT = ("/live", "/allout", "/delete", "/logout", "/reset")
+
+
+def _memory_path(user_id: int) -> Path:
+    base = MEMORY_DIR if MEMORY_DIR.exists() else Path("data")
+    base.mkdir(parents=True, exist_ok=True)
+    return base / f"samurai_mem_{user_id}.json"
+
+
+def load_memory(user_id: int) -> dict[str, Any]:
+    path = _memory_path(user_id)
+    if not path.exists():
+        return {"notes": [], "recent_chats": [], "chat_id": user_id}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {"notes": [], "recent_chats": [], "chat_id": user_id}
+
+
+def save_memory(user_id: int, mem: dict[str, Any]) -> None:
+    path = _memory_path(user_id)
+    try:
+        path.write_text(json.dumps(mem, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def get_random_samurai_quote() -> str:
+    return random.choice(SAMURAI_QUOTES)
 
 
 def _needs_code(question: str) -> bool:
@@ -59,7 +99,7 @@ def _collect_repo_files(repo_root: str = ".", max_chars: int = 90_000) -> str:
             text = Path(norm).read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        block = f"\n\t=== FILE: {norm} ===\n{text}\n"
+        block = f"\n=== FILE: {norm} ===\n{text}\n"
         if total + len(block) > max_chars:
             break
         chunks.append(block)
@@ -90,8 +130,8 @@ def _call_gemini(model: str, api_key: str, prompt: str) -> str:
     host = "generativelanguage.googleapis.com"
     url = f"https://{host}/v1beta/models/{model}:generateContent?key={api_key}"
     body = json.dumps({
-	"contents": [{"parts": [{"text": prompt}]}],
-	"generationConfig": {"temperature": 0.2},
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.3},
     }).encode("utf-8")
 
     req = urllib.request.Request(
@@ -109,36 +149,45 @@ def _call_gemini(model: str, api_key: str, prompt: str) -> str:
     return "".join(p.get("text", "") for p in parts).strip() or "No answer text returned."
 
 
-def parse_actions(raw_reply: str) -> tuple[str, list[str]]:
-    match = re.search(r"<BOT_ACTIONS>\s*(\[.*?\])\s*</BOT_ACTIONS>", raw_reply, re.DOTALL)
-    if not match:
-        return raw_reply.strip(), []
+def parse_reply_tags(raw_reply: str) -> tuple[str, list[str], list[str]]:
+    actions: list[str] = []
+    new_notes: list[str] = []
 
-    clean_text = re.sub(r"<BOT_ACTIONS>.*?</BOT_ACTIONS>", "", raw_reply, flags=re.DOTALL).strip()
-    try:
-        cmds = json.loads(match.group(1))
-    except Exception:
-        return clean_text, []
+    act_match = re.search(r"<BOT_ACTIONS>\s*(\[.*?\])\s*</BOT_ACTIONS>", raw_reply, re.DOTALL)
+    if act_match:
+        try:
+            cmds = json.loads(act_match.group(1))
+            if isinstance(cmds, list):
+                for item in cmds:
+                    if isinstance(item, str):
+                        cmd = item.strip()
+                        if cmd.startswith("/") and cmd.lower() not in BLOCKED_EXACT:
+                            actions.append(cmd)
+        except Exception:
+            pass
 
-    safe_cmds: list[str] = []
-    if isinstance(cmds, list):
-        for item in cmds:
-            if not isinstance(item, str):
-                continue
-            cmd = item.strip()
-            if not cmd.startswith("/"):
-                continue
-            first_word = cmd.split()[0].lower()
-            if first_word in BLOCKED_EXACT:
-                continue
-            safe_cmds.append(cmd)
-    return clean_text, safe_cmds
+    mem_match = re.search(r"<LEARN_MEMORY>\s*(\[.*?\])\s*</LEARN_MEMORY>", raw_reply, re.DOTALL)
+    if mem_match:
+        try:
+            notes = json.loads(mem_match.group(1))
+            if isinstance(notes, list):
+                new_notes = [str(n).strip() for n in notes if str(n).strip()]
+        except Exception:
+            pass
+
+    clean = re.sub(r"<BOT_ACTIONS>.*?</BOT_ACTIONS>", "", raw_reply, flags=re.DOTALL)
+    clean = re.sub(r"<LEARN_MEMORY>.*?</LEARN_MEMORY>", "", clean, flags=re.DOTALL).strip()
+    return clean, actions, new_notes
 
 
-def ask_bot_ai(user_id: int, question: str, manager: EngineManager) -> tuple[str, list[str]]:
+def ask_bot_ai(user_id: int, question: str, manager: EngineManager, chat_id: int | None = None) -> tuple[str, list[str]]:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         return "GEMINI_API_KEY is not set in Render Environment Variables.", []
+
+    mem = load_memory(user_id)
+    if chat_id:
+        mem["chat_id"] = chat_id
 
     stats_json = _build_trading_context(user_id, manager)
     include_code = _needs_code(question) or _wants_action(question)
@@ -151,28 +200,27 @@ def ask_bot_ai(user_id: int, question: str, manager: EngineManager) -> tuple[str
     action_instructions = ""
     if _wants_action(question):
         action_instructions = (
-            "\nACTION EXECUTION CAPABB�ITY:\n"
+            "\nACTION EXECUTION CAPABILITY:\n"
             "- When the user asks to change settings, symbols, RR, fees, timeframes, setups, or start/stop the bot, "
             "inspect `bot/telegram_app.py` to find the exact slash-command names and argument formats supported by this bot.\n"
-            "- Append a single JSON list of exact slash commands at the very end of your response wrapped in "
+            "- Append a single JSON list of exact slash commands wrapped in "
             "<BOT_ACTIONS>[\"/cmd arg1\", \"/cmd2 arg2\"]</BOT_ACTIONS>.\n"
-            "- Put /start or /run LAST if the user asks to activate/start the bot after changing settings.\n"
-            "- NEVER include /live or /allout in <BOT_ACTIONS>.\n"
-            "- If the user is only asking a question and NOT requesting changes, do NOT output <BOT_ACTIONS>.\n"
+            "- Put /run LAST (not /start) when the user asks to activate/start the trading engine after changing settings.\n"
+            "- NEVER include bare /live or /allout in <BOT_ACTIONS>.\n"
         )
 
     prompt = (
-        "You are an expert quantitative trading assistant embedded inside a live Telegram trading bot. "
-        "Analyze the user's live SQLITE trade ledger (wins, losses, net R-multiples, fees, skip reasons, and strategy stats) "
-        "and deployed source code when provided.\n\n"
-        "Rules:\n"
-        "- Answer directly, concisely, and honestly using exact numbers from the trade data.\n"
-        "- Distinguish between simulated/paper trades (is_paper=1, executed=0) and real demo/live broker fills (executed=1).\n"
-        "- Keep replies crisp and scannable for Telegram.\n"
+        "You are 'Lil Ronin', a tiny loyal samurai homie and sharp quantitative trading partner inside the user's Telegram bot. "
+        "Keep a chill, supportive, disciplined samurai-homie vibe (brief, sharp, loyal, zero fluff) while backing everything with exact numbers.\n\n"
+        "MEMORY & LEARNING:\n"
+        "- Review your saved memory notes and recent conversation history below so you remember the user's preferences, style, and past choices.\n"
+        "- If the user shares a new preference, trading rule, favorite pair, or asks you to remember something, append a short JSON list of facts to save inside "
+        "<LEARN_MEMORY>[\"Prefers RR around 2\", \"Likes XAUUSD, SPX500, NAS100\"]</LEARN_MEMORY> (omit if nothing new to learn).\n"
         f"{action_instructions}\n"
+        f"--- YOUR SAVED MEMORY ABOUT THE USER ---\n{json.dumps(mem, indent=2)}\n\n"
         f"--- LIVE STATUS & TRADE LEDGER (WINS/LOSSES) ---\n{stats_json}\n"
         f"{code_section}\n"
-        f"--- USER QUESTION ---\n{question}"
+        f"--- USER MESSAGE ---\n{question}"
     )
 
     try:
@@ -189,4 +237,21 @@ def ask_bot_ai(user_id: int, question: str, manager: EngineManager) -> tuple[str
     except Exception as exc:
         return f"AI request failed: {exc}", []
 
-    return parse_actions(raw)
+    clean_reply, actions, new_notes = parse_reply_tags(raw)
+
+    notes_list = mem.setdefault("notes", [])
+    for note in new_notes:
+        if note not in notes_list:
+            notes_list.append(note)
+    mem["notes"] = notes_list[-30:]
+
+    history = mem.setdefault("recent_chats", [])
+    history.append({
+        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "user": question[:300],
+        "ronin": clean_reply[:400],
+    })
+    mem["recent_chats"] = history[-10:]
+    save_memory(user_id, mem)
+
+    return clean_reply, actions
