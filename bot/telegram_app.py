@@ -2061,8 +2061,9 @@ class TelegramTradingBot:
         if config is None or not config.credentials:
             lines.append("⚠️ No account linked yet - tap <b>➕ Add Account</b> to begin.")
         else:
+            active_symbol = snapshot.symbol if (snapshot and snapshot.symbol) else (config.strategy.symbol if config and config.strategy else "n/a")
             lines.append(
-                f"🏦 {_esc(config.broker)}  ·  📌 <b>{_esc(config.strategy.symbol)}</b>"
+                f"🏦 {_esc(config.broker)}  ·  📌 <b>{_esc(active_symbol)}</b>"
             )
             try:
                 scan = Brain.for_store(self._store).settings(user_id)["allout"]
@@ -2080,7 +2081,6 @@ class TelegramTradingBot:
             f"💰 Bot estimate today: {_signed_money(snapshot.total_pnl)}  ·  Bot trades: <b>{snapshot.trade_count}</b>"
         )
         return "\n".join(lines)
-
     async def _show_main_menu(self, update: Update) -> None:
         user_id = update.effective_user.id if update.effective_user else 0
         await self._send_menu_message(
