@@ -3529,10 +3529,6 @@ class TelegramTradingBot:
             "",
             "⚖️ <b>Risk</b>",
             row("Risk range", f"{st.min_risk_percent:.1f}-{st.max_risk_percent:.1f}%"),
-        ]
-        if detailed:
-            lines.append(row("Max position multiplier", st.max_position_size_multiplier))
-        lines += [
             row("Max daily loss", st.max_daily_loss),
             row("Max trades", st.max_trades_per_session),
             row("Cooldown", f"{st.cooldown_seconds}s"),
