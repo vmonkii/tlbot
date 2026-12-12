@@ -251,6 +251,7 @@ async def cmd_sh(update, context) -> None:
 
     await msg.reply_text(f"💻 <code>{html.escape(cmd[:200])}</code>", parse_mode="HTML")
     out = await run_cmd(cmd, cwd, ws, timeout)
+    sh["last_out"] = out
     await msg.reply_text(f"<pre>{html.escape(out)}</pre>", parse_mode="HTML")
 
     st = file_push._stage(ud)

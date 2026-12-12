@@ -1,6 +1,7 @@
 import json
 import os
-from bot import diagnose, file_push, shell
+from bot import agent, diagnose, file_push, shell
+from bot.advisor import get_last_runtime_error
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
 
 import asyncio
@@ -852,7 +853,9 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("memory", self._cmd_memory))
         self._app.add_handler(CommandHandler("fix", self._cmd_fix))
         self._app.add_handler(CallbackQueryHandler(self._on_ronin_fix_callback, pattern=r"^ronin_fix:"), group=-1)
-        self._app.add_handler(CallbackQueryHandler(self._menu_callback, pattern=r"^(?!ronin_fix:|ronin_push:)"))
+        self._app.add_handler(CallbackQueryHandler(self._menu_callback, pattern=r"^(?!ronin_fix:|ronin_push:|ronin_do:)"))
+        self._app.add_handler(CallbackQueryHandler(self._on_ronin_do, pattern=r"^ronin_do:"), group=-1)
+        self._app.add_handler(MessageHandler(filters.Document.ALL, self._on_document_ask), group=6)
         file_push.register(self._app)
         diagnose.register(self._app)
         shell.register(self._app)
@@ -935,15 +938,7 @@ class TelegramTradingBot:
     async def _passive_chat_logger(self, update, context) -> None:
         if update.message and update.message.text:
             self._append_chat_log("USER", update.message.text)
-    async def _run_ronin_question(self, update, context, question: str) -> None:
-        await update.message.reply_text("⚔️ *Lil Ronin is studying the scrolls...*", parse_mode="Markdown")
-        extra = ""
-        try:
-            if hasattr(self, "_manager") and hasattr(self._manager, "get_status_summary"):
-                extra = str(self._manager.get_status_summary())
-        except Exception:
-            pass
-
+    def _command_map(self) -> dict:
         cmd_map = {}
         try:
             for grp_handlers in getattr(self._app, "handlers", {}).values():
@@ -962,12 +957,29 @@ class TelegramTradingBot:
                 cmd_map.setdefault(m[5:].lower(), getattr(self, m))
             elif m.endswith("_command") and m.startswith("_"):
                 cmd_map.setdefault(m[1:-8].lower(), getattr(self, m))
+        cmd_map["fix"] = self._fix_direct  # never route an AI action back into the AI
+        return cmd_map
+
+    async def _run_ronin_question(self, update, context, question: str, depth: int = 0) -> None:
+        await update.message.reply_text("⚔️ *Lil Ronin is studying the scrolls...*", parse_mode="Markdown")
+        extra = ""
+        try:
+            if hasattr(self, "_manager") and hasattr(self._manager, "get_status_summary"):
+                extra = str(self._manager.get_status_summary())
+        except Exception:
+            pass
+
+        cmd_map = self._command_map()
         avail_cmds = ", ".join(f"/{k}" for k in sorted(cmd_map))
         history_txt = self._get_chat_history_text()
 
-        res = ask_bot_ai(
+        doc = agent.doc_context(context.user_data)
+        # anything that may carry outside text means every action needs a tap
+        untrusted = bool(doc) or depth > 0
+        res = await asyncio.to_thread(
+            ask_bot_ai,
             question,
-            extra_context=extra,
+            extra_context="\n\n".join(x for x in (agent.CAPABILITIES, extra, doc) if x),
             chat_history=history_txt,
             available_cmds=avail_cmds,
         )
@@ -977,6 +989,7 @@ class TelegramTradingBot:
             reply, actions = str(res), []
 
         applied = []
+        to_approve = []
         for act in actions or []:
             try:
                 raw_cmd = act if isinstance(act, str) else str(act.get("command") or act.get("cmd") or "")
@@ -986,7 +999,9 @@ class TelegramTradingBot:
                 base = parts[0].lstrip("/").lower()
                 args = parts[1:]
                 handler_fn = cmd_map.get(base)
-                if callable(handler_fn):
+                if callable(handler_fn) and agent.needs_approval(raw_cmd, untrusted):
+                    to_approve.append(raw_cmd)
+                elif callable(handler_fn):
                     old_args = getattr(context, "args", None)
                     context.args = args
                     try:
@@ -1001,6 +1016,15 @@ class TelegramTradingBot:
             reply += "\n\n*Executed commands:*\n" + "\n".join(f"• `{a}`" for a in applied)
 
         self._append_chat_log("LIL_RONIN", reply)
+        await self._send_ronin_reply(update, reply or "On it.")
+        for command in to_approve[:3]:
+            await agent.offer(update, context, command, depth)
+
+        report = context.user_data.pop("last_diagnosis", None)
+        if report and depth < agent.MAX_STEPS:
+            await self._run_ronin_question(update, context, agent.diagnosis_followup(report), depth=depth + 1)
+
+    async def _send_ronin_reply(self, update, reply: str) -> None:
 
         gif_path = Path("bot/samurai.gif")
         if gif_path.exists():
@@ -1013,7 +1037,19 @@ class TelegramTradingBot:
                         await update.message.reply_animation(animation=f)
             except Exception:
                 pass
-        await update.message.reply_text(reply, parse_mode="Markdown")
+        try:
+            await update.message.reply_text(reply[:4000], parse_mode="Markdown")
+        except Exception:
+            await update.message.reply_text(reply[:4000])  # bad Markdown must not eat the buttons
+
+    async def _on_document_ask(self, update, context) -> None:
+        msg = update.effective_message
+        m = re.match(r"^/ask(?:@\w+)?(?:\s+|$)(.*)", msg.caption or "", re.S | re.I)
+        if m:
+            await agent.ask_about_document(self, update, context, msg.document, m.group(1).strip())
+
+    async def _on_ronin_do(self, update, context) -> None:
+        await agent.on_callback(self, update, context)
 
     async def _handle_ronin_chat(self, update, context) -> None:
         if not update.message or not update.message.text:
@@ -1035,7 +1071,7 @@ class TelegramTradingBot:
         _code_verbs = ("fix", "patch", "update", "edit", "change", "modify", "remove", "stop", "make it", "add a ", "add new")
         _code_targets = (".py", "telegram", "advisor", "broker", "strategy", "gif", "photo", "popup", "pop up", "button", "keyboard", "code", "bug", "error", "command")
         if any(v in _low for v in _code_verbs) and any(t in _low for t in _code_targets):
-            await self._propose_fix_ui(update, context, txt)
+            await self._route_fix(update, context, txt)
             return
         await self._run_ronin_question(update, context, txt)
     async def _propose_fix_ui(self, update, context, instruction: str) -> None:
@@ -1067,7 +1103,21 @@ class TelegramTradingBot:
     async def _cmd_fix(self, update, context) -> None:
         if await file_push.handle_fix_command(update, context):
             return
-        instr = " ".join(context.args).strip() if getattr(context, "args", None) else "Fix the most recent runtime error"
+        instr = " ".join(context.args or []).strip() or "Fix the most recent runtime error"
+        await self._route_fix(update, context, instr)
+
+    async def _route_fix(self, update, context, instruction: str) -> None:
+        """Let the AI pick: diagnose, shell or code patch."""
+        if not file_push.is_authorized(update):
+            await update.message.reply_text("🚫 Not authorized. Set TELEGRAM_CHAT_ID env var to your Telegram id.")
+            return
+        await self._run_ronin_question(update, context, agent.fix_request(instruction, get_last_runtime_error()))
+
+    async def _fix_direct(self, update, context) -> None:
+        """The /fix action when the AI (or a Run button) calls it: go straight to the patcher."""
+        if await file_push.handle_fix_command(update, context):
+            return
+        instr = " ".join(context.args or []).strip() or "Fix the most recent runtime error"
         await self._propose_fix_ui(update, context, instr)
 
     async def _on_ronin_fix_callback(self, update, context) -> None:
@@ -1094,6 +1144,10 @@ class TelegramTradingBot:
             await q.edit_message_text(f"❌ *GitHub push failed:* `{exc}`", parse_mode="Markdown")
     async def _cmd_ask(self, update, context) -> None:
         question = " ".join(context.args).strip() if getattr(context, "args", None) else ""
+        replied = getattr(update.message, "reply_to_message", None)
+        if replied is not None and getattr(replied, "document", None):
+            await agent.ask_about_document(self, update, context, replied.document, question)
+            return
         if not question:
             await update.message.reply_text("⚔️ Ask Lil Ronin anything — or just type without `/ask`!", parse_mode="Markdown")
             return

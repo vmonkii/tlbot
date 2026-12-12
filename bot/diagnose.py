@@ -393,6 +393,7 @@ async def cmd_diagnose(update, context) -> None:
         log.exception("diagnose failed")
         await msg.reply_text(f"❌ Diagnosis failed: {e}")
         return
+    context.user_data["last_diagnosis"] = format_report(rep)
     kb = file_push._kb(len(st["files"])) if st["files"] else None
     await msg.reply_text(format_report(rep), parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
 
