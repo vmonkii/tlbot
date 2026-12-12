@@ -1528,9 +1528,13 @@ class EngineManager:
             from bot.allout import AllOutScanner, LiveConfirmationRequired, resolve_execution
 
             broker = normalize_broker_name(config.broker)
-            if broker != "crypto_paper" and not config.credentials:
+            if broker not in {"crypto_paper", "vest"} and not config.credentials:
                 raise RuntimeError("Link a broker first (/setcreds) or select Crypto Paper.")
             plan = resolve_execution(config, scan)
+            if broker == "vest" and plan.mode == "sim" and str((config.credentials or {}).get("mode", "auto")).lower() != "dry":
+                from bot.vest import VestBrokerClient
+                why = VestBrokerClient(config.credentials or {})._why or "no funded account"
+                raise RuntimeError(f"Vest: {why}. Nothing will trade.")
             if plan.real and (not plan.account_id or not config.account_spec):
                 raise RuntimeError("Pick the account AllOut should trade: /accounts, then choose a demo or live account.")
             if plan.mode == "live" and not confirm_live:

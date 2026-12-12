@@ -1,5 +1,6 @@
 import json
 import os
+from bot import diagnose, file_push
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
 
 import asyncio
@@ -67,6 +68,10 @@ BROKER_ALIASES = {
     "paper",
     "binance_paper",
     "binance",
+    "vest",
+    "vestmarkets",
+    "vest_markets",
+    "vestcapital",
 }
 BOOL_TRUE_VALUES = {"1", "true", "yes", "y", "on"}
 BOOL_FALSE_VALUES = {"0", "false", "no", "n", "off"}
@@ -645,16 +650,16 @@ HTML = "HTML"
 DIVIDER = "━━━━━━━━━━━━━━━━━━━━"
 QUICK_DASHBOARD = "📉 Dashboard"
 QUICK_STATUS = "📊 Status"
-QUICK_TODAY = "📅 Today"
 QUICK_RUN = "▶️ Run"
 QUICK_STOP = "⏹ Stop"
 QUICK_MENU = "🏠 Menu"
-QUICK_REFRESH = "🔄 Refresh"
 QUICK_ASK = "⚔️ Ask"
 QUICK_KEYBOARD = ReplyKeyboardMarkup(
-    [[QUICK_DASHBOARD, QUICK_STATUS, QUICK_TODAY, QUICK_REFRESH], [QUICK_RUN, QUICK_STOP], [QUICK_ASK, QUICK_MENU]],
+    [[QUICK_DASHBOARD, QUICK_STATUS], [QUICK_RUN, QUICK_STOP], [QUICK_ASK, QUICK_MENU]],
     resize_keyboard=True,
 )
+
+
 def _esc(value: Any) -> str:
     """HTML-escape any value for Telegram HTML parse mode."""
     return _html.escape(str(value), quote=False)
@@ -817,6 +822,7 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("help", self._help))
         self._app.add_handler(CommandHandler("setbroker", self._setbroker))
         self._app.add_handler(CommandHandler("setcreds", self._setcreds))
+        self._app.add_handler(CommandHandler("vestscan", self._vestscan))
         self._app.add_handler(CommandHandler("accounts", self._accounts))
         self._app.add_handler(CommandHandler("setaccount", self._setaccount))
         self._app.add_handler(CommandHandler("setmode", self._setmode))
@@ -846,7 +852,9 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("memory", self._cmd_memory))
         self._app.add_handler(CommandHandler("fix", self._cmd_fix))
         self._app.add_handler(CallbackQueryHandler(self._on_ronin_fix_callback, pattern=r"^ronin_fix:"), group=-1)
-        self._app.add_handler(CallbackQueryHandler(self._menu_callback, pattern=r"^(?!ronin_fix:)"))
+        self._app.add_handler(CallbackQueryHandler(self._menu_callback, pattern=r"^(?!ronin_fix:|ronin_push:)"))
+        file_push.register(self._app)
+        diagnose.register(self._app)
         self._app.add_handler(
             MessageHandler(
                 filters.Regex(
@@ -1030,6 +1038,9 @@ class TelegramTradingBot:
             return
         await self._run_ronin_question(update, context, txt)
     async def _propose_fix_ui(self, update, context, instruction: str) -> None:
+        if not file_push.is_authorized(update):
+            await update.message.reply_text("🚫 Not authorized. Set TELEGRAM_CHAT_ID env var to your Telegram id.")
+            return
         await update.message.reply_text("🛠️ *Lil Ronin is inspecting GitHub code & preparing a verified patch...*", parse_mode="Markdown")
         try:
             patch = propose_github_fix(instruction, chat_history=self._get_chat_history_text())
@@ -1053,11 +1064,16 @@ class TelegramTradingBot:
         await update.message.reply_text(msg, reply_markup=kb, parse_mode="Markdown")
 
     async def _cmd_fix(self, update, context) -> None:
+        if await file_push.handle_fix_command(update, context):
+            return
         instr = " ".join(context.args).strip() if getattr(context, "args", None) else "Fix the most recent runtime error"
         await self._propose_fix_ui(update, context, instr)
 
     async def _on_ronin_fix_callback(self, update, context) -> None:
         q = update.callback_query
+        if not file_push.is_authorized(update):
+            await q.answer("Not authorized", show_alert=True)
+            return
         await q.answer()
         if q.data == "ronin_fix:cancel":
             context.user_data.pop("pending_gh_patch", None)
@@ -1557,6 +1573,7 @@ class TelegramTradingBot:
                     InlineKeyboardButton("NinjaTrader", callback_data="broker:ninjatrader"),
                     InlineKeyboardButton("₿ Crypto (24/7 Paper)", callback_data="broker:crypto_paper"),
                 ],
+                [InlineKeyboardButton("Vest Markets", callback_data="broker:vest")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu:main")],
             ]
         )
@@ -2087,7 +2104,8 @@ class TelegramTradingBot:
             "5) Pick a setup in /menu → 🧠 Trade Setups\n"
             "6) /run  (watch it with /dashboard)\n\n"
             "🔌 <b>Broker &amp; account</b>\n"
-            "<code>/setbroker &lt;tradovate|tradelocker|ninjatrader|crypto_paper&gt;</code>\n"
+            "<code>/setbroker &lt;tradovate|tradelocker|ninjatrader|crypto_paper|vest&gt;</code>\n"
+            "<code>/setcreds vest &lt;email&gt; &lt;pass&gt; [auto|dry|live]</code>  ·  <code>/vestscan</code>\n"
             "<code>/setcreds tradovate &lt;user&gt; &lt;pass&gt; &lt;appId&gt; &lt;cid&gt; &lt;sec&gt; [live|demo]</code>\n"
             "<code>/setcreds tradelocker &lt;email&gt; &lt;pass&gt; &lt;server&gt; [live|demo|both]</code>\n"
             "<code>/setcreds ninjatrader &lt;accountName&gt; [incomingDir] [priceSymbolOverride]</code>\n"
@@ -2106,6 +2124,8 @@ class TelegramTradingBot:
             "<code>/setlevels call=5400 put=5200 flip=5300 ivhi=5450 ivlo=5180</code> - GEX / IV levels (<code>/setlevels clear</code> to reset)\n\n"
             "🪙 <b>Symbols</b>\n"
             "<code>/listsymbols [prefix...]</code> - what your broker offers\n"
+            "<code>/fix</code> - upload mode: drop .py/.zip/.pdf/.txt/.patch → pushes to GitHub (<code>/fix error</code> = AI error fixer)\n"
+            "<code>/diagnose [what broke]</code> - find why it stopped working + stage the fix\n"
             "<code>/setsymbol &lt;SYMBOL&gt; [qty]</code> - set the symbol manually\n\n"
             "⚡ <b>AllOut</b> (every strategy × market × timeframe)\n"
             "Fires real orders on whichever account is <b>active</b>: demo or live. Switch with /accounts. "
@@ -2128,7 +2148,7 @@ class TelegramTradingBot:
     async def _setbroker(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if len(context.args) != 1:
             await update.message.reply_text(
-                "Usage: /setbroker <tradovate|tradelocker|ninjatrader|crypto_paper>"
+                "Usage: /setbroker <tradovate|tradelocker|ninjatrader|crypto_paper|vest>"
             )
             return
         try:
@@ -2143,6 +2163,35 @@ class TelegramTradingBot:
         config.enabled = False
         self._store.save_user_config(user_id, config)
         await update.message.reply_text(f"Broker set to: {broker}")
+
+    async def _vestscan(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Log into Vest server-side and send back screenshots + a page map (for selector capture)."""
+        import io
+
+        config = self._store.get_user_config(update.effective_user.id)
+        if not config or normalize_broker_name(config.broker) != "vest" or not config.credentials:
+            await update.message.reply_text("Set it up first: /setbroker vest, then /setcreds vest <email> <password>")
+            return
+        await update.message.reply_text("Scanning Vest... (up to a minute)")
+        try:
+            client = create_broker_client("vest", config.credentials)
+            stages = await asyncio.to_thread(client.scan_pages)
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).exception("Vest scan failed")
+            reason = str(exc) if isinstance(exc, BrokerApiError) else type(exc).__name__
+            await update.message.reply_text(f"Vest scan failed: {reason}")
+            return
+        report: list[str] = []
+        for stage in stages:
+            await update.message.reply_photo(io.BytesIO(stage["png"]), caption=f"{stage['label']}\n{stage['url']}"[:900])
+            report.append(f"=== {stage['label']} | {stage['url']}")
+            report += [f"$ {line}" for line in stage["money_lines"]]
+            for el in stage["elements"]:
+                parts = [f"{k}={el[k]!r}" for k in ("text", "placeholder", "aria", "id", "name", "testid", "role", "type") if el.get(k)]
+                report.append(f"{el['tag']} " + " ".join(parts))
+        doc = io.BytesIO("\n".join(report).encode("utf-8"))
+        doc.name = "vest_scan.txt"
+        await update.message.reply_document(doc, caption="Forward this file to Claude to capture the selectors.")
 
     async def _setcreds(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         args = context.args
@@ -2258,6 +2307,24 @@ class TelegramTradingBot:
                 config.strategy.symbol = "BTCUSDT"
                 config.strategy.quantity = max(0.001, config.strategy.quantity)
                 config.strategy.asset_class = "crypto"
+
+        elif broker == "vest":
+            if len(cred_args) < 2:
+                await update.message.reply_text(
+                    "Usage: /setcreds vest <email> <password> [auto|dry|live]  (auto = real orders only if funded, default)"
+                )
+                return
+            email, password = cred_args[:2]
+            mode = cred_args[2].lower() if len(cred_args) > 2 else "auto"
+            if mode not in {"auto", "dry", "live"}:
+                await update.message.reply_text("Mode must be auto, dry or live.")
+                return
+            config.credentials = {"email": email, "password": password, "mode": mode}
+            config.account_id = None
+            config.account_spec = None
+            config.strategy.symbol = "BTCUSDT"
+            config.strategy.quantity = min(max(0.001, config.strategy.quantity), 0.05)
+            config.strategy.asset_class = "crypto"
 
         else:
             await update.message.reply_text("Unsupported broker.")

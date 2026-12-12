@@ -137,6 +137,14 @@ def resolve_execution(config: UserConfig, settings: dict[str, Any]) -> ExecPlan:
     broker = normalize_broker_name(config.broker)
     if broker == 'crypto_paper' or str(settings.get('exec', 'account')).lower() == 'paper':
         return ExecPlan('sim', broker=broker)
+    if broker == 'vest':
+        from bot.vest import VestBrokerClient
+        try:
+            real = VestBrokerClient(config.credentials or {}).is_live   # auto: funded + selectors captured
+        except Exception:  # noqa: BLE001
+            real = False
+        if not real:
+            return ExecPlan('sim', broker=broker)   # unfunded / not ready: simulated, no real orders
     creds = config.credentials or {}
     env = str(creds.get('selected_environment') or creds.get('environment') or '').strip().lower()
     # Anything that is not clearly demo (live, both, blank) is treated as live: confirmation required.
@@ -244,7 +252,7 @@ def bracket(price: float, side: int, signal: StrategySignal, tick: float,
 def _markets(config: UserConfig, broker: str, scope: str, requested: list[str]) -> dict[str, str]:
     from bot.engine import _asset_class_for
     base = config.strategy.symbol.upper()
-    categories = {'crypto_paper': {'crypto'}, 'tradovate': {'futures'}, 'ninjatrader': {'futures'}}
+    categories = {'crypto_paper': {'crypto'}, 'vest': {'crypto'}, 'tradovate': {'futures'}, 'ninjatrader': {'futures'}}
     allowed = categories.get(broker, {'crypto', 'fx', 'indices', 'metals', 'energy'})
     result: dict[str, str] = {}
     if scope in {'market', 'strategies'} or requested:

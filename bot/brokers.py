@@ -66,8 +66,10 @@ def normalize_broker_name(broker: str) -> str:
         return "ninjatrader"
     if b in {"crypto_paper", "crypto", "paper", "binance_paper", "binance"}:
         return "crypto_paper"
+    if b in {"vest", "vestmarkets", "vest_markets", "vestcapital"}:
+        return "vest"
     raise BrokerApiError(
-        "Unsupported broker. Valid options: tradovate, tradelocker, ninjatrader, crypto_paper."
+        "Unsupported broker. Valid options: tradovate, tradelocker, ninjatrader, crypto_paper, vest."
     )
 
 
@@ -81,6 +83,9 @@ def create_broker_client(broker: str, credentials: dict[str, Any]) -> BrokerClie
         return NinjaTraderOIFBrokerClient(credentials)
     if normalized == "crypto_paper":
         return CryptoPaperBrokerClient(credentials)
+    if normalized == "vest":
+        from bot.vest import VestBrokerClient  # lazy: vest.py imports this module
+        return VestBrokerClient(credentials)
     raise BrokerApiError("No client available for broker.")
 
 

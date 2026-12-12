@@ -13,6 +13,7 @@ SUPPORTED_BROKERS = {
     "tradelocker",
     "ninjatrader",
     "crypto_paper",
+    "vest",
 }
 SUPPORTED_STRATEGY_MODES = {
     "ema_cross_sma_filter",
