@@ -17,19 +17,22 @@ How it works
 
 SAFETY
   • ON by default; /sh off disables it (persists). Env ENABLE_SHELL=0 force-disables. Only TELEGRAM_CHAT_ID / ALLOWED_USER_IDS can use it.
-  • Secrets (GITHUB_TOKEN, bot token, API keys, encryption key…) are removed from the command's environment.
+  • Commands see your host's env vars (Render), and git is logged in with GITHUB_TOKEN. Secret values are
+    masked in replies. Set SHELL_SECRETS=0 to hide them from commands. Read a command before you run it.
   • Runs in the workspace dir with a timeout; output is truncated; process group is killed on timeout.
   • It is still a shell on your host: /sh off when you don't need it.
 """
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import logging
 import os
 import re
 import shutil
 import signal
+import subprocess
 import time
 import zipfile
 from pathlib import Path
@@ -69,11 +72,56 @@ def set_enabled(on: bool) -> None:
         f.write_text("off\n")
 
 
+def _is_secret(name: str) -> bool:
+    return any(h in name.upper() for h in SECRET_HINTS)
+
+
+def _git_auth() -> str:
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    return base64.b64encode(f"x-access-token:{token}".encode()).decode() if token else ""
+
+
 def clean_env(ws: Path) -> Dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not any(h in k.upper() for h in SECRET_HINTS)}
+    share = os.getenv("SHELL_SECRETS", "1").strip().lower() not in ("0", "false", "no", "off")
+    env = {k: v for k, v in os.environ.items() if share or not _is_secret(k)}
     env.update({"HOME": str(ws.parent / "home"), "PWD": str(ws), "GIT_TERMINAL_PROMPT": "0", "PIP_BREAK_SYSTEM_PACKAGES": "1"})
+    auth = _git_auth()
+    if share and auth:
+        # log git in through the environment, so the token is never written to disk
+        env.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+                    "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {auth}"})
+        for who in ("AUTHOR", "COMMITTER"):
+            env.setdefault(f"GIT_{who}_NAME", "Lil Ronin")
+            env.setdefault(f"GIT_{who}_EMAIL", "lil-ronin@users.noreply.github.com")
     (ws.parent / "home").mkdir(parents=True, exist_ok=True)
     return env
+
+
+def redact(text: str) -> str:
+    """Mask secret values so they don't land in Telegram or the AI prompt."""
+    values = [v.strip() for k, v in os.environ.items() if _is_secret(k) and len(v.strip()) >= 8]
+    values.append(_git_auth())
+    for v in sorted(filter(None, values), key=len, reverse=True):
+        text = text.replace(v, "***")
+    return text
+
+
+def link_git(ws: Path, repo: str, branch: str, url: str = "") -> bool:
+    """Turn the downloaded copy into a real git checkout. Best effort: /sh works without it."""
+    if not shutil.which("git"):
+        return False
+    url = url or f"https://github.com/{repo}.git"
+    steps = [["init", "-q"], ["remote", "add", "origin", url], ["fetch", "-q", "--depth", "1", "origin", branch],
+             ["symbolic-ref", "HEAD", f"refs/heads/{branch}"], ["update-ref", f"refs/heads/{branch}", "FETCH_HEAD"],
+             ["reset", "-q"], ["branch", "-q", f"--set-upstream-to=origin/{branch}"]]
+    try:
+        for step in steps:
+            subprocess.run(["git", *step], cwd=ws, env=clean_env(ws), check=True, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("git link failed (%s)", type(exc).__name__)
+        shutil.rmtree(ws / ".git", ignore_errors=True)
+        return False
+    return True
 
 
 def _ws(user_id: int) -> Path:
@@ -100,6 +148,8 @@ def sync_workspace(ws: Path, gh) -> Dict[str, str]:
         data = zf.read(i)
         dest.write_bytes(data)
         base[rel] = file_push.git_blob_sha(data)
+    if getattr(gh, "repo", ""):
+        link_git(ws, gh.repo, gh.branch)
     return base
 
 
@@ -170,7 +220,7 @@ async def run_cmd(cmd: str, cwd: Path, ws: Path, timeout: int) -> str:
             proc.kill()
         out, _ = await proc.communicate()
         tail = f"\n[killed after {timeout}s]"
-    text = out.decode("utf-8", "replace")
+    text = redact(out.decode("utf-8", "replace"))
     if len(text) > MAX_OUT:
         text = text[:MAX_OUT // 2] + "\n…[truncated]…\n" + text[-MAX_OUT // 2:]
     return text.rstrip() + tail
@@ -252,6 +302,10 @@ async def cmd_sh(update, context) -> None:
     await msg.reply_text(f"💻 <code>{html.escape(cmd[:200])}</code>", parse_mode="HTML")
     out = await run_cmd(cmd, cwd, ws, timeout)
     sh["last_out"] = out
+    if re.search(r"\bgit\b.*\bpush\b", cmd):
+        sh["base"] = None  # GitHub may have moved: re-sync next time, don't offer a second push
+        file_push._clear(ud)
+        return
     await msg.reply_text(f"<pre>{html.escape(out)}</pre>", parse_mode="HTML")
 
     st = file_push._stage(ud)

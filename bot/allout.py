@@ -569,7 +569,7 @@ class AllOutScanner:
         return value
 
     def _refresh_config(self, now: float) -> None:
-        """Pick up /risk, /settrailing, /setrisk etc. while AllOut is running.
+        """Pick up /risk, /settrailing etc. while AllOut is running.
 
         The scanner used to keep the settings it was started with, so changing
         the risk per trade afterwards did nothing until a restart. Strategy

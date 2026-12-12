@@ -1,8 +1,6 @@
 import json
 import os
 from bot import agent, diagnose, file_push, shell
-import os
-from bot import agent, diagnose, file_push, shell
 from bot.advisor import get_last_runtime_error
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
 
@@ -78,12 +76,6 @@ BROKER_ALIASES = {
 }
 BOOL_TRUE_VALUES = {"1", "true", "yes", "y", "on"}
 BOOL_FALSE_VALUES = {"0", "false", "no", "n", "off"}
-RISK_PRESETS: dict[str, tuple[float, float]] = {
-    "adaptive": (1.0, 5.0),
-    "conservative": (1.0, 2.0),
-    "balanced": (1.0, 3.0),
-    "aggressive": (2.0, 5.0),
-}
 TRAILING_PRESETS: dict[str, dict[str, float]] = {
     "cut_fast": {
         "trailing_stop_points": 5.0,
@@ -1364,11 +1356,6 @@ class TelegramTradingBot:
                     InlineKeyboardButton("Mode: 👑 Confluence", callback_data="stratmode:confluence_master"),
                 ],
                 [
-                    InlineKeyboardButton("Risk 1-2%", callback_data="risk:conservative"),
-                    InlineKeyboardButton("Risk 1-3%", callback_data="risk:balanced"),
-                    InlineKeyboardButton("Risk 2-5%", callback_data="risk:aggressive"),
-                ],
-                [
                     InlineKeyboardButton("TF 1s", callback_data="tf:1"),
                     InlineKeyboardButton("TF 3s", callback_data="tf:3"),
                     InlineKeyboardButton("TF 5s", callback_data="tf:5"),
@@ -1408,14 +1395,6 @@ class TelegramTradingBot:
     def _risk_menu_markup() -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
             [
-                [
-                    InlineKeyboardButton("Adaptive 1-5%", callback_data="risk:adaptive"),
-                    InlineKeyboardButton("Conservative 1-2%", callback_data="risk:conservative"),
-                ],
-                [
-                    InlineKeyboardButton("Balanced 1-3%", callback_data="risk:balanced"),
-                    InlineKeyboardButton("Aggressive 2-5%", callback_data="risk:aggressive"),
-                ],
                 [
                     InlineKeyboardButton("1 sec TF", callback_data="tf:1"),
                     InlineKeyboardButton("3 sec TF", callback_data="tf:3"),
@@ -2173,7 +2152,7 @@ class TelegramTradingBot:
             "<code>/setstrategy &lt;symbol&gt; [qty] [emaFast] [emaSlow] [sma] [atrP] [atrMult] [wilder] [tfSec 1-30] [minRisk] [maxRisk]</code>\n"
             "<code>/risk</code> | <code>/risk auto</code> | <code>/risk usd 25</code> | <code>/risk pct 1.5</code> | "
             "<code>/risk daily usd 100|pct 3|auto|off</code> - per-trade + daily loss off live equity\n"
-            "<code>/setrisk &lt;maxDailyLossUSD&gt; &lt;maxTradesPerSession&gt; &lt;cooldownSec&gt; [minRiskPct] [maxRiskPct]</code>\n"
+            "<code>/risk</code> - per-trade risk, daily loss stop, max trades, cooldown\n"
             "<code>/settargets &lt;slPoints&gt; &lt;tpPoints&gt;</code>\n"
             "<code>/settrailing &lt;trailPoints&gt; [activationPoints] [lockInPoints]</code>\n"
             "<code>/settrailpreset &lt;cut_fast|balanced|runner|off&gt;</code>\n"
@@ -3184,7 +3163,7 @@ class TelegramTradingBot:
         )
 
     async def _risk(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """/risk [auto | usd N | pct N | daily usd N|pct N|auto|off]"""
+        """/risk [auto | usd N | pct N | daily usd N|pct N|auto|off | trades N | cooldown S]"""
         user_id = update.effective_user.id
         config = self._get_or_create_config(user_id)
         st = config.strategy
@@ -3209,7 +3188,12 @@ class TelegramTradingBot:
             raise ValueError
 
         try:
-            if args and args[0] == "daily":
+            if args and args[0] in ("trades", "cooldown"):
+                n = int(args[1])
+                if n < 0:
+                    raise ValueError
+                setattr(st, "max_trades_per_session" if args[0] == "trades" else "cooldown_seconds", n)
+            elif args and args[0] == "daily":
                 mode, val = parse(args[1:])
                 st.daily_loss_mode, st.daily_loss_value = mode, val
             elif args:
@@ -3222,59 +3206,18 @@ class TelegramTradingBot:
         except (ValueError, IndexError):
             await update.message.reply_text(
                 "Usage:\n/risk auto\n/risk usd 25  (risk $25 per trade)\n/risk pct 1.5  (1.5% of equity per trade)\n"
-                "/risk daily usd 100 | pct 3 | auto | off")
+                "/risk daily usd 100 | pct 3 | auto | off\n/risk trades 20  (0 = no limit)\n/risk cooldown 30  (seconds)")
             return
 
         def desc(mode: str, val: float, auto: str) -> str:
             return {"usd": f"${val:,.2f}", "pct": f"{val:g}% of equity", "auto": auto}.get(mode, "legacy/off")
         await update.message.reply_text(
             f"Per trade: {desc(st.risk_mode, st.risk_value, 'auto (1% of equity, halves after heavy losses)')}\n"
-            f"Daily loss: {desc(st.daily_loss_mode, st.daily_loss_value, 'auto (3% of equity)') if st.daily_loss_mode != 'legacy' else (f'${st.max_daily_loss:,.2f} (/setrisk)' if st.max_daily_loss else 'none')}\n"
+            f"Daily loss: {desc(st.daily_loss_mode, st.daily_loss_value, 'auto (3% of equity)') if st.daily_loss_mode != 'legacy' else (f'${st.max_daily_loss:,.2f}' if st.max_daily_loss else 'none')}\n"
+            f"Max trades: {st.max_trades_per_session or 'no limit'} · Cooldown: {st.cooldown_seconds}s\n"
             "Sizing uses live equity; quantity is capped by free margin.\n"
             "A running AllOut picks this up on its next entry - no restart needed.")
 
-    async def _setrisk(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if len(context.args) not in {3, 5}:
-            await update.message.reply_text(
-                "Usage: /setrisk <maxDailyLossUSD> <maxTradesPerSession> <cooldownSeconds> [minRiskPct] [maxRiskPct]"
-            )
-            return
-
-        try:
-            max_daily_loss = float(context.args[0])
-            max_trades = int(context.args[1])
-            cooldown = int(context.args[2])
-            min_risk = (
-                float(context.args[3])
-                if len(context.args) > 3
-                else None
-            )
-            max_risk = (
-                float(context.args[4])
-                if len(context.args) > 4
-                else None
-            )
-        except ValueError:
-            await update.message.reply_text("Risk values must be numeric.")
-            return
-
-        user_id = update.effective_user.id
-        config = self._get_or_create_config(user_id)
-        # 0 means "no limit" for both caps (see the entry gate in the scanner).
-        config.strategy.max_daily_loss = abs(max_daily_loss)
-        config.strategy.max_trades_per_session = max(0, max_trades)
-        config.strategy.cooldown_seconds = max(0, cooldown)
-        if min_risk is not None and max_risk is not None:
-            self._apply_risk_bounds(config.strategy, min_risk, max_risk)
-        self._store.save_user_config(user_id, config)
-
-        await update.message.reply_text(
-            f"Risk updated: maxDailyLoss={config.strategy.max_daily_loss or 'none'}, "
-            f"maxTrades={config.strategy.max_trades_per_session or 'none'}, "
-            f"cooldown={config.strategy.cooldown_seconds}s, "
-            f"riskRange={config.strategy.min_risk_percent:.1f}-{config.strategy.max_risk_percent:.1f}%, "
-            f"SL={config.strategy.stop_loss_points:.1f}pts / TP={config.strategy.take_profit_points:.1f}pts."
-        )
     async def _settargets(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if len(context.args) != 2:
             await update.message.reply_text("Usage: /settargets <slPoints> <tpPoints>\nExample: /settargets 10 20")
@@ -3531,6 +3474,10 @@ class TelegramTradingBot:
             "",
             "⚖️ <b>Risk</b>",
             row("Risk range", f"{st.min_risk_percent:.1f}-{st.max_risk_percent:.1f}%"),
+        ]
+        if detailed:
+            lines.append(row("Max position multiplier", st.max_position_size_multiplier))
+        lines += [
             row("Max daily loss", st.max_daily_loss),
             row("Max trades", st.max_trades_per_session),
             row("Cooldown", f"{st.cooldown_seconds}s"),
@@ -4134,27 +4081,7 @@ class TelegramTradingBot:
         if data == "menu:risk":
             await self._send_menu_message(
                 update,
-                "Unified setup: strategy mode, risk, timeframe, and targets.",
-                reply_markup=self._strategy_menu_markup(),
-            )
-            return
-
-        if data.startswith("risk:"):
-            preset_key = data.split(":", 1)[1]
-            if preset_key not in RISK_PRESETS:
-                await self._send_menu_message(
-                    update,
-                    "Unknown risk preset.",
-                    reply_markup=self._strategy_menu_markup(),
-                )
-                return
-            min_risk, max_risk = RISK_PRESETS[preset_key]
-            config = self._get_or_create_config(user_id)
-            self._apply_risk_bounds(config.strategy, min_risk, max_risk)
-            self._store.save_user_config(user_id, config)
-            await self._send_menu_message(
-                update,
-                f"Risk profile set: {config.strategy.min_risk_percent:.1f}-{config.strategy.max_risk_percent:.1f}%",
+                "Unified setup: strategy mode, timeframe, and targets. For risk, use /risk.",
                 reply_markup=self._strategy_menu_markup(),
             )
             return

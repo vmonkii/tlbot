@@ -22,6 +22,7 @@ CAPABILITIES = (
     "YOUR TOOLS (use them yourself through BOT_ACTIONS; /sh always shows the user a Run/Cancel button first):\n"
     "- /sh <command>: a Linux shell inside a copy of the bot's GitHub repo. Install with 'pip install X' "
     "or 'apt-get update && apt-get install -y X' (apt needs root). This is NOT Windows: never use winget. "
+    "git is logged in to GitHub and the host env vars are set; never print or send secrets anywhere. "
     "Commands must be non-interactive. Installs on the host vanish on redeploy, so also add Python "
     "packages to requirements.txt.\n"
     "- /fix <what to change>: AI code patch for bot/advisor.py, bot/telegram_app.py, bot/brokers.py, "
