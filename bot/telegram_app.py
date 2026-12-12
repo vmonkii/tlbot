@@ -2052,7 +2052,7 @@ class TelegramTradingBot:
         lines = ["🏠 <b>MAIN MENU</b>", DIVIDER]
         try:
             snapshot = self._manager.status(user_id)
-            config = self._store.get_user_config(user_id)
+            config = self._get_or_create_config(user_id)  # saves defaults on first use
         except Exception:  # noqa: BLE001
             return "🏠 <b>MAIN MENU</b>"
         lines.append(
@@ -3468,17 +3468,21 @@ class TelegramTradingBot:
             lines.append(row("Base qty / max multiplier",
                              f"{st.quantity:g} / {st.max_position_size_multiplier:g}"))
             lines.append(row("Adaptive trail", "on" if allout.get("trail", True) else "off"))
-            lines.append(row("Tail risk %",
-                             f"{st.min_risk_percent:.1f}-{st.max_risk_percent:.1f}% per trade"))
         lines += [
             "",
             "⚖️ <b>Risk</b>",
-            row("Risk range", f"{st.min_risk_percent:.1f}-{st.max_risk_percent:.1f}%"),
         ]
         if detailed:
             lines.append(row("Max position multiplier", st.max_position_size_multiplier))
+
+        def risk_desc(mode: str, val: float, auto: str) -> str:
+            return {"usd": f"${val:,.2f}", "pct": f"{val:g}% of equity", "auto": auto}.get(mode, "off")
+
+        daily = (f"${st.max_daily_loss:,.2f}" if st.max_daily_loss else "off") if st.daily_loss_mode == "legacy" \
+            else risk_desc(st.daily_loss_mode, st.daily_loss_value, "auto (3% of equity)")
         lines += [
-            row("Max daily loss", st.max_daily_loss),
+            row("Per trade", risk_desc(st.risk_mode, st.risk_value, "auto (1% of equity)")),
+            row("Daily loss stop", daily),
             row("Max trades", st.max_trades_per_session),
             row("Cooldown", f"{st.cooldown_seconds}s"),
             "",
@@ -3517,10 +3521,7 @@ class TelegramTradingBot:
 
     async def _showconfig(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user_id = update.effective_user.id
-        config = self._store.get_user_config(user_id)
-        if not config:
-            await update.message.reply_text("No config saved yet.")
-            return
+        config = self._get_or_create_config(user_id)
         allout = Brain.for_store(self._store).settings(user_id)["allout"]
         await self._send_menu_message(
             update,
@@ -4222,18 +4223,11 @@ class TelegramTradingBot:
             return
 
         if data == "menu:config":
-            config = self._store.get_user_config(user_id)
-            if not config:
-                await self._send_menu_message(
-                    update,
-                    "No config saved yet.",
-                    reply_markup=self._main_menu_markup(),
-                )
-                return
+            config = self._get_or_create_config(user_id)
             allout = Brain.for_store(self._store).settings(user_id)["allout"]
             await self._send_menu_message(
                 update,
-                self._config_text(config, detailed=False, allout=allout),
+                self._config_text(config, detailed=True, allout=allout),
                 reply_markup=self._main_menu_markup(),
                 parse_mode=HTML,
             )

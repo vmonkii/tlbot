@@ -663,6 +663,10 @@ async def handle_fix_command(update, context) -> bool:
         await msg.reply_text(build_summary(st), parse_mode="HTML", reply_markup=_kb(len(st["files"]) + len(st["deletes"])))
         return True
     ud["fix_armed_until"] = time.time() + ARM_SECONDS
+    st = ud.get("push_stage")
+    if not args and st and (st["files"] or st["deletes"]):  # files were sent before /fix
+        await msg.reply_text(build_summary(st), parse_mode="HTML", reply_markup=_kb(len(st["files"]) + len(st["deletes"])))
+        return True
     await msg.reply_text(
         "📥 <b>Upload mode ON (10 min)</b>\n"
         "Drop files here — .py .txt .md .json .pdf .zip .patch, anything. Several at once is fine.\n"
@@ -674,6 +678,20 @@ async def handle_fix_command(update, context) -> bool:
     return True
 
 
+def _remember(ud: dict, name: str, data: bytes) -> None:
+    """Let /ask see files dropped in chat."""
+    from bot import agent  # agent imports this module
+    try:
+        text = agent.read_document(name, data)
+    except Exception:
+        return
+    if not text:
+        return
+    old = ud.get("ronin_doc") if agent.doc_context(ud) else None
+    joined = f"--- {name} ---\n{text}" + (f"\n\n{old['text']}" if old else "")
+    ud["ronin_doc"] = {"name": name, "text": joined[:agent.MAX_DOC_CHARS], "ts": time.time()}
+
+
 async def on_document(update, context) -> None:
     msg = update.effective_message
     doc = msg.document if msg else None
@@ -683,12 +701,13 @@ async def on_document(update, context) -> None:
     ud = context.user_data
     st0 = ud.get("push_stage")
     gid = msg.media_group_id
+    if re.match(r"^/ask(@\w+)?(\s|$)", cap, re.I):
+        return  # /ask reads the file instead of staging it
     wants = (re.match(r"^/fix(@\w+)?(\s|$)", cap, re.I) is not None or _is_armed(ud)
              or bool(gid and st0 and gid in st0["groups"]))
-    if not wants:
-        return
     if not is_authorized(update):
-        await _deny(update)
+        if wants:
+            await _deny(update)
         return
     if re.match(r"^/fix(@\w+)?(\s|$)", cap, re.I):
         ud["fix_armed_until"] = time.time() + ARM_SECONDS
@@ -704,6 +723,7 @@ async def on_document(update, context) -> None:
         f = await doc.get_file()
         data = bytes(await f.download_as_bytearray())
         gh = get_github()
+        _remember(ud, name, data)
         await asyncio.to_thread(process_blob, st, gh, name, data, hint, user_msg)
     except GitHubError as e:
         st["report"].append(f"❌ {name}: {e}")
