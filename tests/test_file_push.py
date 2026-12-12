@@ -213,13 +213,13 @@ async def main():
     check("album: all 3 staged (1 summary msg edited)", "3 change(s) staged" in last_text(), last_text())
     check("album: caption path hint only on its file", "tools/a1.py" in last_text() and "b2.py" in last_text())
 
-    # ---- 11 doc without arm / caption ignored
+    # ---- 11 doc without arm / caption is picked up
     SENT.clear()
     await feed(text_update(111, "/fix cancel"))
     n = len(SENT)
     await feed(doc_update(111, "zzz.py", b"x=1\n"))
     await asyncio.sleep(0.2)
-    check("unarmed doc ignored", len(SENT) == n)
+    check("doc without /fix is staged, not pushed", len(SENT) > n and "zzz.py" in last_text(), last_text())
 
     # ---- 12 free-text /fix still goes to AI flow
     SENT.clear()
