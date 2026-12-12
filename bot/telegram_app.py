@@ -1,6 +1,6 @@
 import json
 import os
-from bot import diagnose, file_push
+from bot import diagnose, file_push, shell
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
 
 import asyncio
@@ -855,6 +855,7 @@ class TelegramTradingBot:
         self._app.add_handler(CallbackQueryHandler(self._menu_callback, pattern=r"^(?!ronin_fix:|ronin_push:)"))
         file_push.register(self._app)
         diagnose.register(self._app)
+        shell.register(self._app)
         self._app.add_handler(
             MessageHandler(
                 filters.Regex(
@@ -2125,6 +2126,7 @@ class TelegramTradingBot:
             "🪙 <b>Symbols</b>\n"
             "<code>/listsymbols [prefix...]</code> - what your broker offers\n"
             "<code>/fix</code> - upload mode: drop .py/.zip/.pdf/.txt/.patch → pushes to GitHub (<code>/fix error</code> = AI error fixer)\n"
+            "<code>/sh &lt;cmd&gt;</code> - run a command in a repo workspace (curl, unzip, pytest…); changes auto-stage for Push; <code>/sh off</code> disables\n"
             "<code>/diagnose [what broke]</code> - find why it stopped working + stage the fix\n"
             "<code>/setsymbol &lt;SYMBOL&gt; [qty]</code> - set the symbol manually\n\n"
             "⚡ <b>AllOut</b> (every strategy × market × timeframe)\n"

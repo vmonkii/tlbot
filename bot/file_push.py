@@ -132,8 +132,19 @@ class GitHub:
         b = self.req(f"/repos/{self.repo}/git/blobs/{sha}")
         return base64.b64decode(b["content"])
 
-    def commit_files(self, files: Dict[str, bytes], message: str, modes: Optional[Dict[str, str]] = None) -> str:
+    def download_zip(self) -> bytes:
+        r = urllib.request.Request(f"https://api.github.com/repos/{self.repo}/zipball/{self.branch}",
+                                   headers={"Authorization": f"Bearer {self.token}", "User-Agent": "LilRoninBot"})
+        try:
+            with urllib.request.urlopen(r, timeout=90) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            raise GitHubError(f"GitHub {e.code} downloading repo zip") from None
+
+    def commit_files(self, files: Dict[str, bytes], message: str, modes: Optional[Dict[str, str]] = None,
+                     deletes: Optional[set] = None) -> str:
         modes = modes or {}
+        deletes = set(deletes or ())
 
         def mk(item):
             p, data = item
@@ -142,12 +153,13 @@ class GitHub:
             return p, sha
 
         with ThreadPoolExecutor(max_workers=6) as ex:
-            blobs = list(ex.map(mk, files.items()))
+            blobs = list(ex.map(mk, files.items())) if files else []
         for attempt in (1, 2):
             csha, tsha = self.head()
             tree = self.req(f"/repos/{self.repo}/git/trees", "POST", {
                 "base_tree": tsha,
-                "tree": [{"path": p, "mode": modes.get(p, "100644"), "type": "blob", "sha": s} for p, s in blobs],
+                "tree": [{"path": p, "mode": modes.get(p, "100644"), "type": "blob", "sha": s} for p, s in blobs]
+                        + [{"path": p, "mode": "100644", "type": "blob", "sha": None} for p in sorted(deletes)],
             })
             commit = self.req(f"/repos/{self.repo}/git/commits", "POST",
                               {"message": message, "tree": tree["sha"], "parents": [csha]})
@@ -445,7 +457,7 @@ def resolve_single(name: str, data: bytes, tree: Dict[str, Any], hint: str) -> T
 def _stage(user_data: dict) -> dict:
     st = user_data.get("push_stage")
     if not st:
-        st = {"files": {}, "modes": {}, "report": [], "msg": "", "groups": set(), "seq": 0, "tree": None,
+        st = {"files": {}, "deletes": set(), "modes": {}, "report": [], "msg": "", "groups": set(), "seq": 0, "tree": None,
               "tree_ts": 0.0, "summary_msg": None}
         user_data["push_stage"] = st
     return st
@@ -568,9 +580,11 @@ def process_blob(st: dict, gh: GitHub, name: str, data: bytes, hint: str, user_m
 
 def build_summary(st: dict, limit: int = 3600) -> str:
     files = st["files"]
+    dels = st.get("deletes") or set()
     new = sum(1 for p in files if st["tree"] is not None and p not in st["tree"])
-    head = (f"📦 <b>{len(files)} file(s) staged</b> — {len(files) - new} changed, {new} new\n"
-            if files else "📦 <b>Nothing to push yet.</b>\n")
+    head = (f"📦 <b>{len(files) + len(dels)} change(s) staged</b> — {len(files) - new} changed, {new} new"
+            + (f", {len(dels)} deleted" if dels else "") + "\n"
+            if (files or dels) else "📦 <b>Nothing to push yet.</b>\n")
     seen, lines = set(), []
     for r in st["report"]:
         if r not in seen:
@@ -583,21 +597,21 @@ def build_summary(st: dict, limit: int = 3600) -> str:
             break
         body.append(ln)
         used += len(ln) + 1
-    tail = f"\n\n💬 <code>{html.escape(_commit_message(st))}</code>" if files else ""
+    tail = f"\n\n💬 <code>{html.escape(_commit_message(st))}</code>" if (files or dels) else ""
     return head + "\n".join(body) + tail
 
 
 def _commit_message(st: dict) -> str:
     if st["msg"]:
         return st["msg"][:200]
-    names = [posixpath.basename(p) for p in st["files"]]
+    names = [posixpath.basename(p) for p in list(st["files"]) + sorted(st.get("deletes") or ())]
     s = ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
     return f"Lil Ronin upload via Telegram: {s}"
 
 
 def do_push(st: dict) -> str:
     gh = get_github()
-    return gh.commit_files(st["files"], _commit_message(st), st["modes"])
+    return gh.commit_files(st["files"], _commit_message(st), st["modes"], st.get("deletes"))
 
 
 # ───────────────────────── telegram handlers ─────────────────────────
@@ -643,10 +657,10 @@ async def handle_fix_command(update, context) -> bool:
         return True
     if sub in ("status", "push"):
         st = ud.get("push_stage")
-        if not st or not st["files"]:
+        if not st or not (st["files"] or st["deletes"]):
             await msg.reply_text("Nothing staged. Drop files (or a zip) here.")
             return True
-        await msg.reply_text(build_summary(st), parse_mode="HTML", reply_markup=_kb(len(st["files"])))
+        await msg.reply_text(build_summary(st), parse_mode="HTML", reply_markup=_kb(len(st["files"]) + len(st["deletes"])))
         return True
     ud["fix_armed_until"] = time.time() + ARM_SECONDS
     await msg.reply_text(
@@ -705,7 +719,7 @@ async def _summary_later(context, chat_id: int, st: dict, seq: int) -> None:
     await asyncio.sleep(DEBOUNCE_SECONDS)
     if st["seq"] != seq:
         return
-    text, kb = build_summary(st), _kb(len(st["files"]))
+    text, kb = build_summary(st), _kb(len(st["files"]) + len(st["deletes"]))
     old = st.get("summary_msg")
     if old:
         try:
@@ -730,20 +744,22 @@ async def on_push_callback(update, context) -> None:
         await q.edit_message_text("❌ Cancelled. Nothing was pushed.")
         return
     st = ud.get("push_stage")
-    if not st or not st["files"]:
+    if not st or not (st["files"] or st["deletes"]):
         await q.edit_message_text("⚠️ Nothing staged (expired or already pushed).")
         return
-    n = len(st["files"])
+    n = len(st["files"]) + len(st["deletes"])
     await q.edit_message_text(f"⏳ Pushing {n} file(s)…")
     try:
         url = await asyncio.to_thread(do_push, st)
     except Exception as e:
         await q.edit_message_text(f"❌ Push failed: {e}\nStaged files kept — tap /fix status to retry.")
         return
-    names = "\n".join(f"• {p}" for p in list(st["files"])[:25])
+    names = "\n".join([f"• {p}" for p in list(st["files"])[:25]] + [f"• 🗑 {p}" for p in sorted(st["deletes"])[:10]])
     more = f"\n…+{n - 25} more" if n > 25 else ""
     _clear(ud)
     ud["fix_armed_until"] = 0
+    if ud.get("shell"):
+        ud["shell"]["base"] = None  # workspace re-syncs from GitHub on next /sh
     await q.edit_message_text(f"✅ Pushed {n} file(s) in one commit.\n{url}\n\n{names}{more}\n\nHost redeploys automatically.",
                               disable_web_page_preview=True)
 
