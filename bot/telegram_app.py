@@ -828,7 +828,6 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("setaccount", self._setaccount))
         self._app.add_handler(CommandHandler("setmode", self._setmode))
         self._app.add_handler(CommandHandler("setstrategy", self._setstrategy))
-        self._app.add_handler(CommandHandler("setrisk", self._setrisk))
         self._app.add_handler(CommandHandler("risk", self._risk))
         self._app.add_handler(CommandHandler("settargets", self._settargets))
         self._app.add_handler(CommandHandler("settrailing", self._settrailing))
