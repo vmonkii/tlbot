@@ -32,7 +32,7 @@ class FakeGH:
             if file_push.git_blob_sha(d) == sha:
                 return d
         raise KeyError(sha)
-    def commit_files(self, files, message, modes=None):
+    def commit_files(self, files, message, modes=None, deletes=None):
         self.files.update(files); FakeGH.commits.append((dict(files), message))
         return "https://github.com/fake/commit/abc1234"
 
@@ -98,6 +98,10 @@ def mkzip(files):
 
 async def main():
     global GH
+    telegram.Bot.send_message = fake_send; telegram.Bot.edit_message_text = fake_edit
+    telegram.Bot.answer_callback_query = fake_ans; telegram.Document.get_file = fake_get_file
+    file_push.get_github = fake_get_github
+    file_push.DEBOUNCE_SECONDS = 0.05
     app_holder = TelegramTradingBot("123:ABC", MagicMock(), MagicMock())
     app = app_holder._app
     app_holder._menu_callback = AsyncMock()
@@ -206,7 +210,7 @@ async def main():
     await feed(doc_update(111, "b2.py", b"B=2\n", group="g1"))
     await feed(doc_update(111, "c3.txt", b"c\n", group="g1"))
     await asyncio.sleep(0.4)
-    check("album: all 3 staged (1 summary msg edited)", "3 file(s) staged" in last_text(), last_text())
+    check("album: all 3 staged (1 summary msg edited)", "3 change(s) staged" in last_text(), last_text())
     check("album: caption path hint only on its file", "tools/a1.py" in last_text() and "b2.py" in last_text())
 
     # ---- 11 doc without arm / caption ignored
