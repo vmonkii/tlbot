@@ -23,6 +23,7 @@ RUN apt-get update \
         ca-certificates \
         tzdata \
         procps \
+        libatomic1 \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
@@ -32,8 +33,14 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Browser for the Vest broker (Playwright + Chromium). Set --build-arg INSTALL_VEST=0 to skip.
 ARG INSTALL_VEST=1
-RUN if [ "$INSTALL_VEST" = "1" ]; then pip install --no-cache-dir -r requirements-vest.txt \
-    && playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/*; fi
+# libatomic1 (apt step above) is required by Playwright's node driver on slim images.
+# If the browser install ever fails, the build still succeeds (Vest broker just won't work) instead of killing the deploy.
+RUN if [ "$INSTALL_VEST" = "1" ]; then \
+      ( pip install --no-cache-dir -r requirements-vest.txt \
+        && playwright install --with-deps chromium \
+        && rm -rf /var/lib/apt/lists/* ) \
+      || echo "WARNING: Vest browser install failed - continuing without it"; \
+    fi
 
 # Copy the application code
 COPY . .
