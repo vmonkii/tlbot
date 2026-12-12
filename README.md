@@ -92,7 +92,7 @@ To generate a new Fernet encryption key:
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-The repo ships with a working `.env` already filled in. Keep it private — anyone
+Never commit `.env`. Keep it private — anyone
 with the token can control the bot, and anyone with the encryption key can
 decrypt stored broker credentials.
 
@@ -112,7 +112,7 @@ Open your bot in Telegram and use these commands:
 | `/setaccount <id>`        | Pick an account                                                  |
 | `/setmode <mode>`         | Choose strategy mode                                             |
 | `/setstrategy ...`        | Tune strategy parameters                                         |
-| `/setrisk ...`            | Tune risk profile                                                |
+| `/risk`                   | Risk per trade, `daily` loss stop, `trades` cap, `cooldown`       |
 | `/settargets ...`         | Stop-loss / take-profit settings                                 |
 | `/settrailing ...`        | Trailing stop settings                                           |
 | `/settrailpreset <name>`  | Apply a trailing preset                                          |
@@ -128,7 +128,34 @@ Open your bot in Telegram and use these commands:
 
 ---
 
-## 5. Strategy Modes
+## 5. Lil Ronin assistant (`/ask`, `/fix`, `/sh`)
+
+| Command                      | What it does                                                   |
+| ---------------------------- | -------------------------------------------------------------- |
+| `/ask <question>`            | Ask Lil Ronin (plain messages work too). It can use the tools below |
+| `/ask` as a file caption     | Read a PDF or text file (or reply to a sent file with `/ask`)  |
+| `/fix <problem>`             | It picks diagnose, shell or a code patch                       |
+| `/fix`                       | Upload mode: drop files or a zip, then tap **Push**            |
+| `/diagnose [what broke]`     | Check the repo, recent commits and last error; stage a fix     |
+| `/sh <command>`              | Run a Linux command in a copy of the repo                      |
+| `/sh off` / `/sh on`         | Turn the terminal off / on                                     |
+
+**Approvals**
+- A shell command the assistant suggests shows **Run / Cancel** first. A `/sh` you type yourself runs right away.
+- Code changes reach GitHub only after you tap the push / approve button.
+- While a file is loaded (30 minutes), or while it is acting on command output or a diagnosis, every action it suggests needs a tap. Otherwise other bot commands you ask for (such as `/run`) run directly.
+
+**Good to know**
+- Needs `TELEGRAM_CHAT_ID` (or `ALLOWED_USER_IDS`), `GITHUB_TOKEN`, `GITHUB_REPO` and `GEMINI_API_KEY`.
+- The host is Linux: installs use `pip` or `apt-get` (needs root), not winget. They are lost on redeploy unless added to `requirements.txt` or the `Dockerfile`.
+- Only the first 12,000 characters of a file are read. Scanned PDFs with no text layer can't be read.
+- The AI patcher edits `bot/advisor.py`, `bot/telegram_app.py`, `bot/brokers.py`, `bot/strategy.py` and `main.py`.
+- Set `ENABLE_SHELL=0` to force the terminal off.
+- `/sh` commands see your host's env vars, and `git` is logged in with `GITHUB_TOKEN`. Secret values are masked in replies, but a command can still send them elsewhere, so read it before you tap **Run**. `SHELL_SECRETS=0` turns this off.
+
+---
+
+## 6. Strategy Modes
 
 - `ema_cross_sma_filter` — EMA crossover filtered by SMA trend (default)
 - `supertrend_flip_sma_filter` — Supertrend flips, SMA trend filter
@@ -138,7 +165,7 @@ Open your bot in Telegram and use these commands:
 
 ---
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 
 **“The bot won't turn on / nothing happens”**
 Run `python main.py` (or `run.sh` / `run.bat`) from a terminal. You will see an
@@ -158,12 +185,15 @@ section 3) — but if you do, previously saved user data will no longer decrypt.
 That's the bot telling you to finish setup in Telegram before `/run` works.
 Use `/setbroker`, `/setcreds`, `/accounts`, `/setaccount` first.
 
+**Docker build fails with `libatomic.so.1`**
+The `Dockerfile` must install `libatomic1` in its `apt-get` step.
+
 **Dependency errors on `pip install`**
 Make sure you're on Python 3.10 or newer: `python --version`.
 
 ---
 
-## 7. File Layout
+## 8. File Layout
 
 ```
 telegram-tradovate-bot/
@@ -171,9 +201,13 @@ telegram-tradovate-bot/
 ├── run.sh / run.bat       # One-click launchers (Linux/Mac, Windows)
 ├── requirements.txt
 ├── .env                   # Your secrets (do NOT commit)
-├── .env.example
 ├── data/bot.db            # SQLite store of encrypted per-user configs
 └── bot/
+    ├── agent.py           # Links /ask and /fix to the tools, approvals, file reading
+    ├── advisor.py         # Lil Ronin AI replies and code patches
+    ├── diagnose.py        # /diagnose
+    ├── file_push.py       # /fix uploads and pushing to GitHub
+    ├── shell.py           # /sh terminal
     ├── brokers.py         # Broker abstractions (Tradovate / TradeLocker / NT)
     ├── config.py          # Loads .env
     ├── engine.py          # Async per-user trading engine + manager

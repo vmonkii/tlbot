@@ -24,6 +24,7 @@ RUN apt-get update \
         tzdata \
         procps \
         libatomic1 \
+        git \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
