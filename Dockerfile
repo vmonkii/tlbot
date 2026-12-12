@@ -27,8 +27,13 @@ RUN apt-get update \
     && apt-get clean
 
 # Install Python deps first (better layer caching on rebuilds)
-COPY requirements.txt ./
+COPY requirements.txt requirements-vest.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Browser for the Vest broker (Playwright + Chromium). Set --build-arg INSTALL_VEST=0 to skip.
+ARG INSTALL_VEST=1
+RUN if [ "$INSTALL_VEST" = "1" ]; then pip install --no-cache-dir -r requirements-vest.txt \
+    && playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/*; fi
 
 # Copy the application code
 COPY . .
