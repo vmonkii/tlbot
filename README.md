@@ -135,7 +135,8 @@ Open your bot in Telegram and use these commands:
 | `/ask <question>`            | Ask Lil Ronin (plain messages work too). It can use the tools below |
 | `/ask` as a file caption     | Read a PDF or text file (or reply to a sent file with `/ask`)  |
 | `/fix <problem>`             | It picks diagnose, shell or a code patch                       |
-| `/fix`                       | Upload mode: drop files or a zip, then tap **Push**            |
+| send a file or zip           | It's staged for upload and `/ask` can see it; tap **Push**     |
+| `/fix`                       | Show staged files, or wait for new ones                        |
 | `/diagnose [what broke]`     | Check the repo, recent commits and last error; stage a fix     |
 | `/sh <command>`              | Run a Linux command in a copy of the repo                      |
 | `/sh off` / `/sh on`         | Turn the terminal off / on                                     |
