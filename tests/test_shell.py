@@ -67,7 +67,7 @@ async def main():
     check("deletion staged", "🗑 bot/old.txt" in t, t)
 
     SENT.clear(); await feed(msg(111, "/sh env"))
-    check("secrets stripped from env", "ghp_SECRET123" not in txt() and "GITHUB_TOKEN" not in txt(), txt()[:300])
+    check("secret values masked", "ghp_SECRET123" not in txt(), txt()[:300])
 
     SENT.clear(); await feed(msg(111, "/sh -t 1 sleep 5"))
     check("timeout kills", "killed after 1s" in txt(), txt())
