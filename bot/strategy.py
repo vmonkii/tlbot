@@ -484,7 +484,77 @@ class ScalpStrategy:
                         stop_reference = max(prices[-3:]) + atr_buf * 0.25
                         note = f"sweep-high @ {swing_high:.5f} reclaimed"
 
-            elif mode == "order_block_reversal":
+            elif mode == "ronin_trinity":
+                st = self._settings
+                clock = datetime.fromtimestamp(now, timezone.utc)
+                ny_hour = clock.hour
+                ny_min = clock.minute
+                in_ny_window = (13 <= ny_hour < 16) or (ny_hour == 13 and ny_min >= 0)
+                if not in_ny_window:
+                    entry_signal = 0
+                else:
+                    htf_zone = float(getattr(st, "higher_timeframe_zone", 0.0) or 0.0)
+                    gex_call = float(getattr(st, "gex_call_wall", 0.0) or 0.0)
+                    gex_put = float(getattr(st, "gex_put_wall", 0.0) or 0.0)
+                    iv_hi = float(getattr(st, "iv_upper", 0.0) or 0.0)
+                    iv_lo = float(getattr(st, "iv_lower", 0.0) or 0.0)
+                    has_htf = htf_zone > 0 or gex_call > 0 or gex_put > 0 or iv_hi > 0 or iv_lo > 0
+                    if not has_htf:
+                        entry_signal = 0
+                    else:
+                        in_zone = False
+                        tol = current_price * float(getattr(st, "level_tolerance_pct", 0.05)) / 100.0
+                        tol = max(tol, 1e-9)
+                        for lvl in (htf_zone, gex_call, gex_put, iv_hi, iv_lo):
+                            if lvl > 0 and abs(current_price - lvl) <= tol * 5:
+                                in_zone = True
+                                break
+                        if not in_zone:
+                            entry_signal = 0
+                        else:
+                            if not hasattr(self, "_trinity_stopped_levels"):
+                                self._trinity_stopped_levels = set()
+
+                            lookback = max(8, int(getattr(st, "swing_lookback", 20)))
+                            swing_high = find_swing_high(prices, lookback)
+                            swing_low = find_swing_low(prices, lookback)
+                            atr_buf = atr_value or (current_price * 0.0005)
+
+                            if swing_high is not None and swing_low is not None:
+                                swept_bar_low = min(prices[-3:])
+                                swept_bar_high = max(prices[-3:])
+                                bar_mid = (swept_bar_high + swept_bar_low) / 2.0
+
+                                bull_sweep = (
+                                    previous_price > swing_low
+                                    and swept_bar_low <= swing_low
+                                    and current_price > bar_mid
+                                    and (current_direction > 0 or (ema_fast_value is not None and ema_slow_value is not None and ema_fast_value > ema_slow_value))
+                                )
+                                bear_sweep = (
+                                    previous_price < swing_high
+                                    and swept_bar_high >= swing_high
+                                    and current_price < bar_mid
+                                    and (current_direction < 0 or (ema_fast_value is not None and ema_slow_value is not None and ema_fast_value < ema_slow_value))
+                                )
+
+                                if bull_sweep and swing_low not in self._trinity_stopped_levels:
+                                    stop_reference = swept_bar_low - atr_buf * 0.25
+                                    # Find nearest opposite swing high
+                                    target = swing_high if swing_high > current_price else current_price + atr_buf * 3.0
+                                    risk = current_price - stop_reference
+                                    reward = target - current_price
+                                    if risk > 0 and (reward / risk) >= 1.0:
+                                        entry_signal = 1
+                                        note = f"Trinity long: swept low {swing_low:.5f}, reclaimed mid {bar_mid:.5f}"
+                                elif bear_sweep and swing_high not in self._trinity_stopped_levels:
+                                    stop_reference = swept_bar_high + atr_buf * 0.25
+                                    target = swing_low if swing_low < current_price else current_price - atr_buf * 3.0
+                                    risk = stop_reference - current_price
+                                    reward = current_price - target
+                                    if risk > 0 and (reward / risk) >= 1.0:
+                                        entry_signal = -1
+                                        note = f"Trinity short: swept high {swing_high:.5f}, reclaimed mid {bar_mid:.5f}"
                 # SMC: Continuation off the last impulse origin (proxy = EMA-fast
                 # retest in the dominant trend direction).
                 atr_buf = atr_value or (current_price * 0.0005)
