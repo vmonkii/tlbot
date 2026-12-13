@@ -10,9 +10,9 @@ import urllib.request
 import urllib.error
 
 DEFAULT_MODELS = [
-    os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+    os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash",
+    "gemini-1.5-flash",
+    "gemini-1.5-pro",
 ]
 
 SAMURAI_QUOTES = [
@@ -480,8 +480,8 @@ def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", a
     )
 
     gemini_key = _os.getenv("GEMINI_API_KEY", "").strip()
-    primary_model = _os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
-    candidates = [primary_model, "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    primary_model = _os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash"
+    candidates = [primary_model, "gemini-1.5-flash", "gemini-1.5-pro"]
     seen = set()
     ordered = [m for m in candidates if not (m in seen or seen.add(m))]
 
@@ -673,8 +673,8 @@ def propose_github_fix(instruction: str, file_path: str = "", chat_history: str 
     )
 
     gemini_key = _os.getenv("GEMINI_API_KEY", "").strip()
-    primary_model = _os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
-    ordered = [primary_model, "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    primary_model = _os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash"
+    ordered = [primary_model, "gemini-1.5-flash", "gemini-1.5-pro"]
     try:  # code patches deserve the smart ladder
         from bot import ultron as _ultron
         ordered = _ultron.models("smart")

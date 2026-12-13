@@ -10,7 +10,7 @@ from telegram.ext import ContextTypes, MessageHandler, filters
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MODEL = "gemini-3.5-flash-lite"
+_DEFAULT_MODEL = "gemini-2.0-flash"
 _API = "https://generativelanguage.googleapis.com/v1beta/models"
 _SYSTEM_PROMPT = (
     "You are Lil Ronin, a sharp, disciplined samurai trading advisor. "

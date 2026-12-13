@@ -179,9 +179,9 @@ def _ai_json(system: str, user: str) -> dict:
     key = os.getenv("GEMINI_API_KEY", "").strip()
     if not key:
         raise RuntimeError("no GEMINI_API_KEY")
-    primary = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    primary = os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash"
     last = ""
-    for mdl in dict.fromkeys([primary, "gemini-2.5-flash-lite", "gemini-2.0-flash"]):
+    for mdl in dict.fromkeys([primary, "gemini-1.5-flash", "gemini-1.5-pro"]):
         try:
             req = urllib.request.Request(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={key}",

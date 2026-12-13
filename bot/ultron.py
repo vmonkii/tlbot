@@ -116,10 +116,10 @@ def models(tier: str = "fast") -> List[str]:
     chat = os.getenv("ULTRON_MODEL", "").strip()
     smart = os.getenv("ULTRON_SMART_MODEL", "").strip()
     flash = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash",
-             "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]  # strongest first
+             "gemini-2.5-flash", "gemini-1.5-flash", "gemini-2.0-flash"]  # strongest first
     fast = [chat, *flash, legacy]  # legacy GEMINI_MODEL stays a fallback, never pins an older model first
     if tier == "smart":
-        ladder = _dedupe([smart, "gemini-3.1-pro-preview", *flash[:4], "gemini-2.5-pro", *fast])
+        ladder = _dedupe([smart, "gemini-3.1-pro-preview", *flash[:4], "gemini-1.5-pro", *fast])
     else:
         ladder = _dedupe(fast)
     now = time.time()  # skip models that 404'd recently (saves latency + free-tier quota)
