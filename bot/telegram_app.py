@@ -1009,7 +1009,7 @@ class TelegramTradingBot:
         if applied:
             reply += "\n\n*Executed commands:*\n" + "\n".join(f"• `{a}`" for a in applied)
 
-        self._append_chat_log("LIL_RONIN", reply)
+        self._append_chat_log("MUSASHI", reply)
         await self._send_ronin_reply(update, reply or "On it.")
         for command in to_approve[:3]:
             await agent.offer(update, context, command, depth)
