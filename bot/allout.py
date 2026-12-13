@@ -313,8 +313,8 @@ class AllOutScanner:
                 self.modes = RAPID_MODES
             elif self.style == 'classic':
                 self.modes = MODES
-            else:       # 'all': every setup; the always-in flip is opt-in so it cannot crowd the others out
-                self.modes = tuple(m for m in MODES if m not in ALWAYS_IN_MODES)
+            else:       # 'all': every setup including always-in
+                self.modes = MODES
         else:
             self.modes = (config.strategy.strategy_mode,)
         self.flip_enabled = any(m in ALWAYS_IN_MODES for m in self.modes)
