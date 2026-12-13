@@ -10,3 +10,5 @@ itsdangerous>=2.0.0
 openai>=1.0.0
 pypdf>=4.0.0
 pytest>=8
+edge-tts>=7.0
+Pillow>=10
