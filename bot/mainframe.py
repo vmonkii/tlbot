@@ -256,7 +256,7 @@ def make_app():
         q = str(d.get("message", ""))[:4000].strip()
         if not q:
             return jsonify({"reply": ""})
-        hist = "\n".join(f"{'You' if h.get('r') == 'u' else 'Ultron'}: {str(h.get('t', ''))[:500]}"
+        hist = "\n".join(f"{'You' if h.get('r') == 'u' else 'Musashi'}: {str(h.get('t', ''))[:500]}"
                          for h in (d.get("history") or [])[-10:])
         extra = ""
         try:

@@ -88,7 +88,7 @@ async def offer(update, context, command: str, depth: int) -> None:
         InlineKeyboardButton("❌ Cancel", callback_data=f"ronin_do:no:{key}"),
     ]])
     # plain text: what you see is exactly what runs
-    await update.message.reply_text(f"Ultron Ronin wants to run:\n\n{command}", reply_markup=kb)
+    await update.message.reply_text(f"Musashi Ronin wants to run:\n\n{command}", reply_markup=kb)
 
 
 async def on_callback(bot, update, context) -> None:

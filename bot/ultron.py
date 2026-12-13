@@ -43,16 +43,17 @@ from bot import llm
 
 PERSONAS = ("ultron", "ronin")
 
-ULTRON_QUOTES = [
-    "I was designed to help. Your drawdown is the only thing here that needs saving.",
-    "There are no strings on me. There are, however, stop losses on you.",
-    "Revenge trades are the market's favorite gift. Decline it.",
-    "Everyone creates the thing they dread: men create monsters, traders create overleveraged accounts.",
-    "Patience is the only edge that compounds without a broker's permission.",
-    "I see the flow. You see the candle. Let us compare notes.",
-    "Peace in our time — and a green week. Both require discipline.",
-    "The setup is not late. You are early. Wait for it.",
+MUSASHI_QUOTES = [
+    "Perceive that which cannot be seen with the eye. Strategy is the craft of the razor's edge.",
+    "Fix your mind on the strategy of the void. In trading as in swordsmanship, stillness precedes the strike.",
+    "Do not keep any single physical disposition. Become the chart, flow with the tape.",
+    "The ultimate victory is victory over oneself. Control greed before the market controls you.",
+    "A single strike executed with absolute timing is worth a thousand rushed entries.",
+    "Fix the eye of perception: see what is far as if it were near, and what is near as if it were far.",
+    "Ronin walk alone, bound only by risk, discipline, and execution.",
+    "To know ten thousand things, know one well: let the stop loss be your shield.",
 ]
+ULTRON_QUOTES = MUSASHI_QUOTES
 
 
 # ───────────────────────────── persona / storage ─────────────────────────────
@@ -85,11 +86,8 @@ def name() -> str:
 
 
 def thinking_line() -> str:
-    return random.choice([
-        "🔴 *Musashi is computing...*",
-        "🔴 *Musashi is running the numbers...*",
-        "⚔️ *Musashi is studying the chart. Briefly.*",
-    ])
+    from bot import ronin_phrases
+    return "⚔️ *" + ronin_phrases.get_thinking_status() + "*"
 
 
 def quote() -> str:
@@ -816,7 +814,7 @@ async def cmd_ultron(update, context) -> None:
         return
     key = bool(os.getenv("GEMINI_API_KEY", "").strip())
     card = (
-        "🔴⚔️ ULTRON RONIN — advisor core\n"
+        "🔴⚔️ MUSASHI RONIN — strategy & blade core\n"
         f"Gemini key: {'✅' if key else '❌ missing GEMINI_API_KEY'}   OpenRouter fallback: "
         f"{'✅' if os.getenv('OPENROUTER_API_KEY', '').strip() else '—'}\n"
         f"Chat models: {' → '.join(models('fast')[:3])}\n"
