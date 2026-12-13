@@ -796,6 +796,11 @@ class UserTradingEngine:
                         event_timestamp=time.time(),
                     )
                     await self._handle_position(client, signal)
+                    manual = getattr(self, "_manual", None)  # chart button: (side, expires)
+                    if manual:
+                        self._manual = None
+                        if time.time() < manual[1] and self._state.position_side == 0:
+                            signal = StrategySignal(entry_signal=manual[0], quality_score=0.0, note="chart button")
                     await self._handle_entry(client, signal)
                     await self._refresh_account_balance_if_due(client)
                 except Exception as exc:  # noqa: BLE001
@@ -1505,6 +1510,21 @@ class UserTradingEngine:
 
 
 class EngineManager:
+    def request_entry(self, user_id: int, symbol: str, side: int) -> str:
+        """Queue a one-off entry for the running engine. Returns why not, or "" if queued."""
+        from bot.specialists import yahoo_symbol
+        active = self._engines.get(user_id)
+        if not active or active[1].done() or not isinstance(active[0], UserTradingEngine):
+            return "Start the engine with /run first (not available in AllOut mode)."
+        engine = active[0]
+        traded = engine._config.strategy.symbol
+        if (yahoo_symbol(traded) or traded) != (yahoo_symbol(symbol) or symbol):
+            return f"The engine is trading {traded}, not {symbol}. Use /setsymbol first."
+        if engine._state.position_side != 0 or getattr(engine, "_manual", None):
+            return "A position or request is already open."
+        engine._manual = (1 if side > 0 else -1, time.time() + 30)
+        return ""
+
     def __init__(self, store: UserConfigStore) -> None:
         self._store = store
         self._engines: dict[int, tuple[Any, asyncio.Task[None]]] = {}

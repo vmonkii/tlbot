@@ -1,5 +1,6 @@
 import json
 import os
+from bot import media
 from bot import agent, diagnose, file_push, llm, shell, ultron
 from bot.advisor import get_last_runtime_error
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
@@ -868,11 +869,14 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("setsymbol", self._setsymbol))
         self._app.add_handler(CommandHandler("setlevels", self._setlevels))
         self._app.add_handler(CommandHandler("levels", self._setlevels))
+        try:  # extras must never stop the trading bot from starting
+            media.register(self._app, self)
+        except Exception:
+            logging.getLogger(__name__).exception("Media features not registered")
         from bot.vision_handler import register_vision_handler
         try:
-            register_vision_handler(self._app)
+            register_vision_handler(self._app, self._store)
         except Exception as e:
-            import logging
             logging.getLogger(__name__).warning(f"Vision handler registration skipped or encountered 404/error: {e}")
     async def _on_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         error = getattr(context, "error", None)
@@ -955,12 +959,20 @@ class TelegramTradingBot:
         cmd_map["fix"] = self._fix_direct  # never route an AI action back into the AI
         return cmd_map
 
-    async def _run_ronin_question(self, update, context, question: str, depth: int = 0) -> None:
+    async def _run_ronin_question(self, update, context, question: str, depth: int = 0,
+                                  untrusted: bool = False) -> None:
         await update.message.reply_text(ultron.thinking_line(), parse_mode="Markdown")
         extra = ""
         try:
             if hasattr(self, "_manager") and hasattr(self._manager, "get_status_summary"):
                 extra = str(self._manager.get_status_summary())
+        except Exception:
+            pass
+
+        try:
+            config = self._store.get_user_config(update.effective_user.id)
+            if config:
+                extra += f"\nConfigured symbol: {config.strategy.symbol}"
         except Exception:
             pass
 
@@ -970,7 +982,7 @@ class TelegramTradingBot:
 
         doc = agent.doc_context(context.user_data)
         # anything that may carry outside text means every action needs a tap
-        untrusted = bool(doc) or depth > 0
+        untrusted = untrusted or bool(doc) or depth > 0
         res = await asyncio.to_thread(
             ask_bot_ai,
             question,
@@ -985,6 +997,7 @@ class TelegramTradingBot:
 
         applied = []
         to_approve = []
+        tainted = untrusted or llm.needs_tap()  # fixed before any action can change it
         for act in actions or []:
             try:
                 raw_cmd = act if isinstance(act, str) else str(act.get("command") or act.get("cmd") or "")
@@ -994,7 +1007,7 @@ class TelegramTradingBot:
                 base = parts[0].lstrip("/").lower()
                 args = parts[1:]
                 handler_fn = cmd_map.get(base)
-                if callable(handler_fn) and agent.needs_approval(raw_cmd, untrusted or llm.needs_tap()):
+                if callable(handler_fn) and agent.needs_approval(raw_cmd, tainted or llm.needs_tap()):
                     to_approve.append(raw_cmd)
                 elif callable(handler_fn):
                     old_args = getattr(context, "args", None)
@@ -1012,6 +1025,9 @@ class TelegramTradingBot:
 
         self._append_chat_log("MUSASHI", reply)
         await self._send_ronin_reply(update, reply or "On it.")
+        context.user_data["last_reply"] = reply
+        if context.user_data.get("voice_mode") == "on":
+            await media.speak(update.message, reply)
         for command in to_approve[:3]:
             await agent.offer(update, context, command, depth)
 

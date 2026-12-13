@@ -2,10 +2,11 @@ import asyncio
 import base64
 import logging
 import os
+import time
 from urllib.parse import quote
 
 import requests
-from bot import llm
+from bot import file_push, llm
 from telegram import Update
 from telegram.ext import ContextTypes, MessageHandler, filters
 
@@ -51,6 +52,31 @@ def _analyze_photo(photo_bytes, prompt, api_key, primary_model):
         return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
 
 
+def _analyze_fallback(photo_bytes, prompt):
+    """Free OpenAI-style vision models, used when Gemini is missing or out of quota."""
+    image = "data:image/jpeg;base64," + base64.b64encode(photo_bytes).decode("ascii")
+    for url, env, model in (
+        ("https://api.mistral.ai/v1/chat/completions", "MISTRAL_API_KEY", "mistral-small-latest"),
+        ("https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY", "openrouter/free"),
+    ):
+        key = os.getenv(env, "").strip()
+        if not key:
+            continue
+        try:
+            r = requests.post(url, headers={"Authorization": f"Bearer {key}"}, timeout=(5, 40), json={
+                "model": model, "max_tokens": 1200, "messages": [
+                    {"role": "system", "content": _SYSTEM_PROMPT},
+                    {"role": "user", "content": [{"type": "text", "text": prompt},
+                                                 {"type": "image_url", "image_url": {"url": image}}]}]})
+            r.raise_for_status()
+            text = (r.json()["choices"][0]["message"].get("content") or "").strip()
+            if text:
+                return text
+        except (requests.RequestException, ValueError, KeyError, IndexError) as exc:
+            logger.warning("Vision fallback failed (%s)", type(exc).__name__)
+    return ""
+
+
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Download a Telegram photo and ask Gemini to analyze it."""
     message = update.message
@@ -58,8 +84,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        logger.warning("Vision disabled: GEMINI_API_KEY is missing")
+    if not any(os.getenv(k, "").strip() for k in ("GEMINI_API_KEY", "MISTRAL_API_KEY", "OPENROUTER_API_KEY")):
         await message.reply_text("❌ Chart analysis is not configured on this bot.")
         return
 
@@ -75,28 +100,34 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     model = llm.gemini_models()[0]
     prompt = message.caption or "Analyze this chart setup for me, Ronin."
-    try:
-        analysis = await asyncio.to_thread(_analyze_photo, photo_bytes, prompt, api_key, model)
-    except requests.HTTPError as exc:
-        status = exc.response.status_code if exc.response is not None else None
-        logger.warning("Vision Gemini request failed (HTTP %s)", status)
-        if status == 404:
-            await message.reply_text("❌ Gemini couldn't find the chart-analysis model (HTTP 404).")
-        else:
-            await message.reply_text("❌ Gemini couldn't analyze the chart right now.")
-        return
-    except (requests.RequestException, ValueError) as exc:
-        logger.warning("Vision Gemini request failed (%s)", type(exc).__name__)
-        await message.reply_text("❌ Gemini couldn't analyze the chart right now.")
-        return
+    store = context.bot_data.get("ronin_store")
+    try:  # read-only trading context so the read matches what the bot is set to trade
+        config = store.get_user_config(update.effective_user.id) if store else None
+        if config:
+            prompt += (f"\n\nMy bot is set to symbol {config.strategy.symbol}, "
+                       f"strategy {config.strategy.strategy_mode}. If the chart shows another market, say so.")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Vision context unavailable (%s)", type(exc).__name__)
+
+    analysis = ""
+    if api_key:
+        try:
+            analysis = await asyncio.to_thread(_analyze_photo, photo_bytes, prompt, api_key, model)
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("Vision Gemini request failed (%s)", type(exc).__name__)
+    if not analysis:
+        analysis = await asyncio.to_thread(_analyze_fallback, photo_bytes, prompt)
 
     if not analysis:
-        await message.reply_text("❌ Gemini returned no chart analysis. Try a clearer screenshot.")
+        await message.reply_text("❌ No vision model could read it right now. Try again or send a clearer screenshot.")
         return
+    if file_push.is_authorized(update):  # lets /ask follow up on the chart; counts as untrusted data
+        context.user_data["ronin_doc"] = {"name": "chart analysis", "text": analysis[:4000], "ts": time.time()}
     reply = f"🗡️ Lil Ronin Vision Analysis:\n\n{analysis}"
     await message.reply_text(reply if len(reply) <= 3800 else reply[:3799] + "…")
 
 
-def register_vision_handler(application):
+def register_vision_handler(application, store=None):
     """Register the Telegram photo handler."""
+    application.bot_data["ronin_store"] = store
     application.add_handler(MessageHandler(filters.PHOTO, handle_photo))

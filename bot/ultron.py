@@ -315,6 +315,15 @@ def ask(question: str, extra_context: str = "", chat_history: str = "", availabl
         f"USER MESSAGE:\n{question}"
     )
     mode = route(question)
+    used_web = False
+    if mode != "code":
+        try:
+            from bot import specialists
+            expertise, used_web = specialists.consult(question, extra_context)
+            user_prompt = user_prompt.replace("\n\nUSER MESSAGE:\n", expertise + "\n\nUSER MESSAGE:\n")
+            extra_context += expertise
+        except Exception:  # noqa: BLE001 - skills are a bonus, the advisor must still answer
+            log.warning("specialist skills unavailable", exc_info=True)
     try:
         if mode == "think":
             return think(question, context=relevant + "\n" + extra_context), []
@@ -328,6 +337,8 @@ def ask(question: str, extra_context: str = "", chat_history: str = "", availabl
         else:
             raw, sources = complete(ULTRON_SYSTEM, user_prompt, tier="fast", temperature=0.5,
                                     max_tokens=2048, search=wants_search(question))
+        if used_web:  # web text was in the prompt: any action needs a tap
+            llm.last_web = True
     except LLMError as exc:
         return f"🔴 *Musashi hit an API wall:* `{exc}`", []
 

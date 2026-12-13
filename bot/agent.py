@@ -13,7 +13,10 @@ from bot import file_push
 
 log = logging.getLogger(__name__)
 
-ALWAYS_ASK = {"sh", "shell", "code"}  # fix/diagnose only prepare changes; pushing has its own button
+ALWAYS_ASK = {"sh", "shell", "code",
+              # anything that starts or reconfigures trading needs a tap; /stop stays instant
+              "run", "allout", "plan", "setmode", "setstrategy", "setsymbol", "setaccount", "setbroker",
+              "setcreds", "clearcreds", "risk", "settargets", "settrailing", "settrailpreset", "setlevels", "levels"}  # fix/diagnose only prepare changes; pushing has its own button
 MAX_STEPS = 5          # AI follow-ups after approved commands
 DOC_TTL = 30 * 60      # how long a document stays in /ask context
 MAX_DOC_CHARS = 12000
@@ -31,6 +34,12 @@ CAPABILITIES = (
     "- /code <precise task>: Ultron's coding agent. Reads the repo copy, writes surgical edits/new files, "
     "compiles and tests them, retries on failure, then STAGES them (user taps Push). Use it for anything bigger "
     "than a one-spot /fix: new commands, features, tests, refactors. Needs user approval before it runs.\n"
+    "- /search <question>: live web answer with sources. /news <symbol>: pre-trade briefing from the web. "
+    "/imagine <description>: make a picture. /say <text>: send a voice message. /voice on|off|auto: spoken replies.\n"
+    "- Trading engine: /status, /dashboard, /run, /stop, /setsymbol, /setstrategy, /risk, /settargets, "
+    "/settrailing, /allout. When asked to manage the engine, request these (changes get a Run button).\n"
+    "- Chart pictures: /chart <symbol>, /setups (cleanest of the day, with pictures), /alerts on|off. "
+    "Use these whenever the user asks to see a chart or setups.\n"
     "- /think <question>: deep reasoning (draft, critique, final). /debate <trade idea>: bull vs bear vs verdict.\n"
     "If something needs doing, request the action instead of telling the user to type it. "
     "Request ONE /sh, /fix or /diagnose at a time and wait for its result. "

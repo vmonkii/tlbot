@@ -30,6 +30,12 @@ OPENAI_PROVIDERS = [
      ("CLOUDFLARE_API_TOKEN",), "CLOUDFLARE_MODELS", ["@cf/openai/gpt-oss-120b", "@cf/qwen/qwen3.8-27b"]),
     ("openrouter", "https://openrouter.ai/api/v1/chat/completions", ("OPENROUTER_API_KEY",), "OPENROUTER_MODEL",
      ["nvidia/nemotron-3-ultra-550b-a55b:free", "qwen/qwen3.8-27b:free", "openrouter/free"]),
+    ("mistral", "https://api.mistral.ai/v1/chat/completions", ("MISTRAL_API_KEY",), "MISTRAL_MODELS",
+     ["mistral-large-latest", "mistral-small-latest"]),
+    ("zai", "https://api.z.ai/api/paas/v4/chat/completions", ("ZAI_API_KEY",), "ZAI_MODELS",
+     ["glm-4.7-flash", "glm-4.5-flash"]),
+    ("cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", ("COHERE_API_KEY",), "COHERE_MODELS",
+     ["command-a-03-2025"]),
     ("huggingface", "https://router.huggingface.co/v1/chat/completions", ("HF_TOKEN", "HUGGINGFACE_API_KEY"), "HF_MODELS",
      ["openai/gpt-oss-120b"]),
 ]

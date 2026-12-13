@@ -215,6 +215,10 @@ def make_app():
             return fn(*a, **k) if authed() else (jsonify({"error": "unauthorized"}), 401)
         return w
 
+    @app.get("/")
+    def root():
+        return redirect("/mf")
+
     @app.get("/mf/health")
     def health():
         return "ok"
