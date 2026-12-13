@@ -3,6 +3,7 @@ import base64
 import logging
 import os
 import time
+from typing import Optional
 from urllib.parse import quote
 
 import requests
@@ -131,3 +132,53 @@ def register_vision_handler(application, store=None):
     """Register the Telegram photo handler."""
     application.bot_data["ronin_store"] = store
     application.add_handler(MessageHandler(filters.PHOTO, handle_photo))
+
+
+DEFAULT_CHART_PROMPT = (
+    "Analyze this trading chart or image in detail. Identify market structure, trend direction, "
+    "key support/resistance levels, liquidity sweeps, order blocks, and actionable trade setups."
+)
+
+
+async def analyze_image_bytes(
+    image_bytes: bytes,
+    prompt: Optional[str] = None,
+    mime_type: str = "image/jpeg",
+) -> str:
+    b64 = base64.b64encode(image_bytes).decode("utf-8")
+    data_url = f"data:{mime_type};base64,{b64}"
+    text_prompt = prompt.strip() if prompt and prompt.strip() else DEFAULT_CHART_PROMPT
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": text_prompt},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ],
+        }
+    ]
+    return await llm.chat_completion(
+        messages=messages,
+        task="vision",
+        temperature=0.2,
+        max_tokens=4096,
+    )
+
+
+async def analyze_image_url(image_url: str, prompt: Optional[str] = None) -> str:
+    text_prompt = prompt.strip() if prompt and prompt.strip() else DEFAULT_CHART_PROMPT
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": text_prompt},
+                {"type": "image_url", "image_url": {"url": image_url}},
+            ],
+        }
+    ]
+    return await llm.chat_completion(
+        messages=messages,
+        task="vision",
+        temperature=0.2,
+        max_tokens=4096,
+    )

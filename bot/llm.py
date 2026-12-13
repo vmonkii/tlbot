@@ -11,6 +11,9 @@ import re
 import time
 import urllib.error
 import urllib.request
+from typing import Any, Dict, List, Optional
+
+import httpx
 
 from bot import websearch
 
@@ -42,6 +45,7 @@ OPENAI_PROVIDERS = [
 DEADLINE = 150  # seconds for one question, all providers together
 
 _DEAD: dict[str, float] = {}
+_COOLDOWNS: dict[str, float] = {}
 last_model = ""  # who answered last
 last_web = False  # did the last answer use web content
 
@@ -64,6 +68,108 @@ def gemini_models(tier: str = "fast") -> list[str]:
     return list(dict.fromkeys([*paid, *(m for m in env if _new_enough(m)), *GEMINI]))
 
 
+def is_on_cooldown(key: str) -> bool:
+    return _COOLDOWNS.get(key, 0.0) > time.time()
+
+
+def set_cooldown(key: str, seconds: int) -> None:
+    _COOLDOWNS[key] = time.time() + seconds
+
+
+def get_cascade_tiers(task: str = "chat") -> list[dict[str, Any]]:
+    g_models = gemini_models("smart" if task in ("coding", "vision") else "fast")
+    return [
+        {
+            "name": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "env_key": "OPENROUTER_API_KEY",
+            "models": ["nvidia/nemotron-3-ultra-550b-a55b:free", "qwen/qwen3.8-27b:free", "openrouter/free"],
+        },
+        {
+            "name": "gemini",
+            "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "env_key": "GEMINI_API_KEY",
+            "models": g_models,
+        },
+        {
+            "name": "groq",
+            "base_url": "https://api.groq.com/openai/v1",
+            "env_key": "GROQ_API_KEY",
+            "models": ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
+        },
+        {
+            "name": "featherless",
+            "base_url": "https://api.featherless.ai/v1",
+            "env_key": "FEATHERLESS_API_KEY",
+            "models": ["huihui-ai/Huihui-Qwen3.8-27B-abliterated", "huihui-ai/Huihui-Qwen3.6-35B-A3B-abliterated"],
+        },
+        {
+            "name": "nvidia",
+            "base_url": "https://integrate.api.nvidia.com/v1",
+            "env_key": "NVIDIA_API_KEY",
+            "models": ["z-ai/glm-5.3-flash", "nvidia/nemotron-3-ultra-550b-a55b", "deepseek-ai/deepseek-v4.1-flash"],
+        },
+    ]
+
+
+async def chat_completion(
+    messages: List[Dict[str, Any]],
+    task: str = "chat",
+    temperature: float = 0.2,
+    max_tokens: int = 8192,
+    tools: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    tiers = get_cascade_tiers(task)
+    errors = []
+    async with httpx.AsyncClient(timeout=90.0) as client:
+        for tier in tiers:
+            api_key = os.getenv(tier["env_key"], "").strip()
+            if not api_key:
+                continue
+            url = f"{tier['base_url'].rstrip('/')}/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            }
+            if "openrouter.ai" in url:
+                headers["HTTP-Referer"] = "https://github.com/vmonkii/tlbot"
+                headers["X-Title"] = "tlbot"
+            for model in tier["models"]:
+                cache_key = f"{tier['name']}:{model}"
+                if is_on_cooldown(cache_key):
+                    continue
+                payload: Dict[str, Any] = {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": temperature,
+                    "max_tokens": max_tokens,
+                }
+                if tools:
+                    payload["tools"] = tools
+                try:
+                    resp = await client.post(url, headers=headers, json=payload)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        choice = data.get("choices", [{}])[0]
+                        msg = choice.get("message", {})
+                        content = msg.get("content") or ""
+                        if content.strip():
+                            return content.strip()
+                    elif resp.status_code == 429:
+                        set_cooldown(cache_key, 60)
+                        errors.append(f"{cache_key}: 429 rate limit")
+                    elif resp.status_code == 404:
+                        set_cooldown(cache_key, 600)
+                        errors.append(f"{cache_key}: 404 not found")
+                    else:
+                        set_cooldown(cache_key, 30)
+                        errors.append(f"{cache_key}: HTTP {resp.status_code}")
+                except Exception as e:
+                    set_cooldown(cache_key, 30)
+                    errors.append(f"{cache_key}: {e}")
+    raise RuntimeError("All LLM providers failed: " + " | ".join(errors))
+
+
 def _post(url: str, headers: dict, body: dict, timeout: float) -> dict:
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json", **headers})
@@ -72,7 +178,6 @@ def _post(url: str, headers: dict, body: dict, timeout: float) -> dict:
 
 
 def _gemini(model, key, system, contents, temperature, max_tokens, json_mode, search, tier, timeout):
-    # thinking uses output tokens, so never give these models a tiny budget
     gen = {"temperature": temperature, "maxOutputTokens": max(max_tokens, 4096),
            "thinkingConfig": {"thinkingLevel": "high" if tier == "smart" else "low"}}
     if json_mode:
@@ -86,7 +191,7 @@ def _gemini(model, key, system, contents, temperature, max_tokens, json_mode, se
     except urllib.error.HTTPError as he:
         if he.code not in (400, 429) or not ("tools" in body or he.code == 400):
             raise
-        body.pop("tools", None)  # optional features can be the problem: retry plain
+        body.pop("tools", None)
         gen.pop("thinkingConfig", None)
         data = _post(url, {"x-goog-api-key": key}, body, timeout)
     cand = (data.get("candidates") or [{}])[0]
@@ -110,7 +215,6 @@ def _openai(url, key, model, system, contents, temperature, max_tokens, timeout)
 
 
 def _chain(system, contents, temperature, max_tokens, json_mode, search, tier, timeout, with_web):
-    """Yield (id, call) for every configured model, best first."""
     key = os.getenv("GEMINI_API_KEY", "").strip()
     if key:
         for m in gemini_models(tier):
@@ -133,13 +237,11 @@ def _chain(system, contents, temperature, max_tokens, json_mode, search, tier, t
 
 def complete(system, contents, *, temperature=0.5, max_tokens=2048, json_mode=False, search=False,
              tier="fast", timeout=45, web_query=""):
-    """Return (text, sources). Raises RuntimeError only when every configured model failed.
-    search=True gives every model web access; web_query adds results for that query up front."""
     global last_model, last_web
     last_web = False
     if isinstance(contents, str):
         contents = [{"role": "user", "parts": [{"text": contents}]}]
-    cache: list = []  # (contents, sources), searched at most once
+    cache: list = []
 
     def add_web(query):
         results = websearch.search(query)
@@ -154,7 +256,6 @@ def complete(system, contents, *, temperature=0.5, max_tokens=2048, json_mode=Fa
         return text.rsplit("USER MESSAGE:\n", 1)[-1][:300]
 
     def with_web():
-        """For models without built-in search."""
         global last_web
         if not (search or web_query):
             return contents
@@ -173,7 +274,6 @@ def complete(system, contents, *, temperature=0.5, max_tokens=2048, json_mode=Fa
     errors: dict[str, str] = {}
     for attempt in (0, 1):
         now = time.time()
-        # second pass ignores rest periods: better to retry than to have no answer
         live = chain if attempt else [c for c in chain if _DEAD.get(c[0], 0) <= now]
         for name, call in live or chain:
             left = end - time.time()
@@ -192,7 +292,7 @@ def complete(system, contents, *, temperature=0.5, max_tokens=2048, json_mode=Fa
             except urllib.error.HTTPError as he:
                 errors[name] = f"HTTP {he.code}"
                 _DEAD[name] = time.time() + {401: 3600, 402: 3600, 403: 3600, 404: 3600, 429: 120}.get(he.code, 20)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 errors[name] = type(exc).__name__
                 _DEAD[name] = time.time() + 20
         if attempt == 0 and end - time.time() > 10:

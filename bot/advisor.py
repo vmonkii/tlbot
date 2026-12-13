@@ -655,3 +655,40 @@ def commit_github_fix(patch: dict) -> str:
     )
     commit_sha = (res.get("commit") or {}).get("sha", "")[:7]
     return f"https:{_s}{_s}{_gh_web}{_s}{repo}{_s}commit{_s}{commit_sha}"
+
+
+async def generate_code_patch(instruction: str, file_context: str = "") -> str:
+    system_prompt = (
+        "You are an elite staff software engineer and quantitative trading systems architect. "
+        "Write complete, clean, production-ready Python code with zero placeholders or truncation."
+    )
+    user_prompt = instruction
+    if file_context:
+        user_prompt = f"Current file contents:\n```python\n{file_context}\n```\n\nTask:\n{instruction}"
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    return await llm.chat_completion(
+        messages=messages,
+        task="coding",
+        temperature=0.1,
+        max_tokens=16384,
+    )
+
+
+async def ask_advisor(prompt: str, context: Optional[str] = None) -> str:
+    system_prompt = (
+        "You are an elite staff software engineer and quantitative trading systems architect. "
+        "Write complete, clean, production-ready Python code with zero placeholders or truncation."
+    )
+    messages = [{"role": "system", "content": system_prompt}]
+    if context:
+        messages.append({"role": "system", "content": f"Context:\n{context}"})
+    messages.append({"role": "user", "content": prompt})
+    return await llm.chat_completion(
+        messages=messages,
+        task="chat",
+        temperature=0.2,
+        max_tokens=8192,
+    )
