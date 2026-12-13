@@ -126,6 +126,12 @@ def main() -> None:
     except Exception:  # noqa: BLE001
         pass
 
+    try:  # additive web mainframe; never allowed to stop the trading bot
+        from bot import mainframe
+        mainframe.start(store, manager, app._app)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Mainframe not started: %s", exc)
+
     log.info("Bot is ONLINE. Open Telegram and send /start to your bot.")
     log.info("Press Ctrl+C to stop.")
     log.info("=" * 60)
