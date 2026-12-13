@@ -843,6 +843,7 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("ask", self._cmd_ask))
         self._app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_ronin_chat), group=10)
         self._app.add_handler(CommandHandler("ronin", self._cmd_ronin))
+        self._app.add_handler(CommandHandler("musashi", self._cmd_ronin))
         self._app.add_handler(CommandHandler("memory", self._cmd_memory))
         self._app.add_handler(CommandHandler("fix", self._cmd_fix))
         self._app.add_handler(CallbackQueryHandler(self._on_ronin_fix_callback, pattern=r"^ronin_fix:"), group=-1)
