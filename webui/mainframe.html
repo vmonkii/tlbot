@@ -1,0 +1,85 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>ULTRON // MAINFRAME</title><style>
+:root{--r:#ff2e3d;--c:#2de2ff;--bg:#05070d;--p:rgba(12,16,28,.72);--l:rgba(255,46,61,.35)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#cfe8ff;font:13px 'Courier New',monospace;overflow:hidden;height:100vh}
+canvas#bg{position:fixed;inset:0;width:100%;height:100%}
+#side{position:fixed;left:0;top:0;bottom:0;width:62px;background:var(--p);border-right:1px solid var(--l);display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0;z-index:5;backdrop-filter:blur(8px)}
+#side b{color:var(--r);letter-spacing:2px;font-size:10px;margin-bottom:8px}
+.nv{width:46px;height:46px;border:1px solid transparent;background:none;color:#7fa;font-size:9px;cursor:pointer;border-radius:8px}
+.nv.on,.nv:hover{border-color:var(--r);color:var(--r);box-shadow:0 0 12px var(--l)}
+#main{position:fixed;left:62px;right:0;top:0;bottom:0;z-index:2;display:flex;flex-direction:column}
+#bar{display:flex;justify-content:space-between;padding:10px 16px;color:var(--c);font-size:11px;letter-spacing:2px}
+#bar i{font-style:normal;color:var(--r)}
+#view{flex:1;overflow:auto;padding:0 16px}
+.pn{display:none}.pn.on{display:block}
+.card{background:var(--p);border:1px solid var(--l);border-radius:10px;padding:12px;margin:0 0 12px;backdrop-filter:blur(8px)}
+.card h3{margin:0 0 8px;color:var(--c);font-size:11px;letter-spacing:2px}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.k{font-size:20px;color:#fff}.k small{display:block;font-size:10px;color:#6b8;margin-bottom:2px}
+.up{color:#3f9}.dn{color:var(--r)}
+#log{height:calc(100vh - 210px);overflow:auto;display:flex;flex-direction:column;gap:8px;padding:6px 2px}
+.m{max-width:84%;padding:8px 11px;border-radius:10px;white-space:pre-wrap;line-height:1.45}
+.u{align-self:flex-end;background:rgba(45,226,255,.12);border:1px solid rgba(45,226,255,.4)}
+.a{align-self:flex-start;background:rgba(255,46,61,.1);border:1px solid var(--l)}
+#in{display:flex;gap:8px;padding:10px 16px 16px}
+#in input{flex:1;background:var(--p);border:1px solid var(--l);color:#fff;padding:12px;border-radius:10px;font:inherit;outline:none}
+button.b{background:rgba(255,46,61,.15);border:1px solid var(--r);color:#fff;border-radius:10px;padding:0 14px;cursor:pointer;font:inherit}
+button.b.on{background:var(--r)}
+table{width:100%;border-collapse:collapse}td,th{padding:4px 6px;border-bottom:1px solid rgba(255,255,255,.06);text-align:left;font-size:12px}
+select,input.t{background:#0b1020;color:#fff;border:1px solid var(--l);padding:8px;border-radius:8px;font:inherit;width:100%;margin:4px 0}
+#lg{position:fixed;inset:0;z-index:9;background:var(--bg);display:none;align-items:center;justify-content:center;flex-direction:column;gap:10px}
+@media(max-width:600px){#side{width:52px}#main{left:52px}.m{max-width:94%}}
+</style></head><body>
+<canvas id="bg"></canvas>
+<div id="lg"><div style="color:var(--r);letter-spacing:6px;font-size:18px">ULTRON</div><div>Open from the Telegram <b>🌐 Open Mainframe</b> button, or enter password</div>
+<input class="t" id="pw" type="password" style="width:240px"><button class="b" style="padding:10px 18px" onclick="login()">ENTER</button></div>
+<div id="side"><b>ULT</b>
+<button class="nv on" data-p="core">CORE</button><button class="nv" data-p="pnl">PNL</button>
+<button class="nv" data-p="brain">BRAIN</button><button class="nv" data-p="models">MODELS</button></div>
+<div id="main"><div id="bar"><span>ULTRON <i>//</i> MAINFRAME</span><span id="stat">LINKING…</span></div>
+<div id="view">
+<div class="pn on" id="p-core"><div id="log"></div></div>
+<div class="pn" id="p-pnl"><div class="g" id="kp"></div><div class="card"><h3>EQUITY CURVE</h3><canvas id="eq" height="150" style="width:100%"></canvas></div><div class="card"><h3>TODAY</h3><pre id="today" style="margin:0;white-space:pre-wrap"></pre></div></div>
+<div class="pn" id="p-brain"><div class="card"><h3>TOP SETUPS</h3><table id="ld"></table></div><div class="card"><h3>SESSIONS</h3><table id="ss"></table></div><div class="card"><h3>SELF-LEARNED LESSONS</h3><div id="ls"></div></div><div class="card"><h3>RECENT DECISIONS</h3><div id="dc"></div></div></div>
+<div class="pn" id="p-models"><div class="card"><h3>BRAIN ROUTING</h3>
+<select id="mode"><option value="auto">AUTO: Gemini 3.5 → fallbacks → my PC</option><option value="gemini">GEMINI ONLY</option><option value="local">MY PC FIRST (local / abliterated)</option></select>
+<div id="lstat" style="margin:6px 0;color:#6b8"></div>
+<input class="t" id="lurl" placeholder="Direct URL (tunnel) e.g. https://x.trycloudflare.com/v1 — optional if using local_agent.py">
+<input class="t" id="lmod" placeholder="Local model name (blank = first one found)"><button class="b" style="padding:10px 16px" onclick="saveM()">SAVE</button></div></div>
+</div>
+<div id="in"><button class="b" id="mic">🎙</button><input id="q" placeholder="Talk to Ultron…" autocomplete="off"><button class="b on" id="vo">VOICE</button><button class="b" id="go">SEND</button></div></div>
+<script>
+const $=s=>document.querySelector(s),H=[];let busy=0,voice=1,S={};
+const api=(u,b)=>fetch(u,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{}).then(r=>{if(r.status==401){$('#lg').style.display='flex';throw 0}return r.json()});
+async function login(){const r=await fetch('/mf/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('#pw').value})});if(r.ok){$('#lg').style.display='none';poll()}}
+document.querySelectorAll('.nv').forEach(b=>b.onclick=()=>{document.querySelectorAll('.nv,.pn').forEach(e=>e.classList.remove('on'));b.classList.add('on');$('#p-'+b.dataset.p).classList.add('on');draw()});
+const f=(n,d=2)=>n==null?'—':(+n).toLocaleString(undefined,{maximumFractionDigits:d});
+const cl=n=>n>0?'up':n<0?'dn':'';
+async function poll(){try{S=await api('/mf/api/state');render()}catch(e){}}
+function render(){const s=S.status||{};$('#stat').textContent=(s.running?'ENGINE ● LIVE':'ENGINE ○ IDLE')+'  |  '+(S.local?.relay?'PC ●':'PC ○')+'  |  '+S.mode.toUpperCase();
+$('#kp').innerHTML=[['BALANCE',s.account_balance],['DAILY P/L',s.daily_realized_pnl,1],['UNREALIZED',s.unrealized_pnl,1],['TOTAL P/L',s.total_pnl,1],['SYMBOL',s.symbol,0,1],['POSITION',s.position,0,1],['PRICE',s.last_price],['WIN RATE',S.trades?(100*S.wins/S.trades).toFixed(1)+'%':'—',0,1]].map(([a,v,c,t])=>`<div class="card"><div class="k"><small>${a}</small><span class="${c?cl(v):''}">${t?(v??'—'):f(v)}</span></div></div>`).join('');
+$('#today').textContent=S.today||'';
+$('#ld').innerHTML='<tr><th>SETUP</th><th>MKT</th><th>TF</th><th>N</th><th>SCORE</th></tr>'+(S.leaders||[]).map(x=>`<tr><td>${x.mode}</td><td>${x.symbol}</td><td>${x.tf}</td><td>${x.n}</td><td class="${cl(x.score)}">${f(x.score)}</td></tr>`).join('');
+$('#ss').innerHTML='<tr><th>WINDOW</th><th>VERDICT</th><th>N</th><th>EXP R</th></tr>'+(S.sessions||[]).map(x=>`<tr><td>${x.label}</td><td>${x.verdict}</td><td>${x.n}</td><td class="${cl(x.exp_r)}">${f(x.exp_r)}</td></tr>`).join('');
+$('#ls').innerHTML=(S.lessons||[]).map(x=>'▸ '+x.t).join('<br>')||'Learning starts after ~5 closed trades.';
+$('#dc').innerHTML=(S.decisions||[]).map(x=>`<div>${x.kind}: ${x.detail}</div>`).join('');
+$('#mode').value=S.mode;$('#lstat').textContent='PC relay: '+(S.local?.relay?'ONLINE ('+(S.local.models||[]).slice(0,3).join(', ')+')':'offline')+' · Gemini key: '+(S.gemini?'ok':'MISSING');draw()}
+function saveM(){api('/mf/api/model',{mode:$('#mode').value,local_url:$('#lurl').value,local_model:$('#lmod').value}).then(poll)}
+$('#mode').onchange=saveM;
+function say(t,r){const d=document.createElement('div');d.className='m '+r;d.textContent=t;$('#log').append(d);$('#log').scrollTop=1e9;return d}
+function speak(t){if(!voice||!window.speechSynthesis)return;speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t.replace(/[*_`#]/g,'').slice(0,600));u.pitch=.35;u.rate=.95;u.onstart=()=>busy=2;u.onend=()=>busy=0;speechSynthesis.speak(u)}
+async function send(){const t=$('#q').value.trim();if(!t)return;$('#q').value='';say(t,'u');H.push({r:'u',t});busy=1;const w=say('…','a');
+try{const r=await api('/mf/api/chat',{message:t,history:H});w.textContent=r.reply||'(no reply)';if(r.actions?.length)w.textContent+='\n\n⚡ Suggested (run in Telegram): '+r.actions.join(' ; ');H.push({r:'a',t:r.reply});busy=0;speak(r.reply)}catch(e){w.textContent='Link error.';busy=0}}
+$('#go').onclick=send;$('#q').onkeydown=e=>e.key=='Enter'&&send();$('#vo').onclick=e=>{voice=!voice;e.target.classList.toggle('on',!!voice);if(!voice)speechSynthesis.cancel()};
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(SR){const rc=new SR();rc.onresult=e=>{$('#q').value=e.results[0][0].transcript;send()};rc.onend=()=>$('#mic').classList.remove('on');$('#mic').onclick=()=>{$('#mic').classList.add('on');rc.start()}}else $('#mic').style.display='none';
+function draw(){const c=$('#eq');if(!c||!c.offsetWidth)return;c.width=c.offsetWidth;const x=c.getContext('2d'),e=S.equity||[];x.clearRect(0,0,c.width,150);if(e.length<2)return;const mn=Math.min(...e,0),mx=Math.max(...e,0)||1,y=v=>140-(v-mn)/(mx-mn||1)*130;x.strokeStyle='#2de2ff';x.lineWidth=2;x.beginPath();e.forEach((v,i)=>x[i?'lineTo':'moveTo'](i/(e.length-1)*c.width,y(v)));x.stroke();x.strokeStyle='rgba(255,46,61,.5)';x.beginPath();x.moveTo(0,y(0));x.lineTo(c.width,y(0));x.stroke()}
+// neural singularity cloud
+const bg=$('#bg'),g=bg.getContext('2d');let W,Hh,P=[];function rs(){W=bg.width=innerWidth;Hh=bg.height=innerHeight}rs();onresize=rs;
+for(let i=0;i<260;i++){const a=Math.acos(2*Math.random()-1),b=Math.random()*6.283,r=.85+Math.random()*.3;P.push([r*Math.sin(a)*Math.cos(b),r*Math.cos(a),r*Math.sin(a)*Math.sin(b)])}
+let t=0;function loop(){t+=.004+busy*.006;g.fillStyle='rgba(5,7,13,.28)';g.fillRect(0,0,W,Hh);const R=Math.min(W,Hh)*(.22+.03*Math.sin(t*3)*(busy?1.5:.3)),cx=W/2+30,cy=Hh*.4,ca=Math.cos(t),sa=Math.sin(t);
+const pr=P.map(([x,y,z])=>{const X=x*ca-z*sa,Z=x*sa+z*ca,s=1/(1.8-Z*.5);return[cx+X*R*s*1.6,cy+y*R*s*1.6,s,Z]});
+for(let i=0;i<pr.length;i+=1){const a=pr[i];for(let j=i+1;j<Math.min(i+7,pr.length);j++){const b=pr[j],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(d<R*.34){g.strokeStyle=`rgba(${busy?255:45},${busy?46:226},${busy?61:255},${.22-d/R*.6})`;g.beginPath();g.moveTo(a[0],a[1]);g.lineTo(b[0],b[1]);g.stroke()}}}
+pr.forEach(([x,y,s,z],i)=>{g.fillStyle=i%9?`rgba(45,226,255,${.35+z*.3})`:'rgba(255,46,61,.9)';g.beginPath();g.arc(x,y,1.2+s*1.4,0,7);g.fill()});
+const gr=g.createRadialGradient(cx,cy,0,cx,cy,R*.5);gr.addColorStop(0,busy?'rgba(255,46,61,.5)':'rgba(255,46,61,.22)');gr.addColorStop(1,'rgba(255,46,61,0)');g.fillStyle=gr;g.fillRect(cx-R,cy-R,R*2,R*2);requestAnimationFrame(loop)}loop();
+say('Mainframe online. Speak or type — I can see your book, your brain stats, and what I\'ve learned so far.','a');poll();setInterval(poll,4000);
+</script></body></html>
