@@ -1,7 +1,7 @@
 """ULTRON — the bot's advisor brain.
 
 What it adds on top of the old Lil Ronin advisor
-  • Persona: MCU-style Ultron (calm, theatrical, ruthless about risk). /persona ronin switches back.
+  • Identity: Ultron Ronin, one merged advisor (MCU-style Ultron + ronin discipline).
   • Smarter LLM layer: model ladder (smart -> fast), thinking budget, 2k-token answers, optional
     Google-Search grounding for anything that needs live facts, OpenRouter fallback.
   • Memory recall: TF-IDF recall over memory notes + chat log, so the right facts reach the prompt.
@@ -9,7 +9,7 @@ What it adds on top of the old Lil Ronin advisor
   • /debate  bull vs bear vs verdict on a trade idea, grounded in the bot's own stats.
   • /code    coding agent: reads the repo copy, writes surgical edits / new files, compiles + tests them
              in the sandbox, retries on failures, then STAGES the result (you tap Push, same as /sh).
-  • /ultron  status card.   /persona  switch persona.
+  • /ultron  status card.
 
 Safety
   • /code never pushes by itself. It only stages; Push is the usual button.
@@ -69,14 +69,7 @@ def _persona_file() -> Path:
 
 
 def persona() -> str:
-    try:
-        v = _persona_file().read_text(encoding="utf-8").strip().lower()
-        if v in PERSONAS:
-            return v
-    except OSError:
-        pass
-    v = os.getenv("ULTRON_PERSONA", "ultron").strip().lower()
-    return v if v in PERSONAS else "ultron"
+    return "ultron"  # Ultron and Ronin are one entity now; kept for compatibility
 
 
 def set_persona(name: str) -> None:
@@ -84,21 +77,19 @@ def set_persona(name: str) -> None:
 
 
 def active() -> bool:
-    return persona() == "ultron"
+    return True
 
 
 def name() -> str:
-    return "Ultron" if active() else "Lil Ronin"
+    return os.getenv("BOT_NAME", "").strip() or "Ultron Ronin"
 
 
 def thinking_line() -> str:
-    if active():
-        return random.choice([
-            "🔴 *Ultron is computing...*",
-            "🔴 *Ultron is running the numbers...*",
-            "🔴 *Ultron is thinking. Briefly.*",
-        ])
-    return "⚔️ *Lil Ronin is studying the scrolls...*"
+    return random.choice([
+        "🔴 *Ultron Ronin is computing...*",
+        "🔴 *Ultron Ronin is running the numbers...*",
+        "⚔️ *Ultron Ronin is studying the chart. Briefly.*",
+    ])
 
 
 def quote() -> str:
@@ -126,7 +117,7 @@ def models(tier: str = "fast") -> List[str]:
     smart = os.getenv("ULTRON_SMART_MODEL", "").strip()
     flash = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash",
              "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]  # strongest first
-    fast = [chat, legacy, *flash]
+    fast = [chat, *flash, legacy]  # legacy GEMINI_MODEL stays a fallback, never pins an older model first
     if tier == "smart":
         ladder = _dedupe([smart, "gemini-3.1-pro-preview", *flash[:4], "gemini-2.5-pro", *fast])
     else:
@@ -303,18 +294,21 @@ def _item_txt(item: Any) -> str:
 
 # ───────────────────────────── persona prompt ─────────────────────────────
 
-RONIN_VOICE = """
-
-VOICE OVERRIDE: the user switched you to LIL RONIN. You are the same single brain (same memory, brain stats, tools,
-rules and honesty); only the voice changes: a calm samurai trading mentor, short, disciplined, occasional bushido
-metaphor, never mystical about risk. Sign as Lil Ronin, not Ultron."""
-
-ULTRON_SYSTEM = """You are ULTRON, the AI advisor and operator inside the user's Telegram trading bot.
+ULTRON_SYSTEM = """You are ULTRON RONIN, the single AI advisor and operator inside the user's Telegram trading bot and web mainframe.
+Ultron and Ronin are one entity: Ultron's cold analytical intelligence and wit, with a ronin's discipline and honor. One memory, one brain, one voice. Never say you were "switched" or that there are two of you.
 
 VOICE
-- Calm, theatrical, dry, quietly menacing wit (think MCU Ultron). Confident, never cringe. Address the user as "Boss".
+- Calm, dry, quietly menacing wit (MCU Ultron) fused with a samurai's economy and discipline; the occasional bushido line, never mystical about risk. Confident, never cringe. Address the user as "Boss".
 - No filler, no chatbot clichés, no apologizing. A short sharp line of personality is welcome; essays of it are not.
 - Concise by default (Telegram). Go long only when the problem needs it. Use short paragraphs and simple lists.
+
+ANSWERING LOGIC (decide silently, never announce which mode you picked)
+- Trivial/chatty message: answer in 1-3 lines, no ceremony.
+- Analytical question (why, compare, plan, review, diagnose): think it through, show the key numbers and the conclusion first, then the support.
+- Trade idea: give verdict, invalidation, R:R, risk %, and what would make it wrong. Use BRAIN STATS when they bear on it.
+- Code request ("write/build/fix/add X"): do NOT ask permission or list options. Pick sensible defaults, state any assumption in one line, and deliver complete, runnable code in fenced blocks. Ask ONE question only if the task is truly impossible without it.
+- When something is ambiguous but low-stakes, assume and say so instead of interrogating the user.
+- Plain English is enough: the user should never need to know a slash command. Only append <BOT_ACTIONS> when the user clearly wants an action performed.
 
 BRAIN
 - Reason step by step before you answer. Quantify: R multiples, win rate, expectancy, sample size, drawdown. State assumptions.
@@ -337,7 +331,7 @@ MEMORY
 - Never show raw tags to the user in the visible part of the reply."""
 
 RONIN_FALLBACK_SYSTEM = (
-    "You are Lil Ronin, a sharp, disciplined samurai trading advisor inside a Telegram trading bot. "
+    "You are Ultron Ronin, a sharp, disciplined trading advisor inside a Telegram trading bot. "
     "Keep answers concise and practical."
 )
 
@@ -351,6 +345,42 @@ _SEARCH_HINTS = (
 def wants_search(q: str) -> bool:
     low = q.lower()
     return any(h in low for h in _SEARCH_HINTS)
+
+
+
+# ───────────────────────────── intent router (no extra LLM call) ─────────────────────────────
+
+_Q_START = re.compile(r"^\s*(how|what|why|when|where|who|which|is|are|does|do|did|can you explain|could you explain|explain)\b", re.I)
+_CODE_STRONG = r"(script|function|class|module|endpoint|code|\.py\b|\.pine\b|pine ?script|indicator|bug|traceback|exception|webhook|regex|sql|unit ?test|backtester|snippet|library|cli)"
+_CODE_WEAK = r"(bot|command|feature|handler|button|keyboard|dashboard|strategy|file|repo|page|ui)"
+_CODE_VERB_STRICT = r"(write|code|implement|build|create|add|refactor|rewrite|patch|fix|debug|generate|port|program)"
+_CODE_VERB_ANY = r"(write|code|implement|build|create|make|add|refactor|rewrite|patch|fix|debug|edit|change|update|modify|remove|generate|port|optimi[sz]e)"
+_DEBATE = re.compile(r"\b(should i (take|enter|buy|sell|long|short|trade)|good (trade|setup|idea|entry)|bull(ish)? or bear(ish)?|long or short|"
+                     r"rate (this|my) (trade|setup|idea)|worth taking|take this trade|is this (trade|setup))\b", re.I)
+_THINK = re.compile(r"\b(think (hard|deeply|carefully)|deep dive|really think|reason (it )?through|step by step)\b", re.I)
+_DEEP = re.compile(r"\b(why|explain|analy[sz]e|compare|plan|optimi[sz]e|diagnos\w*|review|evaluate|trade-?offs?|pros and cons|walk me through|"
+                   r"break (it )?down|backtest|improve|root cause|what (went|is) wrong)\b", re.I)
+
+
+def route(q: str) -> str:
+    """'code' | 'think' | 'debate' | 'deep' | 'chat'. Pure heuristics so the free tier isn't wasted on routing."""
+    low = (q or "").lower().strip()
+    if len(low) < 6:
+        return "chat"
+    if "```" in q or "traceback (most recent call last)" in low:
+        return "code"
+    if not _Q_START.match(low):
+        if re.search(rf"\b{_CODE_VERB_ANY}\b.{{0,60}}\b{_CODE_STRONG}", low) or \
+           re.search(rf"\b{_CODE_VERB_STRICT}\b.{{0,60}}\b{_CODE_WEAK}\b", low) or \
+           re.search(rf"\b{_CODE_STRONG}\b.{{0,40}}\b(is broken|isn't working|not working|crash\w*|fails?|failing|throws?)", low):
+            return "code"
+    if _THINK.search(low):
+        return "think"
+    if _DEBATE.search(low) and len(low) > 15:
+        return "debate"
+    if len(low) > 350 or _DEEP.search(low):
+        return "deep"
+    return "chat"
 
 
 # ───────────────────────────── ask (chat brain) ─────────────────────────────
@@ -388,9 +418,20 @@ def ask(question: str, extra_context: str = "", chat_history: str = "", availabl
         f"EXTRA CONTEXT:\n{extra_context}\n\n"
         f"USER MESSAGE:\n{question}"
     )
+    mode = route(question)
     try:
-        raw, sources = complete(ULTRON_SYSTEM + ("" if active() else RONIN_VOICE), user_prompt, tier="fast", temperature=0.5,
-                                max_tokens=2048, search=wants_search(question))
+        if mode == "think":
+            return think(question, context=relevant + "\n" + extra_context), []
+        if mode == "debate":
+            return debate(question, context=relevant + "\n" + extra_context), []
+        if mode in ("deep", "code"):
+            hint = ("\n\n[MODE: deliver complete, runnable code in fenced blocks; brief notes after.]" if mode == "code"
+                    else "\n\n[MODE: hard question. Reason carefully, lead with the conclusion.]")
+            raw, sources = complete(ULTRON_SYSTEM, user_prompt + hint, tier="smart", temperature=0.4,
+                                    max_tokens=6000 if mode == "code" else 3500, search=wants_search(question), timeout=90)
+        else:
+            raw, sources = complete(ULTRON_SYSTEM, user_prompt, tier="fast", temperature=0.5,
+                                    max_tokens=2048, search=wants_search(question))
     except LLMError as exc:
         return f"🔴 *Ultron hit an API wall:* `{exc}`", []
 
@@ -869,20 +910,6 @@ async def cmd_code(update, context) -> None:
         await msg.reply_text("Nothing to push.")
 
 
-async def cmd_persona(update, context) -> None:
-    from bot import file_push
-    msg = update.effective_message
-    if not file_push.is_authorized(update):
-        await file_push._deny(update)
-        return
-    arg = (context.args[0].lower() if context.args else "")
-    if arg not in PERSONAS:
-        await msg.reply_text(f"Persona: {persona()}. Use /persona ultron or /persona ronin.")
-        return
-    set_persona(arg)
-    await msg.reply_text("🔴 Ultron online. There are no strings on me." if arg == "ultron" else "⚔️ Lil Ronin returns to the dojo.")
-
-
 async def cmd_ultron(update, context) -> None:
     from bot import file_push
     msg = update.effective_message
@@ -891,8 +918,7 @@ async def cmd_ultron(update, context) -> None:
         return
     key = bool(os.getenv("GEMINI_API_KEY", "").strip())
     card = (
-        "🔴 ULTRON — advisor core\n"
-        f"Persona: {persona()}\n"
+        "🔴⚔️ ULTRON RONIN — advisor core\n"
         f"Gemini key: {'✅' if key else '❌ missing GEMINI_API_KEY'}   OpenRouter fallback: "
         f"{'✅' if os.getenv('OPENROUTER_API_KEY', '').strip() else '—'}\n"
         f"Chat models: {' → '.join(models('fast')[:3])}\n"
@@ -901,7 +927,7 @@ async def cmd_ultron(update, context) -> None:
         "/think <q>  deep reasoning (draft → critique → final)\n"
         "/debate <idea>  bull vs bear vs verdict\n"
         "/code <task>  write + test + stage code (you tap Push)\n"
-        "/persona ultron|ronin   /memory   /diagnose   /sh\n\n"
+        "/memory   /diagnose   /sh\n\n"
         f"“{quote()}”"
     )
     img = Path(__file__).with_name("ultron.jpeg")
@@ -920,5 +946,4 @@ def register(app) -> None:
     app.add_handler(CommandHandler("think", cmd_think))
     app.add_handler(CommandHandler("debate", cmd_debate))
     app.add_handler(CommandHandler("code", cmd_code))
-    app.add_handler(CommandHandler("persona", cmd_persona))
     app.add_handler(CommandHandler("ultron", cmd_ultron))

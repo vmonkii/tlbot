@@ -1021,7 +1021,7 @@ class TelegramTradingBot:
     async def _send_ronin_reply(self, update, reply: str) -> None:
 
         gif_path = Path("bot/samurai.gif")
-        if gif_path.exists() and not ultron.active():
+        if gif_path.exists():
             try:
                 with gif_path.open("rb") as f:
                     if len(reply) <= 1000:
@@ -1061,11 +1061,13 @@ class TelegramTradingBot:
         if txt in (QUICK_DASHBOARD, QUICK_STATUS, QUICK_RUN, QUICK_STOP, QUICK_MENU, "📊 Dashboard", "📈 Status", "▶️ Run", "⏹️ Stop", "Dashboard", "Status", "Run", "Stop", "Menu"):
             context.user_data["ronin_chat_active"] = False
             return
-        _low = txt.lower()
-        _code_verbs = ("fix", "patch", "update", "edit", "change", "modify", "remove", "stop", "make it", "add a ", "add new")
-        _code_targets = (".py", "telegram", "advisor", "broker", "strategy", "gif", "photo", "popup", "pop up", "button", "keyboard", "code", "bug", "error", "command")
-        if any(v in _low for v in _code_verbs) and any(t in _low for t in _code_targets):
-            await self._route_fix(update, context, txt)
+        if ultron.route(txt) == "code":
+            from bot import shell
+            if shell.enabled():  # sandboxed write -> compile -> test -> stage (never pushes; you tap Push)
+                context.args = txt.split()
+                await ultron.cmd_code(update, context)
+            else:                # sandbox off: fall back to the GitHub patch proposal flow
+                await self._route_fix(update, context, txt)
             return
         await self._run_ronin_question(update, context, txt)
     async def _propose_fix_ui(self, update, context, instruction: str) -> None:
@@ -1086,7 +1088,7 @@ class TelegramTradingBot:
             ]
         ])
         msg = (
-            f"⚔️ *LIL RONIN SELF-PATCH READY*\n\n"
+            f"⚔️ *ULTRON RONIN SELF-PATCH READY*\n\n"
             f"• *File:* `{patch['file_path']}`\n"
             f"• *Syntax Check:* `PASSED ✅`\n"
             f"• *Fix:* {patch['summary']}\n\n"
@@ -1154,7 +1156,7 @@ class TelegramTradingBot:
         core_lines = [f"• {_fmt(c)}" for c in mem.get("core_profile", [])] or ["• (None locked yet)"]
         note_lines = [f"• {_fmt(n)}" for n in mem.get("notes", [])] or ["• (No active notes yet)"]
         msg = (
-            "🧠 *LIL RONIN MEMORY BANK*\n\n"
+            "🧠 *ULTRON RONIN MEMORY BANK*\n\n"
             "*Locked Core Profile (Permanent):*\n" + "\n".join(core_lines) + "\n\n"
             "*Active Learning Notes (Auto-pruned):*\n" + "\n".join(note_lines)
         )
@@ -2168,7 +2170,7 @@ class TelegramTradingBot:
             "<code>/think &lt;q&gt;</code> - deep reasoning (draft → critique → final)\n"
             "<code>/debate &lt;trade idea&gt;</code> - bull vs bear vs verdict\n"
             "<code>/code &lt;task&gt;</code> - writes, compiles + tests code, stages it for Push\n"
-            "<code>/ultron</code> status  ·  <code>/persona ultron|ronin</code>\n"
+            "<code>/ultron</code> status  ·  \n"
             "<code>/setsymbol &lt;SYMBOL&gt; [qty]</code> - set the symbol manually\n\n"
             "⚡ <b>AllOut</b> (every strategy × market × timeframe)\n"
             "Fires real orders on whichever account is <b>active</b>: demo or live. Switch with /accounts. "

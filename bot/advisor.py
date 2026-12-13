@@ -49,7 +49,7 @@ def _default_memory() -> Dict[str, Any]:
     return {
         "core_profile": [
             "User runs the vmonkii/tlbot Telegram trading bot deployed on Render.",
-            "User prefers a concise, loyal cartoon samurai advisor persona named Lil Ronin.",
+            "User wants one unified advisor, Ultron Ronin: Ultron\'s analytical brain with a ronin\'s discipline.",
             "User timezone is America/Phoenix (MST, UTC-7).",
             "Never trigger /live or /allout automatically; /run activates trading.",
         ],
@@ -245,13 +245,13 @@ def format_clean_brain_report() -> str:
     mem = load_memory()
 
     lines: List[str] = [
-        "🧠 *LIL RONIN — CLEAN BRAIN OVERVIEW*",
+        "🧠 *ULTRON RONIN — CLEAN BRAIN OVERVIEW*",
         "",
         "*1. What Each Brain Module Does*",
         "• *Brain Ledger:* Logs every closed trade, R-multiple, and PnL.",
         "• *Bandit / Arm Selector:* Weights setups that win and throttles cold setups.",
         "• *Session Tracker:* Tracks performance across Asia, London, and NY hours.",
-        "• *Lil Ronin Memory:* Locks core identity/rules & auto-prunes stale notes.",
+        "• *Ultron Ronin Memory:* Locks core identity/rules & auto-prunes stale notes.",
         "",
     ]
 
@@ -381,7 +381,7 @@ def build_daily_reset_review() -> str:
 
     if not sample:
         return (
-            "🗡️ *Lil Ronin — Daily Market Reset Journal (22:05 UTC)*\n"
+            "🗡️ *Ultron Ronin — Daily Market Reset Journal (22:05 UTC)*\n"
             "No trades recorded yet for this cycle. Blade stays sharp and ready."
         )
 
@@ -401,7 +401,7 @@ def build_daily_reset_review() -> str:
     best = max(setup_r.items(), key=lambda x: x[1]) if setup_r else ("None", 0.0)
     worst = min(setup_r.items(), key=lambda x: x[1]) if setup_r else ("None", 0.0)
     return (
-        f"🗡️ *Lil Ronin — Daily Reset Review ({label})*\n"
+        f"🗡️ *Ultron Ronin — Daily Reset Review ({label})*\n"
         f"• *Overview:* `{len(sample)}` trades (`{wins}W / {losses}L`) | Net `{net_r:+.2f}R`\n"
         f"• *Strongest Setup:* `{best[0]}` (`{best[1]:+.2f}R`)\n"
         f"• *Weakest Setup:* `{worst[0]}` (`{worst[1]:+.2f}R`)\n"
@@ -409,7 +409,7 @@ def build_daily_reset_review() -> str:
     )
 
 def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", available_cmds: str = "", **kwargs):
-    try:  # Ultron persona is the default brain; /persona ronin switches back to the legacy path below
+    try:  # merged Ultron Ronin brain; legacy path below is only an exception fallback
         from bot import ultron as _ultron
         if True:  # one shared brain: Ronin is a voice on top of Ultron's brain
             return _ultron.ask(question, extra_context=extra_context, chat_history=chat_history,
@@ -434,7 +434,7 @@ def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", a
     notes_str = "\n".join(f"- {_item_txt(n)}" for n in mem.get("notes", [])) or "- (none yet)"
 
     system_prompt = (
-        "You are Lil Ronin, a sharp, disciplined samurai trading advisor inside a Telegram trading bot. "
+        "You are Ultron Ronin, a sharp, disciplined samurai trading advisor inside a Telegram trading bot. "
         "Keep answers concise, practical, and tailored to the user. "
         "If the user reveals lasting facts about who they are, their trading rules, schedule, or preferences, "
         'append a tag at the very end in the format: <MEMORY_LEARN imp="3" core="false">fact</MEMORY_LEARN> '
@@ -521,7 +521,7 @@ def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", a
 
     if not raw_reply:
         err_detail = "; ".join(errors) if errors else "Missing GEMINI_API_KEY"
-        return f"⚔️ *Lil Ronin hit a temporary API block:* `{err_detail}`", []
+        return f"⚔️ *Ultron Ronin hit a temporary API block:* `{err_detail}`", []
 
     saver = globals().get("record_learning") or globals().get("update_memory")
     for m in _re.finditer(r'<MEMORY_LEARN\s+imp="(\d+)"\s+core="(true|false)">(.*?)</MEMORY_LEARN>', raw_reply, flags=_re.DOTALL | _re.IGNORECASE):
@@ -629,7 +629,7 @@ def propose_github_fix(instruction: str, file_path: str = "", chat_history: str 
     numbered = "\n".join(f"{i+1}: {line}" for i, line in enumerate(orig_lines))
 
     sys_p = (
-        "You are Lil Ronin, an expert Python engineer maintaining a Telegram trading bot. "
+        "You are Ultron Ronin, an expert Python engineer maintaining a Telegram trading bot. "
         "The user may write casually with typos, shorthand, or incomplete sentences—use RECENT CHAT HISTORY to understand their exact goal. "
         "Note: Telegram bots cannot pull new image files from the user's local PC; if they ask to change when a photo/GIF shows, modify the existing samurai.gif sending logic in code. "
         "Return ONLY valid JSON with exact keys: "
@@ -724,7 +724,7 @@ def commit_github_fix(patch: dict) -> str:
         f"/repos/{repo}/contents/{file_path}",
         method="PUT",
         payload={
-            "message": f"Lil Ronin self-patch: {patch['summary'][:72]}",
+            "message": f"Ultron Ronin self-patch: {patch['summary'][:72]}",
             "content": b64_content,
             "sha": patch["sha"],
         },
