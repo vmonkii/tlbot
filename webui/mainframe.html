@@ -1,5 +1,5 @@
 <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>ULTRON // MAINFRAME</title><style>
+<title>ULTRON RONIN // MAINFRAME</title><style>
 :root{--r:#ff2e3d;--c:#2de2ff;--bg:#05070d;--p:rgba(12,16,28,.72);--l:rgba(255,46,61,.35)}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:#cfe8ff;font:13px 'Courier New',monospace;overflow:hidden;height:100vh}
 canvas#bg{position:fixed;inset:0;width:100%;height:100%}
@@ -33,10 +33,10 @@ select,input.t{background:#0b1020;color:#fff;border:1px solid var(--l);padding:8
 <canvas id="bg"></canvas>
 <div id="lg"><div style="color:var(--r);letter-spacing:6px;font-size:18px">ULTRON</div><div>Open from the Telegram <b>🌐 Open Mainframe</b> button, or enter password</div>
 <input class="t" id="pw" type="password" style="width:240px"><button class="b" style="padding:10px 18px" onclick="login()">ENTER</button></div>
-<div id="side"><b>ULT</b>
+<div id="side"><b>U/R</b>
 <button class="nv on" data-p="core">CORE</button><button class="nv" data-p="pnl">PNL</button>
 <button class="nv" data-p="brain">BRAIN</button><button class="nv" data-p="models">MODELS</button></div>
-<div id="main"><div id="bar"><span>ULTRON <i>//</i> MAINFRAME</span><span id="stat">LINKING…</span></div>
+<div id="main"><div id="bar"><span>ULTRON RONIN <i>//</i> MAINFRAME</span><span id="stat">LINKING…</span></div>
 <div id="view">
 <div class="pn on" id="p-core"><div id="log"></div></div>
 <div class="pn" id="p-pnl"><div class="g" id="kp"></div><div class="card"><h3>EQUITY CURVE</h3><canvas id="eq" height="150" style="width:100%"></canvas></div><div class="card"><h3>TODAY</h3><pre id="today" style="margin:0;white-space:pre-wrap"></pre></div></div>
@@ -47,7 +47,7 @@ select,input.t{background:#0b1020;color:#fff;border:1px solid var(--l);padding:8
 <input class="t" id="lurl" placeholder="Direct URL (tunnel) e.g. https://x.trycloudflare.com/v1 — optional if using local_agent.py">
 <input class="t" id="lmod" placeholder="Local model name (blank = first one found)"><button class="b" style="padding:10px 16px" onclick="saveM()">SAVE</button></div></div>
 </div>
-<div id="in"><button class="b" id="mic">🎙</button><input id="q" placeholder="Talk to Ultron…" autocomplete="off"><button class="b on" id="vo">VOICE</button><button class="b" id="go">SEND</button></div></div>
+<div id="in"><button class="b" id="mic">🎙</button><input id="q" placeholder="Talk to Ultron Ronin…" autocomplete="off"><button class="b on" id="vo">VOICE</button><button class="b" id="go">SEND</button></div></div>
 <script>
 const $=s=>document.querySelector(s),H=[];let busy=0,voice=1,S={};
 const api=(u,b)=>fetch(u,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{}).then(r=>{if(r.status==401){$('#lg').style.display='flex';throw 0}return r.json()});
