@@ -1,0 +1,119 @@
+"""What a real partner would know before opening his mouth: the engine, the account, every setting,
+today's trades, what's working, what the brain decided lately. Read-only, never raises.
+
+(The old code called manager.get_status_summary(), which doesn't exist, so the advisor was blind.)
+"""
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+
+def _g(obj: Any, name: str, default: Any = None) -> Any:
+    try:
+        v = getattr(obj, name, default)
+        return default if v is None else v
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def _safe(fn, default: str = "") -> str:
+    try:
+        return fn() or default
+    except Exception:  # noqa: BLE001
+        log.debug("partner section failed", exc_info=True)
+        return default
+
+
+def _money(v: Any) -> str:
+    try:
+        return f"${float(v):,.2f}"
+    except Exception:  # noqa: BLE001
+        return "n/a"
+
+
+def _engine(manager: Any, uid: int) -> str:
+    s = manager.status(uid)
+    lines = [f"Engine: {'RUNNING' if _g(s, 'running', False) else 'stopped'}"
+             + (f" · mode {s.active_mode} {s.active_tf}s" if _g(s, "active_mode", "") else "")]
+    sym = _g(s, "symbol", "")
+    if sym:
+        lines.append(f"Symbol {sym}, last {_g(s, 'last_price', 'n/a')}, position {_g(s, 'position', 'flat')}"
+                     + (f" @ {s.entry_price}" if _g(s, "entry_price") else ""))
+    if _g(s, "stop_loss_price") or _g(s, "take_profit_price") or _g(s, "trailing_sl_price"):
+        lines.append(f"SL {_g(s, 'stop_loss_price', '-')} · TP {_g(s, 'take_profit_price', '-')} · "
+                     f"trail {_g(s, 'trailing_sl_price', '-')} · broker stop {_g(s, 'broker_stop_price', '-')}")
+    lines.append(f"Balance {_money(_g(s, 'account_balance'))} · equity {_money(_g(s, 'equity'))} · "
+                 f"unrealized {_money(_g(s, 'unrealized_pnl', 0))} · today realized {_money(_g(s, 'daily_realized_pnl', 0))} · "
+                 f"fees today {_money(_g(s, 'daily_fees', 0))} · trades {_g(s, 'trade_count', 0)}")
+    if _g(s, "last_exit_reason", ""):
+        lines.append(f"Last exit: {s.last_exit_reason}")
+    if _g(s, "skip_reason", ""):
+        lines.append(f"Last skip reason: {s.skip_reason}")
+    if _g(s, "fee_blocked", 0):
+        lines.append(f"Entries blocked by fees: {s.fee_blocked}")
+    if _g(s, "last_error", ""):
+        lines.append(f"LAST ERROR: {str(s.last_error)[:300]}")
+    return "\n".join(lines)
+
+
+def _settings(store: Any, brain: Any, uid: int) -> str:
+    cfg = store.get_user_config(uid)
+    st = brain.settings(uid)
+    out = []
+    if cfg:
+        s = cfg.strategy
+        daily = (f"{s.daily_loss_mode} {s.daily_loss_value}" if _g(s, "daily_loss_mode", "legacy") != "legacy"
+                 else f"${_g(s, 'max_daily_loss', 0)}")
+        out.append(f"Broker {_g(cfg, 'broker', '?')} · account {_g(cfg, 'account_id', 'not selected')} · "
+                   f"mode {_g(s, 'strategy_mode', '?')}")
+        out.append(f"Risk/trade {_g(s, 'risk_mode', '?')} {_g(s, 'risk_value', '')} · daily loss limit {daily} · "
+                   f"max trades {_g(s, 'max_trades_per_session', 0) or 'no limit'} · cooldown {_g(s, 'cooldown_seconds', 0)}s")
+        out.append(f"Trailing {_g(s, 'trailing_stop_points', 0)}pts, activation {_g(s, 'trailing_activation_points', 0)}, "
+                   f"lock-in {_g(s, 'trailing_lock_in_points', 0)} · SL/TP pts {_g(s, 'stop_loss_points', '?')}/{_g(s, 'take_profit_points', '?')}")
+    a = st.get("allout", {})
+    out.append(f"AllOut {'ARMED' if a.get('on') else 'off'} · exec {a.get('exec')} · style {a.get('style')} · min R:R {a.get('min_rr')} · "
+               f"trail {a.get('trail')} · slots {a.get('slots')} · tf(s) {a.get('timeframes')} · "
+               f"symbols {', '.join(a.get('symbols') or []) or 'broker catalog'} · "
+               f"setups {', '.join(a.get('setups') or []) or 'every setup'}")
+    out.append(f"Free options feed {'on' if st.get('auto_levels') else 'off'} · timezone {st.get('timezone') or 'auto (machine)'} · "
+               f"brain adapt {'on' if st.get('adapt', True) else 'off'}")
+    return "\n".join(out)
+
+
+def _brain(brain: Any, uid: int) -> str:
+    out = [brain.today_summary(uid)]
+    lb = brain.leaderboard(uid, limit=12)
+    if lb:
+        top = [f"{r['symbol']} {r['mode']} {r['tf']}s {r['exp_r']:+.2f}R n={r['n']}" for r in lb[:4]]
+        bad = [f"{r['symbol']} {r['mode']} {r['tf']}s {r['exp_r']:+.2f}R n={r['n']}" for r in lb[-3:] if r["exp_r"] < 0]
+        out.append("Best arms: " + "; ".join(top))
+        if bad:
+            out.append("Worst arms: " + "; ".join(bad))
+    sess = brain.session_report(uid)
+    flagged = [f"{r['label']} {r['verdict']} ({r['exp_r']:+.2f}R n={r['n']})" for r in sess if r["verdict"] != "neutral"]
+    if flagged:
+        out.append("Sessions: " + "; ".join(flagged))
+    dec = brain.decisions(uid, limit=6)
+    if dec:
+        ago = lambda t: f"{int((time.time() - t) / 60)}m ago"  # noqa: E731
+        out.append("Recent brain decisions: " + " | ".join(f"{d['kind']}: {str(d['detail'])[:90]} ({ago(d['ts'])})" for d in dec))
+    return "\n".join(out)
+
+
+def live_state(store: Any, manager: Any, uid: int) -> str:
+    """Compact, factual snapshot injected into every advisor call."""
+    from bot.brain import Brain
+    brain = Brain.for_store(store)
+    parts = [
+        ("ENGINE & ACCOUNT", _safe(lambda: _engine(manager, uid))),
+        ("CURRENT SETTINGS", _safe(lambda: _settings(store, brain, uid))),
+        ("BRAIN / PERFORMANCE", _safe(lambda: _brain(brain, uid))),
+    ]
+    body = "\n\n".join(f"[{t}]\n{b}" for t, b in parts if b)
+    if not body:
+        return ""
+    return ("LIVE BOT STATE (facts read just now; trust these over guesses; never invent numbers that are not here):\n" + body)

@@ -26,17 +26,29 @@ MINDS = {
         "Use the bot's trade stats. Name the habit, then one rule to fix it. Do not invent history.", False, False),
     "fraud investigator": (r"scam|legit|guarantee|signals? (group|seller)|prop firm|airdrop|\d+% (a|per) (day|week)",
         "List red flags, what evidence would prove the claim, and how to verify before sending money.", False, True),
+    "bot operator": (r"why (isn'?t|is(n'?t)?|did(n'?t)?|won'?t|aren'?t)|not (trading|entering|taking|firing|running)|no trades?|didn'?t (trade|enter|take)|"
+                     r"stuck|error|broken|skipp|blocked|status|running|stopped|slots?|timeframes?|setups?|armed",
+        "Diagnose from LIVE BOT STATE only: engine running or not, AllOut armed, exec target, skip reason, fee blocks, last error, "
+        "session/arm verdicts, daily loss limit hit, margin. Name the single most likely cause first, then the exact command that fixes it.", False, False),
+    "config reviewer": (r"risk|daily|slots?|trailing|settrailing|timeframes?|symbols?|rr\b|r:r|setups?|allout",
+        "Sanity-check the settings in LIVE BOT STATE against equity: risk per trade vs equity, daily loss vs risk x slots, "
+        "R:R after costs, trailing distance vs the symbol's ATR. Flag only real problems, one line each.", False, False),
     "strategy consultant": (r"strategy|backtest|improve|optimi[sz]e|edge|which mode|should i change",
         "Name the assumption behind the edge, how to test it on demo, and what result would reject it. "
         "Account for fees and overfitting.", False, False),
 }
+BROKER_ALIASES = {"NAS100": "NQ", "US100": "NQ", "USTEC": "NQ", "US30": "YM", "SPX500": "ES", "US500": "ES",
+                  "USOIL": "CL", "XAGUSD": "SI", "XAUUSD": "GC"}
 FUTURES = {"ES": "ES=F", "NQ": "NQ=F", "YM": "YM=F", "RTY": "RTY=F", "GC": "GC=F", "SI": "SI=F", "CL": "CL=F"}
 MICROS = {"MES": "ES", "MNQ": "NQ", "MYM": "YM", "M2K": "RTY", "MGC": "GC", "SIL": "SI", "MCL": "CL"}
 
 
 def yahoo_symbol(text: str) -> str:
     for word in re.findall(r"[A-Za-z0-9]{2,10}", text or ""):
-        w = re.sub(r"[FGHJKMNQUVXZ]\d{1,2}$", "", word.upper())  # MESZ6 -> MES
+        w = word.upper().removesuffix(".PRO")
+        if w in BROKER_ALIASES:
+            return FUTURES[BROKER_ALIASES[w]]
+        w = re.sub(r"[FGHJKMNQUVXZ]\d{1,2}$", "", w)  # MESZ6 -> MES
         root = MICROS.get(w, w)
         if root in FUTURES:
             return FUTURES[root]

@@ -24,6 +24,7 @@ from typing import Any
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
 from telegram.error import BadRequest, Conflict, NetworkError, TimedOut
 from telegram.ext import (
+    ApplicationHandlerStop,
     Application,
     CallbackQueryHandler,
     CommandHandler,
@@ -34,6 +35,8 @@ from telegram.ext import (
 
 from bot.account_report import report_error_hint, trade_locker_report
 from bot.allout import LiveConfirmationRequired, resolve_execution
+from bot import blocks as _blocks
+from types import SimpleNamespace as _NS
 from bot.brain import Brain
 from bot.models import SUPPORTED_STRATEGY_MODES
 from bot.brokers import BrokerApiError, create_broker_client, normalize_broker_name
@@ -801,6 +804,26 @@ def _paper_lines(snapshot: StatusSnapshot) -> list[str]:
     return lines
 
 
+class _Collector:
+    """Stands in for update.message while a block runs: swallows replies so one summary is sent instead."""
+    def __init__(self, real):
+        self._real = real
+        self.out: list[str] = []
+
+    async def reply_text(self, text=None, *a, **k):
+        self.out.append(str(text or ""))
+
+    reply_html = reply_markdown = reply_text
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+_BAD_LINE = re.compile(r"^(usage|use /stop|must|choose|enter|example|unknown|invalid|values must|target values|"
+                       r"trailing values|environment must|slots must|no broker|expired)|\bfailed\b|\berror\b|matches \d+ setups", re.I)
+RONIN_DEBOUNCE = float(os.getenv("RONIN_DEBOUNCE", "3.0"))   # seconds of quiet before a burst of messages is read as one
+
+
 class TelegramTradingBot:
     def __init__(self, token: str, store: UserConfigStore, manager: EngineManager) -> None:
         self._store = store
@@ -843,6 +866,7 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("status", self._status))
         self._app.add_handler(CommandHandler("ask", self._cmd_ask))
         self._app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_ronin_chat), group=10)
+        self._app.add_handler(MessageHandler(filters.TEXT & filters.COMMAND, self._on_command_block), group=-2)
         self._app.add_handler(CommandHandler("ronin", self._cmd_ronin))
         self._app.add_handler(CommandHandler("musashi", self._cmd_ronin))
         self._app.add_handler(CommandHandler("memory", self._cmd_memory))
@@ -909,7 +933,7 @@ class TelegramTradingBot:
         return base / "ronin_chat_log.json"
 
     def _append_chat_log(self, role: str, text: str) -> None:
-        clean = (text or "").strip()
+        clean = re.sub(r"(/setcreds\s+\w+\s+\S+\s+)\S+", r"\1•••", (text or "").strip())
         if not clean:
             return
         try:
@@ -918,8 +942,8 @@ class TelegramTradingBot:
             if not isinstance(items, list):
                 items = []
             ts = datetime.now(timezone.utc).strftime("%H:%M UTC")
-            items.append({"ts": ts, "role": role, "text": clean[:800]})
-            items = items[-40:]
+            items.append({"ts": ts, "role": role, "text": clean[:2500]})
+            items = items[-60:]
             p.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
         except Exception:
             pass
@@ -964,10 +988,10 @@ class TelegramTradingBot:
         await update.message.reply_text(ultron.thinking_line(), parse_mode="Markdown")
         extra = ""
         try:
-            if hasattr(self, "_manager") and hasattr(self._manager, "get_status_summary"):
-                extra = str(self._manager.get_status_summary())
+            from bot import partner
+            extra = await asyncio.to_thread(partner.live_state, self._store, self._manager, update.effective_user.id)
         except Exception:
-            pass
+            log.debug("live state unavailable", exc_info=True)
 
         try:
             config = self._store.get_user_config(update.effective_user.id)
@@ -1028,8 +1052,10 @@ class TelegramTradingBot:
         context.user_data["last_reply"] = reply
         if context.user_data.get("voice_mode") == "on":
             await media.speak(update.message, reply)
-        for command in to_approve[:3]:
-            await agent.offer(update, context, command, depth)
+        if len(to_approve) == 1:
+            await agent.offer(update, context, to_approve[0], depth)
+        elif to_approve:
+            await agent.offer_batch(update, context, to_approve, depth)
 
         report = context.user_data.pop("last_diagnosis", None)
         if report and depth < agent.MAX_STEPS:
@@ -1078,6 +1104,56 @@ class TelegramTradingBot:
         if txt in (QUICK_DASHBOARD, QUICK_STATUS, QUICK_RUN, QUICK_STOP, QUICK_MENU, "📊 Dashboard", "📈 Status", "▶️ Run", "⏹️ Stop", "Dashboard", "Status", "Run", "Stop", "Menu"):
             context.user_data["ronin_chat_active"] = False
             return
+        await self._queue_ronin_text(update, context, txt)
+
+    # ── burst handling: read everything first, then act once ──
+    async def _queue_ronin_text(self, update, context, txt: str) -> None:
+        uid = update.effective_user.id if update.effective_user else 0
+        bufs = self.__dict__.setdefault("_ronin_bufs", {})
+        buf = bufs.setdefault(uid, {"texts": [], "task": None, "update": None})
+        buf["texts"].append(txt)
+        buf["update"] = update
+        if buf["task"] and not buf["task"].done():
+            buf["task"].cancel()                       # still waiting: extend the window
+        buf["task"] = asyncio.create_task(self._flush_ronin_buf(uid, context))
+
+    async def _flush_ronin_buf(self, uid: int, context) -> None:
+        try:
+            await asyncio.sleep(RONIN_DEBOUNCE)
+        except asyncio.CancelledError:
+            return
+        buf = self._ronin_bufs.get(uid)
+        if not buf or not buf["texts"]:
+            return
+        texts, upd = buf["texts"], buf["update"]
+        buf["texts"], buf["task"] = [], None            # from here a new message starts a new burst
+        locks = self.__dict__.setdefault("_ronin_locks", {})
+        async with locks.setdefault(uid, asyncio.Lock()):
+            try:
+                await self._process_ronin_text(upd, context, "\n".join(texts))
+            except Exception:
+                log.exception("ronin burst failed")
+                try:
+                    await upd.message.reply_text("⚠️ That one failed internally. Nothing half-applied was hidden: check /showconfig.")
+                except Exception:
+                    pass
+
+    async def _on_command_block(self, update, context) -> None:
+        """A message that starts with '/' but carries several commands (pasted block): handle it whole."""
+        msg = update.message
+        if not msg or not msg.text or not file_push.is_authorized(update):
+            return
+        blk = _blocks.parse(msg.text, available=set(self._command_map()))
+        pending = bool(getattr(self, "_ronin_bufs", {}).get(update.effective_user.id, {}).get("texts"))
+        if len(blk.cmds) >= 2 or (pending and msg.text.startswith("/")):
+            await self._queue_ronin_text(update, context, msg.text)
+            raise ApplicationHandlerStop
+
+    async def _process_ronin_text(self, update, context, txt: str) -> None:
+        blk = _blocks.parse(txt, available=set(self._command_map()))
+        if blk.cmds and (txt.lstrip().startswith("/") or len(blk.cmds) >= 2) and file_push.is_authorized(update):
+            await self._run_block(update, context, blk)
+            return
         if ultron.route(txt) == "code":
             from bot import shell
             if shell.enabled():  # sandboxed write -> compile -> test -> stage (never pushes; you tap Push)
@@ -1087,6 +1163,58 @@ class TelegramTradingBot:
                 await self._route_fix(update, context, txt)
             return
         await self._run_ronin_question(update, context, txt)
+
+    async def _run_block(self, update, context, blk) -> None:
+        """Run every parsed command in order, no AI in the loop, one summary back."""
+        cmap = self._command_map()
+        quiet = _Collector(update.message)
+        shim = _NS(message=quiet, effective_message=quiet, callback_query=None,
+                   effective_user=update.effective_user, effective_chat=update.effective_chat)
+        rows, tap, allout_ok = [], [], False
+        for cmd in blk.cmds:
+            name, _, rest = cmd.lstrip("/").partition(" ")
+            name = name.lower()
+            if name in _blocks.NEEDS_TAP:
+                tap.append(cmd)
+                continue
+            fn = cmap.get(name)
+            if not callable(fn):
+                rows.append(("⚠️", cmd, "unknown command"))
+                continue
+            quiet.out.clear()
+            old_args = context.args
+            context.args = rest.split()
+            try:
+                await fn(shim, context)
+                txt = "\n".join(quiet.out)
+                paras = [p for p in re.split(r"\n\s*\n", re.sub(r"<[^>]+>", "", txt)) if p.strip()]
+                line = (paras[-1] if name == "allout" and paras else (txt.strip().splitlines() or [""])[0])
+                line = re.sub(r"\s+", " ", _html.unescape(line)).strip()[:120]
+                bad = bool(_BAD_LINE.search(line))
+                rows.append(("⚠️" if bad else "✅", _blocks.redact(cmd), line if (bad or name in ("allout", "timezone", "risk")) else ""))
+                allout_ok = allout_ok or (name == "allout" and not bad)
+            except Exception as exc:
+                log.exception("block command failed: %s", name)
+                rows.append(("⚠️", _blocks.redact(cmd), str(exc)[:120]))
+            finally:
+                context.args = old_args
+        lines = [f"⚔️ Block applied ({sum(r[0] == '✅' for r in rows)}/{len(rows)})"]
+        for icon, c, note in rows:
+            lines.append(f"{icon} {c}" + (f" — {note}" if note and note != c else ""))
+        if any("use /stop" in r[2].lower() for r in rows):
+            lines.append("\nEngine is running: /stop, then resend the block.")
+        await update.message.reply_text("\n".join(lines))
+        self._append_chat_log("MUSASHI", "\n".join(lines))
+        if allout_ok:
+            await self._allout_apply(update, [])        # one final snapshot with the buttons
+        if tap:
+            await agent.offer_batch(update, context, tap, 0)
+        if _blocks.wants_ai(blk.rest):
+            done = ", ".join(_blocks.redact(c) for c in blk.cmds)
+            await self._run_ronin_question(
+                update, context,
+                f"{blk.rest}\n\n[ALREADY EXECUTED, do not repeat: {done}]")
+
     async def _propose_fix_ui(self, update, context, instruction: str) -> None:
         if not file_push.is_authorized(update):
             await update.message.reply_text("🚫 Not authorized. Set TELEGRAM_CHAT_ID env var to your Telegram id.")

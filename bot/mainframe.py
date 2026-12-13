@@ -264,7 +264,9 @@ def make_app():
                          for h in (d.get("history") or [])[-10:])
         extra = ""
         try:
-            extra = str(_ctx["manager"].get_status_summary())
+            from bot import file_push, partner
+            uid = next(iter(sorted(file_push._allowed_ids())), 0)
+            extra = partner.live_state(_ctx["store"], _ctx["manager"], uid)
         except Exception:
             pass
         reply, actions = ultron.ask(q, extra_context="Web mainframe chat. Actions are NOT executed from web; "

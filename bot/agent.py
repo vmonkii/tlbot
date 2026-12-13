@@ -100,6 +100,28 @@ async def offer(update, context, command: str, depth: int) -> None:
     await update.message.reply_text(f"Musashi Ronin wants to run:\n\n{command}", reply_markup=kb)
 
 
+async def offer_batch(update, context, commands: list, depth: int) -> None:
+    """Several actions, ONE tap: lists them all, Run all / Cancel."""
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    if not file_push.is_authorized(update):
+        await update.message.reply_text("🚫 Not authorized to run actions.")
+        return
+    cmds = ["/" + c.strip().lstrip("/") for c in commands if c and c.strip()]
+    if not cmds:
+        return
+    key = secrets.token_hex(4)
+    pending = context.user_data.setdefault("ronin_pending", {})
+    pending[key] = (cmds, depth)
+    while len(pending) > 10:
+        pending.pop(next(iter(pending)))
+    kb = InlineKeyboardMarkup([[
+        InlineKeyboardButton(f"▶️ Run all ({len(cmds)})", callback_data=f"ronin_do:ok:{key}"),
+        InlineKeyboardButton("❌ Cancel", callback_data=f"ronin_do:no:{key}"),
+    ]])
+    shown = [("/setcreds " + c.split()[1] + " •••") if c.lower().startswith("/setcreds") and len(c.split()) > 1 else c for c in cmds]
+    await update.message.reply_text("Musashi wants to run:\n\n" + "\n".join(shown), reply_markup=kb)
+
+
 async def on_callback(bot, update, context) -> None:
     q = update.callback_query
     if not file_push.is_authorized(update):
@@ -113,10 +135,18 @@ async def on_callback(bot, update, context) -> None:
         return
     command, depth = item
     if verb != "ok":
-        await q.edit_message_text(f"❌ Cancelled: {command}")
+        await q.edit_message_text(f"❌ Cancelled: {command if isinstance(command, str) else len(command)} action(s)")
+        return
+    if isinstance(command, list):
+        await q.edit_message_text(f"▶️ Running {len(command)} actions...")
+        for c in command:
+            await _exec_one(bot, update, context, q, c, depth, quiet=True)
         return
     await q.edit_message_text(f"▶️ Running: {command}")
+    await _exec_one(bot, update, context, q, command, depth)
 
+
+async def _exec_one(bot, update, context, q, command: str, depth: int, quiet: bool = False) -> None:
     # existing handlers expect a normal message update
     shim = SimpleNamespace(message=q.message, effective_message=q.message, callback_query=None,
                            effective_user=update.effective_user, effective_chat=update.effective_chat)
@@ -127,7 +157,7 @@ async def on_callback(bot, update, context) -> None:
         await q.message.reply_text(f"⚠️ Unknown command /{name}")
         return
     is_sh = name in ("sh", "shell")
-    follows_up = is_sh or name == "code"
+    follows_up = (is_sh or name == "code") and not quiet
     sh_state = context.user_data.setdefault("shell", {"base": None, "cwd": ""})
     sh_state.pop("last_out", None)
     old_args = context.args
