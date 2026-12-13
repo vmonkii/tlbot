@@ -1,6 +1,6 @@
 import json
 import os
-from bot import agent, diagnose, file_push, shell, ultron
+from bot import agent, diagnose, file_push, llm, shell, ultron
 from bot.advisor import get_last_runtime_error
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
 
@@ -994,7 +994,7 @@ class TelegramTradingBot:
                 base = parts[0].lstrip("/").lower()
                 args = parts[1:]
                 handler_fn = cmd_map.get(base)
-                if callable(handler_fn) and agent.needs_approval(raw_cmd, untrusted):
+                if callable(handler_fn) and agent.needs_approval(raw_cmd, untrusted or llm.needs_tap()):
                     to_approve.append(raw_cmd)
                 elif callable(handler_fn):
                     old_args = getattr(context, "args", None)

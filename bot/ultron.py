@@ -38,8 +38,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
-GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+from bot import llm
+
 
 PERSONAS = ("ultron", "ronin")
 
@@ -107,54 +107,10 @@ def _dedupe(seq: List[str]) -> List[str]:
     return [x for x in seq if x and not (x in seen or seen.add(x))]
 
 
-_DEAD: Dict[str, float] = {}
 
 
 def models(tier: str = "fast") -> List[str]:
-    """Model ladder. Unknown/unavailable names just fall through to the next one."""
-    legacy = os.getenv("GEMINI_MODEL", "").strip()
-    chat = os.getenv("ULTRON_MODEL", "").strip()
-    smart = os.getenv("ULTRON_SMART_MODEL", "").strip()
-    flash = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash",
-             "gemini-2.5-flash", "gemini-1.5-flash", "gemini-2.0-flash"]  # strongest first
-    fast = [chat, *flash, legacy]  # legacy GEMINI_MODEL stays a fallback, never pins an older model first
-    if tier == "smart":
-        ladder = _dedupe([smart, "gemini-3.1-pro-preview", *flash[:4], "gemini-1.5-pro", *fast])
-    else:
-        ladder = _dedupe(fast)
-    now = time.time()  # skip models that 404'd recently (saves latency + free-tier quota)
-    live = [m for m in ladder if _DEAD.get(m, 0) < now]
-    return live or ladder
-
-
-def _thinking_default(tier: str) -> int:
-    return 4096 if tier == "smart" else 512
-
-
-def _gemini_once(model: str, key: str, body: dict, timeout: int) -> dict:
-    req = urllib.request.Request(
-        f"{GEMINI_BASE}/{model}:generateContent",
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "x-goog-api-key": key},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
-def _extract(data: dict) -> Tuple[str, List[Tuple[str, str]]]:
-    cands = data.get("candidates") or []
-    if not cands:
-        return "", []
-    cand = cands[0]
-    parts = (cand.get("content") or {}).get("parts") or []
-    text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
-    sources: List[Tuple[str, str]] = []
-    for ch in (cand.get("groundingMetadata") or {}).get("groundingChunks") or []:
-        web = ch.get("web") or {}
-        if web.get("uri"):
-            sources.append((web.get("title") or web["uri"], web["uri"]))
-    return text, sources
+    return llm.gemini_models(tier)
 
 
 def complete(
@@ -173,91 +129,32 @@ def complete(
     Returns (text, sources). Raises LLMError when every model failed."""
     if isinstance(contents, str):
         contents = [{"role": "user", "parts": [{"text": contents}]}]
-    key = os.getenv("GEMINI_API_KEY", "").strip()
-    errors: List[str] = []
-    budget = _thinking_default(tier) if thinking is None else thinking
     try:
         from bot import mainframe as _mf
         _mode = _mf.cfg()["mode"]
     except Exception:  # noqa: BLE001
         _mf, _mode = None, "auto"
-    if _mf and _mode == "local" and _mf.local_available():
-        _t = _mf.local_complete(system, contents, max_tokens, temperature, timeout=max(timeout, 90))
-        if _t:
-            return _t, []
-    if _mode == "local" and not (key or os.getenv("OPENROUTER_API_KEY")):
-        raise LLMError("local model offline")
 
-    if key:
-        for mdl in models(tier):
-            gen: Dict[str, Any] = {"temperature": temperature, "maxOutputTokens": max_tokens}
-            if json_mode:
-                gen["responseMimeType"] = "application/json"
-            if mdl.startswith("gemini-3"):
-                gen["thinkingConfig"] = {"thinkingLevel": "high" if tier == "smart" else "low"}
-            elif budget:
-                gen["thinkingConfig"] = {"thinkingBudget": budget}
-            body: Dict[str, Any] = {
-                "systemInstruction": {"parts": [{"text": system}]},
-                "contents": contents,
-                "generationConfig": gen,
-            }
-            if search and not json_mode:
-                body["tools"] = [{"google_search": {}}]
-            for attempt in (0, 1):
-                try:
-                    text, sources = _extract(_gemini_once(mdl, key, body, timeout))
-                    if text:
-                        return text, sources
-                    errors.append(f"{mdl}: empty")
-                    break
-                except urllib.error.HTTPError as he:
-                    if he.code == 400 and attempt == 0 and ("tools" in body or "thinkingConfig" in gen):
-                        # model doesn't support optional fields: retry once without them
-                        body.pop("tools", None)
-                        gen.pop("thinkingConfig", None)
-                        continue
-                    errors.append(f"{mdl}: HTTP {he.code}")
-                    if he.code in (404, 403):
-                        _DEAD[mdl] = time.time() + 3600   # not available to this key
-                    elif he.code == 429:
-                        _DEAD[mdl] = time.time() + 600    # free-tier quota: skip for 10 min
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(f"{mdl}: {type(exc).__name__}")
-                    break
+    def local() -> Optional[str]:
+        if _mf and _mode != "gemini" and _mf.local_available():
+            text = _mf.local_complete(system, contents, max_tokens, temperature, timeout=max(timeout, 90))
+            if text:
+                llm.last_model, llm.last_web = "local:pc", False
+            return text
+        return None
 
-    or_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    if or_key:
-        try:
-            msgs = [{"role": "system", "content": system}]
-            for c in contents:
-                role = "assistant" if c.get("role") == "model" else "user"
-                msgs.append({"role": role, "content": "".join(p.get("text", "") for p in c.get("parts", []))})
-            req = urllib.request.Request(
-                OPENROUTER_URL,
-                data=json.dumps({
-                    "model": os.getenv("OPENROUTER_MODEL", "nousresearch/hermes-3-llama-3.1-405b:free"),
-                    "messages": msgs, "max_tokens": max_tokens, "temperature": temperature,
-                }).encode("utf-8"),
-                headers={"Content-Type": "application/json", "Authorization": f"Bearer {or_key}"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            txt = data["choices"][0]["message"]["content"].strip()
-            if txt:
-                return txt, []
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"openrouter: {type(exc).__name__}")
-
-    if _mf and _mode != "gemini" and _mf.local_available():  # last resort: your PC
-        _t = _mf.local_complete(system, contents, max_tokens, temperature, timeout=max(timeout, 90))
-        if _t:
-            return _t, []
-    if not key and not or_key:
-        raise LLMError("Missing GEMINI_API_KEY")
-    raise LLMError("; ".join(errors[-6:]) or "no response")
+    if _mode == "local":
+        text = local()
+        if text:
+            return text, []
+    try:
+        return llm.complete(system, contents, tier=tier, temperature=temperature, max_tokens=max_tokens,
+                            json_mode=json_mode, search=search, timeout=timeout)
+    except RuntimeError as exc:
+        text = local()  # last resort: your PC
+        if text:
+            return text, []
+        raise LLMError(str(exc)) from exc
 
 
 # ───────────────────────────── memory recall ─────────────────────────────
@@ -339,6 +236,7 @@ _SEARCH_HINTS = (
     "news", "today", "latest", "current", "price of", "right now", "this week", "tonight", "tomorrow",
     "fed ", "fomc", "cpi", "nfp", "earnings", "who won", "release", "version", "docs", "documentation",
     "search", "look up", "lookup", "google", "headline", "why is", "why did", "what happened",
+    "update", "error", "traceback", "how do i", "install", "deprecat", "not working", "2026", "2027",
 )
 
 

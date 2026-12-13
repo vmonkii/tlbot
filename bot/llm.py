@@ -1,0 +1,195 @@
+"""One model chain for the whole bot: Gemini → abliterated (Featherless) → NVIDIA → Groq → Cloudflare → OpenRouter → Hugging Face.
+
+A model that fails is rested for a while and the next one is tried. Providers without a key are skipped.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+
+from bot import websearch
+
+log = logging.getLogger(__name__)
+
+GEMINI = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+PAID_GEMINI = ["gemini-4-argon"]  # no free tier: only used with GEMINI_PAID=1
+OPENAI_PROVIDERS = [
+    # name, url, key env vars, override env var, default models
+    ("featherless", "https://api.featherless.ai/v1/chat/completions", ("FEATHERLESS_API_KEY",), "FEATHERLESS_MODELS",
+     ["huihui-ai/Huihui-Qwen3.8-27B-abliterated", "huihui-ai/Huihui-Qwen3.6-35B-A3B-abliterated"]),
+    ("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", ("NVIDIA_API_KEY",), "NVIDIA_MODELS",
+     ["z-ai/glm-5.3-flash", "nvidia/nemotron-3-ultra-550b-a55b", "deepseek-ai/deepseek-v4.1-flash"]),
+    ("groq", "https://api.groq.com/openai/v1/chat/completions", ("GROQ_API_KEY",), "GROQ_MODELS",
+     ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]),
+    ("cloudflare", "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions",
+     ("CLOUDFLARE_API_TOKEN",), "CLOUDFLARE_MODELS", ["@cf/openai/gpt-oss-120b", "@cf/qwen/qwen3.8-27b"]),
+    ("openrouter", "https://openrouter.ai/api/v1/chat/completions", ("OPENROUTER_API_KEY",), "OPENROUTER_MODEL",
+     ["nvidia/nemotron-3-ultra-550b-a55b:free", "qwen/qwen3.8-27b:free", "openrouter/free"]),
+    ("huggingface", "https://router.huggingface.co/v1/chat/completions", ("HF_TOKEN", "HUGGINGFACE_API_KEY"), "HF_MODELS",
+     ["openai/gpt-oss-120b"]),
+]
+DEADLINE = 150  # seconds for one question, all providers together
+
+_DEAD: dict[str, float] = {}
+last_model = ""  # who answered last
+last_web = False  # did the last answer use web content
+
+
+def needs_tap() -> bool:
+    """Commands from an abliterated or local model, or from an answer that read the web, ask first."""
+    return last_web or "abliterated" in last_model.lower() or last_model.startswith("local:")
+
+
+def _new_enough(model: str) -> bool:
+    m = re.match(r"gemini-(\d+(?:\.\d+)?)", model)
+    return bool(m) and float(m.group(1)) >= 3.5
+
+
+def gemini_models(tier: str = "fast") -> list[str]:
+    """Env overrides first, but anything older than 3.5 is ignored (old GEMINI_MODEL values in Render)."""
+    names = ("ULTRON_SMART_MODEL",) if tier == "smart" else ()
+    env = [os.getenv(n, "").strip().removeprefix("models/") for n in (*names, "ULTRON_MODEL", "GEMINI_MODEL")]
+    paid = PAID_GEMINI if tier == "smart" and os.getenv("GEMINI_PAID", "").strip() == "1" else []
+    return list(dict.fromkeys([*paid, *(m for m in env if _new_enough(m)), *GEMINI]))
+
+
+def _post(url: str, headers: dict, body: dict, timeout: float) -> dict:
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", **headers})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode())
+
+
+def _gemini(model, key, system, contents, temperature, max_tokens, json_mode, search, tier, timeout):
+    # thinking uses output tokens, so never give these models a tiny budget
+    gen = {"temperature": temperature, "maxOutputTokens": max(max_tokens, 4096),
+           "thinkingConfig": {"thinkingLevel": "high" if tier == "smart" else "low"}}
+    if json_mode:
+        gen["responseMimeType"] = "application/json"
+    body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": contents, "generationConfig": gen}
+    if search and not json_mode:
+        body["tools"] = [{"google_search": {}}]
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    try:
+        data = _post(url, {"x-goog-api-key": key}, body, timeout)
+    except urllib.error.HTTPError as he:
+        if he.code not in (400, 429) or not ("tools" in body or he.code == 400):
+            raise
+        body.pop("tools", None)  # optional features can be the problem: retry plain
+        gen.pop("thinkingConfig", None)
+        data = _post(url, {"x-goog-api-key": key}, body, timeout)
+    cand = (data.get("candidates") or [{}])[0]
+    text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts", []) if not p.get("thought"))
+    sources = [(w.get("title") or w["uri"], w["uri"])
+               for w in (c.get("web") or {} for c in (cand.get("groundingMetadata") or {}).get("groundingChunks", []))
+               if w.get("uri")]
+    return text.strip(), sources
+
+
+def _openai(url, key, model, system, contents, temperature, max_tokens, timeout):
+    msgs = [{"role": "system", "content": system}]
+    for c in contents:
+        msgs.append({"role": "assistant" if c.get("role") == "model" else "user",
+                     "content": "".join(p.get("text", "") for p in c.get("parts", []))})
+    data = _post(url, {"Authorization": f"Bearer {key}", "User-Agent": "lil-ronin"},
+                 {"model": model, "messages": msgs, "temperature": temperature,
+                  "max_tokens": max(max_tokens, 2048)}, timeout)
+    text = (data["choices"][0]["message"].get("content") or "")
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip(), []
+
+
+def _chain(system, contents, temperature, max_tokens, json_mode, search, tier, timeout, with_web):
+    """Yield (id, call) for every configured model, best first."""
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if key:
+        for m in gemini_models(tier):
+            yield m, lambda t, m=m: _gemini(m, key, system, contents, temperature, max_tokens,
+                                            json_mode, search, tier, t)
+    for name, url, key_envs, override, defaults in OPENAI_PROVIDERS:
+        pkey = next((os.getenv(e, "").strip() for e in key_envs if os.getenv(e, "").strip()), "")
+        if not pkey:
+            continue
+        if "{CLOUDFLARE_ACCOUNT_ID}" in url:
+            account = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+            if not account:
+                continue
+            url = url.replace("{CLOUDFLARE_ACCOUNT_ID}", account)
+        chosen = [m.strip() for m in os.getenv(override, "").split(",") if m.strip()]
+        for m in dict.fromkeys(chosen + defaults):
+            yield f"{name}:{m}", lambda t, u=url, k=pkey, m=m: _openai(u, k, m, system, with_web(),
+                                                                      temperature, max_tokens, t)
+
+
+def complete(system, contents, *, temperature=0.5, max_tokens=2048, json_mode=False, search=False,
+             tier="fast", timeout=45, web_query=""):
+    """Return (text, sources). Raises RuntimeError only when every configured model failed.
+    search=True gives every model web access; web_query adds results for that query up front."""
+    global last_model, last_web
+    last_web = False
+    if isinstance(contents, str):
+        contents = [{"role": "user", "parts": [{"text": contents}]}]
+    cache: list = []  # (contents, sources), searched at most once
+
+    def add_web(query):
+        results = websearch.search(query)
+        if not results:
+            return contents, []
+        last = contents[-1]
+        extra = {"role": last.get("role", "user"), "parts": [*last["parts"], {"text": websearch.as_context(results)}]}
+        return [*contents[:-1], extra], [(t, u) for t, u, _ in results]
+
+    def question():
+        text = "".join(p.get("text", "") for p in contents[-1]["parts"])
+        return text.rsplit("USER MESSAGE:\n", 1)[-1][:300]
+
+    def with_web():
+        """For models without built-in search."""
+        global last_web
+        if not (search or web_query):
+            return contents
+        if not cache:
+            cache.append(add_web(web_query or question()))
+        last_web = bool(cache[0][1])
+        return cache[0][0]
+
+    if web_query:
+        contents, found = add_web(web_query)
+        cache.append((contents, found))
+    chain = list(_chain(system, contents, temperature, max_tokens, json_mode, search, tier, timeout, with_web))
+    if not chain:
+        raise RuntimeError("Missing GEMINI_API_KEY (or OPENROUTER_API_KEY / FEATHERLESS_API_KEY / HF_TOKEN)")
+    end = time.time() + DEADLINE
+    errors: dict[str, str] = {}
+    for attempt in (0, 1):
+        now = time.time()
+        # second pass ignores rest periods: better to retry than to have no answer
+        live = chain if attempt else [c for c in chain if _DEAD.get(c[0], 0) <= now]
+        for name, call in live or chain:
+            left = end - time.time()
+            if left < 3:
+                break
+            last_web = False
+            try:
+                text, sources = call(min(timeout, left))
+                if text:
+                    sources = sources or (cache[0][1] if cache else [])
+                    last_web = bool(sources)
+                    last_model = name
+                    _DEAD.pop(name, None)
+                    return text, sources
+                errors[name] = "empty"
+            except urllib.error.HTTPError as he:
+                errors[name] = f"HTTP {he.code}"
+                _DEAD[name] = time.time() + {401: 3600, 402: 3600, 403: 3600, 404: 3600, 429: 120}.get(he.code, 20)
+            except Exception as exc:  # noqa: BLE001
+                errors[name] = type(exc).__name__
+                _DEAD[name] = time.time() + 20
+        if attempt == 0 and end - time.time() > 10:
+            time.sleep(3)
+    log.warning("all models failed: %s", errors)
+    raise RuntimeError("; ".join(f"{k}: {v}" for k, v in errors.items()))

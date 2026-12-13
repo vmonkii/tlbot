@@ -220,3 +220,22 @@ telegram-tradovate-bot/
     ├── telegram_app.py    # Telegram command + callback handlers
     └── tradovate.py       # Direct Tradovate REST client
 ```
+
+## AI model chain
+
+Order: Gemini (3.5 and up) → Featherless abliterated → NVIDIA → Groq → Cloudflare → OpenRouter free → Hugging Face. Your local model is the last resort. A failing model is skipped for a while.
+
+| Env var | Needed for |
+| --- | --- |
+| `GEMINI_API_KEY` | Gemini |
+| `NVIDIA_API_KEY` | NVIDIA free endpoints (build.nvidia.com) |
+| `GROQ_API_KEY` | Groq free tier |
+| `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Workers AI free daily allowance |
+| `OPENROUTER_API_KEY` | OpenRouter free models |
+| `TAVILY_API_KEY` | Reliable web search (free plan). Without it DuckDuckGo is tried |
+| `FEATHERLESS_API_KEY` | Abliterated models (paid subscription) |
+| `HF_TOKEN` | Hugging Face router (needs paid credits or PRO) |
+| `GEMINI_PAID=1` | Also use `gemini-4-argon` for patches and diagnosis (billed) |
+
+Model lists can be overridden with `OPENROUTER_MODEL`, `FEATHERLESS_MODELS` and `HF_MODELS` (comma separated).
+Commands suggested by an abliterated or local model, or by an answer that used the web, always ask before running. GitHub Models was retired in July 2026.

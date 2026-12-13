@@ -9,11 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import urllib.request
 import urllib.error
 
-DEFAULT_MODELS = [
-    os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash",
-    "gemini-1.5-flash",
-    "gemini-1.5-pro",
-]
+from bot import llm
 
 SAMURAI_QUOTES = [
     "Sharp blade, calm mind. Let the setup come to you.",
@@ -479,75 +475,13 @@ def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", a
         f"USER MESSAGE:\n{question}"
     )
 
-    gemini_key = _os.getenv("GEMINI_API_KEY", "").strip()
-    primary_model = _os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash"
-    candidates = [primary_model, "gemini-1.5-flash", "gemini-1.5-pro"]
-    seen = set()
-    ordered = [m for m in candidates if not (m in seen or seen.add(m))]
-
-    raw_reply = ""
-    errors = []
-
-    if gemini_key:
-        _s = chr(47)
-        import base64 as _b64; _host = _b64.b64decode("Z2VuZXJhdGl2ZWxhbmd1YWdlLmdvb2dsZWFwaXMuY29t").decode()
-        for mdl in ordered:
-            try:
-                url = f"https:{_s}{_s}{_host}{_s}v1beta{_s}models{_s}{mdl}:generateContent?key={gemini_key}"
-                payload = {
-                    "systemInstruction": {"parts": [{"text": system_prompt}]},
-                    "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                    "generationConfig": {"temperature": 0.45, "maxOutputTokens": 900},
-                }
-                req = _ureq.Request(
-                    url,
-                    data=_json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with _ureq.urlopen(req, timeout=25) as resp:
-                    data = _json.loads(resp.read().decode("utf-8"))
-                cands = data.get("candidates") or []
-                if cands:
-                    parts = cands[0].get("content", {}).get("parts", [])
-                    raw_reply = "".join(p.get("text", "") for p in parts).strip()
-                if raw_reply:
-                    break
-            except _uerr.HTTPError as he:
-                errors.append(f"{mdl}: HTTP {he.code}")
-                continue
-            except Exception as exc:
-                errors.append(f"{mdl}: {exc}")
-                continue
+    raw_reply, err_detail = "", ""
+    try:
+        raw_reply, _ = llm.complete(system_prompt, user_prompt, temperature=0.45, max_tokens=2048, timeout=40)
+    except RuntimeError as exc:
+        err_detail = str(exc)
 
     if not raw_reply:
-        or_key = _os.getenv("OPENROUTER_API_KEY", "").strip()
-        if or_key:
-            try:
-                req = _ureq.Request(
-                    ("https://" + "openrouter.ai/api/v1/chat/completions"),
-                    data=_json.dumps({
-                        "model": "nousresearch/hermes-3-llama-3.1-405b:free",
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_prompt},
-                        ],
-                        "max_tokens": 900,
-                    }).encode("utf-8"),
-                    headers={
-                        "Content-Type": "application/json",
-                        "Authorization": f"Bearer {or_key}",
-                    },
-                    method="POST",
-                )
-                with _ureq.urlopen(req, timeout=25) as resp:
-                    data = _json.loads(resp.read().decode("utf-8"))
-                raw_reply = data["choices"][0]["message"]["content"].strip()
-            except Exception as exc:
-                errors.append(f"openrouter: {exc}")
-
-    if not raw_reply:
-        err_detail = "; ".join(errors) if errors else "Missing GEMINI_API_KEY"
         clean_err = _re.sub(r"[*_`\[\]]", "", err_detail)
         return f"⚔️ *Musashi hit a temporary API block:* `{clean_err}`", []
 
@@ -672,51 +606,13 @@ def propose_github_fix(instruction: str, file_path: str = "", chat_history: str 
         f"NUMBERED FILE CONTENT:\n{numbered}"
     )
 
-    gemini_key = _os.getenv("GEMINI_API_KEY", "").strip()
-    primary_model = _os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash"
-    ordered = [primary_model, "gemini-1.5-flash", "gemini-1.5-pro"]
-    try:  # code patches deserve the smart ladder
-        from bot import ultron as _ultron
-        ordered = _ultron.models("smart")
-    except Exception:
-        pass
-    _s = chr(47)
-    _ghost = _b64.b64decode("Z2VuZXJhdGl2ZWxhbmd1YWdlLmdvb2dsZWFwaXMuY29t").decode()
-
-    raw = ""
-    last_err = ""
-    for mdl in ordered:
-        if not gemini_key:
-            break
-        try:
-            gurl = f"https:{_s}{_s}{_ghost}{_s}v1beta{_s}models{_s}{mdl}:generateContent?key={gemini_key}"
-            req = _ureq.Request(
-                gurl,
-                data=_json.dumps({
-                    "systemInstruction": {"parts": [{"text": sys_p}]},
-                    "contents": [{"role": "user", "parts": [{"text": usr_p}]}],
-                    "generationConfig": {
-                        "temperature": 0.1,
-                        "maxOutputTokens": 4096,
-                        "responseMimeType": "application/json",
-                    },
-                }).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with _ureq.urlopen(req, timeout=30) as resp:
-                data = _json.loads(resp.read().decode("utf-8"))
-            cands = data.get("candidates") or []
-            if cands:
-                raw = "".join(p.get("text", "") for p in cands[0].get("content", {}).get("parts", [])).strip()
-            if raw:
-                break
-        except Exception as exc:
-            last_err = str(exc)
-            continue
-
-    if not raw:
-        raise RuntimeError(f"AI model did not return a patch ({last_err or 'empty response'}).")
+    try:  # code patches get the smart ladder
+        hint = err_ctx.strip().splitlines()[-1] if err_ctx and err_ctx.strip() else ""
+        raw, _ = llm.complete(sys_p, usr_p, tier="smart", temperature=0.1, max_tokens=8192,
+                              json_mode=True, timeout=60,
+                              web_query=f"python telegram bot {hint}" if "Error" in hint else "")
+    except RuntimeError as exc:
+        raise RuntimeError(f"AI model did not return a patch ({exc}).") from exc
 
     raw = _re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
     patch_obj = _json.loads(raw, strict=False)

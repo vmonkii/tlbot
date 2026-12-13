@@ -29,6 +29,7 @@ import sys
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
+from bot import llm
 from bot import file_push
 from bot.file_push import GitHub, GitHubError
 
@@ -176,28 +177,11 @@ def window(data: bytes, line: int, radius: int = 25) -> str:
 # ───────────────────────── AI ─────────────────────────
 
 def _ai_json(system: str, user: str) -> dict:
-    key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not key:
-        raise RuntimeError("no GEMINI_API_KEY")
-    primary = os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash"
-    last = ""
-    for mdl in dict.fromkeys([primary, "gemini-1.5-flash", "gemini-1.5-pro"]):
-        try:
-            req = urllib.request.Request(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={key}",
-                data=json.dumps({"systemInstruction": {"parts": [{"text": system}]},
-                                 "contents": [{"role": "user", "parts": [{"text": user}]}],
-                                 "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096,
-                                                      "responseMimeType": "application/json"}}).encode(),
-                headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                d = json.loads(resp.read().decode())
-            raw = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"]).strip()
-            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw)
-            return json.loads(raw, strict=False)
-        except Exception as e:
-            last = str(e)
-    raise RuntimeError(f"AI unavailable ({last})")
+    errs = re.findall(r"^\s*(\w*(?:Error|Exception): .+)$", user, re.M)  # look up the newest error online
+    raw, _ = llm.complete(system, user, tier="smart", temperature=0.1, max_tokens=8192, json_mode=True,
+                          timeout=60, web_query=f"python {errs[-1]}" if errs else "")
+    found = re.search(r"\{.*\}", raw, re.S)  # fallback models like to wrap JSON in prose
+    return json.loads(found.group(0) if found else raw, strict=False)
 
 
 SYSTEM = (

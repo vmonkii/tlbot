@@ -5,12 +5,13 @@ import os
 from urllib.parse import quote
 
 import requests
+from bot import llm
 from telegram import Update
 from telegram.ext import ContextTypes, MessageHandler, filters
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MODEL = "gemini-2.0-flash"
+_DEFAULT_MODEL = llm.GEMINI[0]
 _API = "https://generativelanguage.googleapis.com/v1beta/models"
 _SYSTEM_PROMPT = (
     "You are Lil Ronin, a sharp, disciplined samurai trading advisor. "
@@ -33,7 +34,7 @@ def _analyze_photo(photo_bytes, prompt, api_key, primary_model):
         ]}],
         "generationConfig": {"maxOutputTokens": 700},
     }
-    models = [primary_model] if primary_model == _DEFAULT_MODEL else [primary_model, _DEFAULT_MODEL]
+    models = list(dict.fromkeys([primary_model, *llm.gemini_models()]))
     for model in models:
         response = requests.post(
             f"{_API}/{quote(model, safe='')}:generateContent",
@@ -41,8 +42,8 @@ def _analyze_photo(photo_bytes, prompt, api_key, primary_model):
             json=payload,
             timeout=(5, 25),
         )
-        if response.status_code == 404 and model != _DEFAULT_MODEL:
-            logger.warning("Vision: configured Gemini model not found; trying default model")
+        if response.status_code in (404, 429, 500, 503) and model != models[-1]:
+            logger.warning("Vision: Gemini model unavailable; trying the next one")
             continue
         response.raise_for_status()
         candidates = response.json().get("candidates") or []
@@ -72,7 +73,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await message.reply_text("❌ Couldn't download the photo from Telegram. Please resend it.")
         return
 
-    model = os.getenv("GEMINI_MODEL", "").strip().removeprefix("models/") or _DEFAULT_MODEL
+    model = llm.gemini_models()[0]
     prompt = message.caption or "Analyze this chart setup for me, Ronin."
     try:
         analysis = await asyncio.to_thread(_analyze_photo, photo_bytes, prompt, api_key, model)
