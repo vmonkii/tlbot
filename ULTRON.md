@@ -1,6 +1,6 @@
-# 🔴 Ultron — the bot's AI advisor
+# 🔴 Musashi — the bot's AI advisor
 
-Ultron and Lil Ronin are now one merged advisor ("Ultron Ronin", rename with `BOT_NAME`).
+Musashi is the bot's advisor ("Musashi", rename with `BOT_NAME`).
 
 | Command | What it does |
 |---|---|
@@ -10,7 +10,7 @@ Ultron and Lil Ronin are now one merged advisor ("Ultron Ronin", rename with `BO
 | `/code <task>` | Coding agent: reads the repo copy, makes surgical edits / new files, compiles + tests, retries up to 3×, then **stages** the result. You tap Push. |
 | `/ultron` | Status card. |
 
-Ultron can also request `/code`, `/think`, `/debate` himself; `/code` always shows a Run/Cancel button first.
+Musashi can also request `/code`, `/think`, `/debate` himself; `/code` always shows a Run/Cancel button first.
 
 ## Env (all optional, same GEMINI_API_KEY as before)
 - `ULTRON_MODEL` chat model (default `gemini-2.5-flash`), `ULTRON_SMART_MODEL` deep/code model (default `gemini-2.5-pro`).

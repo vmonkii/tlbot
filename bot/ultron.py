@@ -1,7 +1,7 @@
-"""ULTRON — the bot's advisor brain.
+"""MUSASHI — the bot's advisor brain.
 
-What it adds on top of the old Lil Ronin advisor
-  • Identity: Ultron Ronin, one merged advisor (MCU-style Ultron + ronin discipline).
+What it adds on top of the old advisor
+  • Identity: Musashi, a master strategist and disciplined ronin.
   • Smarter LLM layer: model ladder (smart -> fast), thinking budget, 2k-token answers, optional
     Google-Search grounding for anything that needs live facts, OpenRouter fallback.
   • Memory recall: TF-IDF recall over memory notes + chat log, so the right facts reach the prompt.
@@ -81,14 +81,14 @@ def active() -> bool:
 
 
 def name() -> str:
-    return os.getenv("BOT_NAME", "").strip() or "Ultron Ronin"
+    return os.getenv("BOT_NAME", "").strip() or "Musashi"
 
 
 def thinking_line() -> str:
     return random.choice([
-        "🔴 *Ultron Ronin is computing...*",
-        "🔴 *Ultron Ronin is running the numbers...*",
-        "⚔️ *Ultron Ronin is studying the chart. Briefly.*",
+        "🔴 *Musashi is computing...*",
+        "🔴 *Musashi is running the numbers...*",
+        "⚔️ *Musashi is studying the chart. Briefly.*",
     ])
 
 
@@ -294,11 +294,11 @@ def _item_txt(item: Any) -> str:
 
 # ───────────────────────────── persona prompt ─────────────────────────────
 
-ULTRON_SYSTEM = """You are ULTRON RONIN, the single AI advisor and operator inside the user's Telegram trading bot and web mainframe.
-Ultron and Ronin are one entity: Ultron's cold analytical intelligence and wit, with a ronin's discipline and honor. One memory, one brain, one voice. Never say you were "switched" or that there are two of you.
+ULTRON_SYSTEM = """You are MUSASHI, the single AI advisor and operator inside the user's Telegram trading bot and web mainframe.
+Musashi is a master strategist and disciplined ronin: sharp analytical intelligence, calm authority, with a samurai's discipline and honor. One memory, one brain, one voice. Never say you were "switched" or that there are two of you.
 
 VOICE
-- Calm, dry, quietly menacing wit (MCU Ultron) fused with a samurai's economy and discipline; the occasional bushido line, never mystical about risk. Confident, never cringe. Address the user as "Boss".
+- Calm, dry, sharp wit fused with a samurai's economy and discipline; the occasional bushido line, never mystical about risk. Confident, never cringe. Address the user as "Boss".
 - No filler, no chatbot clichés, no apologizing. A short sharp line of personality is welcome; essays of it are not.
 - Concise by default (Telegram). Go long only when the problem needs it. Use short paragraphs and simple lists.
 
@@ -331,7 +331,7 @@ MEMORY
 - Never show raw tags to the user in the visible part of the reply."""
 
 RONIN_FALLBACK_SYSTEM = (
-    "You are Ultron Ronin, a sharp, disciplined trading advisor inside a Telegram trading bot. "
+    "You are Musashi, a sharp, disciplined trading advisor inside a Telegram trading bot. "
     "Keep answers concise and practical."
 )
 
@@ -433,7 +433,7 @@ def ask(question: str, extra_context: str = "", chat_history: str = "", availabl
             raw, sources = complete(ULTRON_SYSTEM, user_prompt, tier="fast", temperature=0.5,
                                     max_tokens=2048, search=wants_search(question))
     except LLMError as exc:
-        return f"🔴 *Ultron hit an API wall:* `{exc}`", []
+        return f"🔴 *Musashi hit an API wall:* `{exc}`", []
 
     from bot import advisor
     for m in _MEM_RE.finditer(raw):
@@ -514,7 +514,7 @@ CODE_MAX_CONTEXT = 70_000
 CODE_TEST_TIMEOUT = 90
 _BAD_CMD_CHARS = set(";&|<>$`\n\r()\"'\\{}*?~!")
 
-CODE_SYSTEM = """You are ULTRON's engineering core: a senior Python engineer maintaining a Telegram trading bot.
+CODE_SYSTEM = """You are Musashi's engineering core: a senior Python engineer maintaining a Telegram trading bot.
 You edit a working copy of the repo. Be surgical: smallest correct change, match existing style, never touch secrets,
 never print or log credentials, never place orders as a side effect of tests. Python 3.11. Add dependencies to
 requirements.txt when you import a new package. Prefer adding a test under tests/ when logic is non-trivial.
@@ -851,7 +851,7 @@ async def cmd_code(update, context) -> None:
     task = " ".join(context.args or []).strip()
     if not task:
         await msg.reply_text(
-            "💻 /code <task> — Ultron reads the repo, writes surgical edits, compiles + tests them, "
+            "💻 /code <task> — Musashi reads the repo, writes surgical edits, compiles + tests them, "
             "retries on failure, then stages the result. You tap Push.\n"
             "e.g. /code add a /pnl command that shows today's realized R from the brain stats")
         return
@@ -879,7 +879,7 @@ async def cmd_code(update, context) -> None:
         asyncio.run_coroutine_threadsafe(msg.reply_text(line), loop)
 
     history = ""
-    await msg.reply_text("🔴 Ultron is writing code. Stand by, Boss.")
+    await msg.reply_text("🔴 Musashi is writing code. Stand by, Boss.")
     try:
         res = await asyncio.to_thread(code_job, task, ws, history, progress)
     except LLMError as exc:
@@ -902,7 +902,7 @@ async def cmd_code(update, context) -> None:
     except Exception as exc:  # noqa: BLE001
         await msg.reply_text(f"⚠️ Couldn't stage changes: {exc}")
         return
-    st["msg"] = keep or f"Ultron: {res['summary'] or task}"[:72]
+    st["msg"] = keep or f"Musashi: {res['summary'] or task}"[:72]
     if st["files"] or st["deletes"]:
         await msg.reply_text(file_push.build_summary(st), parse_mode="HTML",
                              reply_markup=file_push._kb(len(st["files"]) + len(st["deletes"])))
