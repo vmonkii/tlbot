@@ -1,6 +1,6 @@
 import json
 import os
-from bot import agent, diagnose, file_push, shell
+from bot import agent, diagnose, file_push, shell, ultron
 from bot.advisor import get_last_runtime_error
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
 
@@ -846,12 +846,13 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("memory", self._cmd_memory))
         self._app.add_handler(CommandHandler("fix", self._cmd_fix))
         self._app.add_handler(CallbackQueryHandler(self._on_ronin_fix_callback, pattern=r"^ronin_fix:"), group=-1)
-        self._app.add_handler(CallbackQueryHandler(self._menu_callback, pattern=r"^(?!ronin_fix:|ronin_push:|ronin_do:)"))
+        self._app.add_handler(CallbackQueryHandler(self._menu_callback, pattern=r"^(?!ronin_fix:|ronin_push:|ronin_do:|mf:web)"))
         self._app.add_handler(CallbackQueryHandler(self._on_ronin_do, pattern=r"^ronin_do:"), group=-1)
         self._app.add_handler(MessageHandler(filters.Document.ALL, self._on_document_ask), group=6)
         file_push.register(self._app)
         diagnose.register(self._app)
         shell.register(self._app)
+        ultron.register(self._app)
         self._app.add_handler(
             MessageHandler(
                 filters.Regex(
@@ -954,7 +955,7 @@ class TelegramTradingBot:
         return cmd_map
 
     async def _run_ronin_question(self, update, context, question: str, depth: int = 0) -> None:
-        await update.message.reply_text("⚔️ *Lil Ronin is studying the scrolls...*", parse_mode="Markdown")
+        await update.message.reply_text(ultron.thinking_line(), parse_mode="Markdown")
         extra = ""
         try:
             if hasattr(self, "_manager") and hasattr(self._manager, "get_status_summary"):
@@ -1020,7 +1021,7 @@ class TelegramTradingBot:
     async def _send_ronin_reply(self, update, reply: str) -> None:
 
         gif_path = Path("bot/samurai.gif")
-        if gif_path.exists():
+        if gif_path.exists() and not ultron.active():
             try:
                 with gif_path.open("rb") as f:
                     if len(reply) <= 1000:
@@ -1051,7 +1052,7 @@ class TelegramTradingBot:
         if txt in ("⚔️ Ask", "Ask"):
             context.user_data["ronin_chat_active"] = True
             await update.message.reply_text(
-                "⚔️ *Lil Ronin is listening.* Type anything you want to ask or discuss — no `/ask` needed!",
+                f"{'🔴' if ultron.active() else '⚔️'} *{ultron.name()} is listening.* Type anything you want to ask or discuss — no `/ask` needed!",
                 parse_mode="Markdown",
             )
             return
@@ -1071,7 +1072,7 @@ class TelegramTradingBot:
         if not file_push.is_authorized(update):
             await update.message.reply_text("🚫 Not authorized. Set TELEGRAM_CHAT_ID env var to your Telegram id.")
             return
-        await update.message.reply_text("🛠️ *Lil Ronin is inspecting GitHub code & preparing a verified patch...*", parse_mode="Markdown")
+        await update.message.reply_text(f"🛠️ *{ultron.name()} is inspecting GitHub code & preparing a verified patch...*", parse_mode="Markdown")
         try:
             patch = propose_github_fix(instruction, chat_history=self._get_chat_history_text())
         except Exception as exc:
@@ -1142,7 +1143,7 @@ class TelegramTradingBot:
             await agent.ask_about_document(self, update, context, replied.document, question)
             return
         if not question:
-            await update.message.reply_text("⚔️ Ask Lil Ronin anything — or just type without `/ask`!", parse_mode="Markdown")
+            await update.message.reply_text(f"Ask {ultron.name()} anything — or just type without `/ask`!", parse_mode="Markdown")
             return
         await self._run_ronin_question(update, context, question)
 
@@ -1593,6 +1594,7 @@ class TelegramTradingBot:
                     InlineKeyboardButton("🧾 Config", callback_data="menu:config"),
                     InlineKeyboardButton("🏠 Main", callback_data="menu:main"),
                 ],
+                [InlineKeyboardButton("🌐 Open Mainframe", callback_data="mf:web")],
             ]
         )
 
@@ -2162,6 +2164,11 @@ class TelegramTradingBot:
             "<code>/fix</code> - upload mode: drop .py/.zip/.pdf/.txt/.patch → pushes to GitHub (<code>/fix error</code> = AI error fixer)\n"
             "<code>/sh &lt;cmd&gt;</code> - run a command in a repo workspace (curl, unzip, pytest…); changes auto-stage for Push; <code>/sh off</code> disables\n"
             "<code>/diagnose [what broke]</code> - find why it stopped working + stage the fix\n"
+            "🔴 <b>Ultron (AI advisor)</b> - just type to chat; live-fact questions auto-search the web\n"
+            "<code>/think &lt;q&gt;</code> - deep reasoning (draft → critique → final)\n"
+            "<code>/debate &lt;trade idea&gt;</code> - bull vs bear vs verdict\n"
+            "<code>/code &lt;task&gt;</code> - writes, compiles + tests code, stages it for Push\n"
+            "<code>/ultron</code> status  ·  <code>/persona ultron|ronin</code>\n"
             "<code>/setsymbol &lt;SYMBOL&gt; [qty]</code> - set the symbol manually\n\n"
             "⚡ <b>AllOut</b> (every strategy × market × timeframe)\n"
             "Fires real orders on whichever account is <b>active</b>: demo or live. Switch with /accounts. "

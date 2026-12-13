@@ -409,6 +409,13 @@ def build_daily_reset_review() -> str:
     )
 
 def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", available_cmds: str = "", **kwargs):
+    try:  # Ultron persona is the default brain; /persona ronin switches back to the legacy path below
+        from bot import ultron as _ultron
+        if True:  # one shared brain: Ronin is a voice on top of Ultron's brain
+            return _ultron.ask(question, extra_context=extra_context, chat_history=chat_history,
+                               available_cmds=available_cmds)
+    except Exception:
+        pass
     import json as _json
     import os as _os
     import re as _re
@@ -640,6 +647,11 @@ def propose_github_fix(instruction: str, file_path: str = "", chat_history: str 
     gemini_key = _os.getenv("GEMINI_API_KEY", "").strip()
     primary_model = _os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     ordered = [primary_model, "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    try:  # code patches deserve the smart ladder
+        from bot import ultron as _ultron
+        ordered = _ultron.models("smart")
+    except Exception:
+        pass
     _s = chr(47)
     _ghost = _b64.b64decode("Z2VuZXJhdGl2ZWxhbmd1YWdlLmdvb2dsZWFwaXMuY29t").decode()
 

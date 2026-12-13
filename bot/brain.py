@@ -33,6 +33,7 @@ SCHEMA_VERSION = 2
 SESSION_HOURS = 4                      # session block length (UTC)
 MIN_ARM_TRADES_FOR_SCALE = 20          # n needed before an arm changes risk
 MIN_SESSION_TRADES = 25                # n needed before a session is skipped
+GATE_MIN_N = 30                        # n needed before the edge gate may block a setup+market
 MIN_SESSION_TRADES_SCALE = 15          # n needed before a session scales risk
 
 # Daily self-review (see Brain.daily_review)
@@ -444,7 +445,38 @@ class Brain:
             return False, f"{mode} benched on {symbol}"
         if float(s["blocked_sessions"].get(f"{symbol}|{hour // SESSION_HOURS}", 0)) > now:
             return False, f"session {hour // SESSION_HOURS * SESSION_HOURS:02d}-{hour // SESSION_HOURS * SESSION_HOURS + SESSION_HOURS:02d} UTC skipped on {symbol}"
-        return True, ""
+        return self._edge_gate(user_id, symbol, mode, s)
+
+    # ----- edge gate: evidence-only, never LLM text ------------------------
+    _gate_seen: dict[str, int] = {}
+    _gate_logged: dict[str, float] = {}
+
+    def _edge_gate(self, user_id: int, symbol: str, mode: str, s: dict[str, Any]) -> tuple[bool, str]:
+        """Block a setup+market only when the data says it loses (n>=GATE_MIN_N, lower-confidence
+        expectancy < 0, expectancy < -0.1R, recent 20 also negative). Every 5th attempt is let through as a
+        probe so the stats can recover. Off with MAINFRAME_GATE=off or adapt=off."""
+        if os.getenv("MAINFRAME_GATE", "on").strip().lower() == "off":
+            return True, ""
+        try:
+            st = self._grouped(user_id, paper_scan=False)["mode_sym"].get((mode, symbol))
+            if not st or st["n"] < GATE_MIN_N or st["exp_lcb"] is None:
+                return True, ""
+            if not (st["exp_lcb"] < 0 and st["exp_r"] < -0.1 and st["recent_exp"] < 0):
+                return True, ""
+            key = f"{user_id}|{mode}|{symbol}"
+            self._gate_seen[key] = self._gate_seen.get(key, 0) + 1
+            if self._gate_seen[key] % 5 == 0:
+                return True, ""  # probe entry keeps the sample fresh
+            now = time.time()
+            why = (f"edge gate: {mode} on {symbol} is {st['exp_r']:+.2f}R over {st['n']} trades "
+                   f"(lower bound {st['exp_lcb']:+.2f}R)")
+            if now - self._gate_logged.get(key, 0) > 1800:
+                self._gate_logged[key] = now
+                self.log_decision(user_id, "edge_gate", why)
+            return False, why
+        except Exception:  # noqa: BLE001
+            log.debug("edge gate error", exc_info=True)
+            return True, ""
 
     # ----- decisions log ---------------------------------------------------
     def log_decision(self, user_id: int, kind: str, detail: str) -> None:

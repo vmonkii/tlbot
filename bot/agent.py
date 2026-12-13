@@ -13,7 +13,7 @@ from bot import file_push
 
 log = logging.getLogger(__name__)
 
-ALWAYS_ASK = {"sh", "shell"}  # fix/diagnose only prepare changes; pushing has its own button
+ALWAYS_ASK = {"sh", "shell", "code"}  # fix/diagnose only prepare changes; pushing has its own button
 MAX_STEPS = 5          # AI follow-ups after approved commands
 DOC_TTL = 30 * 60      # how long a document stays in /ask context
 MAX_DOC_CHARS = 12000
@@ -28,6 +28,10 @@ CAPABILITIES = (
     "- /fix <what to change>: AI code patch for bot/advisor.py, bot/telegram_app.py, bot/brokers.py, "
     "bot/strategy.py or main.py only (use /sh for other files), pushed only after approval.\n"
     "- /diagnose <what broke>: find why something stopped working.\n"
+    "- /code <precise task>: Ultron's coding agent. Reads the repo copy, writes surgical edits/new files, "
+    "compiles and tests them, retries on failure, then STAGES them (user taps Push). Use it for anything bigger "
+    "than a one-spot /fix: new commands, features, tests, refactors. Needs user approval before it runs.\n"
+    "- /think <question>: deep reasoning (draft, critique, final). /debate <trade idea>: bull vs bear vs verdict.\n"
     "If something needs doing, request the action instead of telling the user to type it. "
     "Request ONE /sh, /fix or /diagnose at a time and wait for its result. "
     "A later /sh replaces staged changes, so if a fix is already staged, ask the user to Push it first. "
@@ -114,6 +118,7 @@ async def on_callback(bot, update, context) -> None:
         await q.message.reply_text(f"⚠️ Unknown command /{name}")
         return
     is_sh = name in ("sh", "shell")
+    follows_up = is_sh or name == "code"
     sh_state = context.user_data.setdefault("shell", {"base": None, "cwd": ""})
     sh_state.pop("last_out", None)
     old_args = context.args
@@ -129,7 +134,7 @@ async def on_callback(bot, update, context) -> None:
         context.args = old_args
 
     out = sh_state.get("last_out")
-    if is_sh and out and depth < MAX_STEPS:
+    if follows_up and out and depth < MAX_STEPS:
         bot._append_chat_log("SYSTEM", f"Ran {command}\n{out[-800:]}")
         await bot._run_ronin_question(
             shim, context,
