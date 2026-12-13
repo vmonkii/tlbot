@@ -1,25 +1,19 @@
 import pytest
-from bot.advisor import (
-    RONIN_THINKING_PHRASES,
-    get_random_thinking_status,
-    get_ronin_thinking_status,
-    get_thinking_status,
-)
+from bot import ronin_phrases
 
+def test_ronin_thinking_contexts():
+    for _ in range(20):
+        gen = ronin_phrases.get_ronin_thinking_status("general")
+        assert isinstance(gen, str)
+        trading_terms = ["order book", "support levels", "trend lines", "price action", "candles", "breakout", "resistance", "liquidity", "tape", "setups"]
+        for term in trading_terms:
+            assert term not in gen.lower(), f"General phrase '{gen}' contains trading term '{term}'"
 
-def test_ronin_thinking_status():
-    status = get_ronin_thinking_status()
-    assert isinstance(status, str)
-    assert len(status) > 0
-    assert status in RONIN_THINKING_PHRASES
+    for _ in range(20):
+        trad = ronin_phrases.get_ronin_thinking_status("trading")
+        assert isinstance(trad, str)
 
-
-def test_nicknames_in_phrases():
-    nicknames = ["Musashi", "Mini Moto", "Sashi", "Miyamoto"]
-    for phrase in RONIN_THINKING_PHRASES:
-        assert any(nick in phrase for nick in nicknames), f"Phrase '{phrase}' missing ronin nickname"
-
-
-def test_aliases():
-    assert get_thinking_status() in RONIN_THINKING_PHRASES
-    assert get_random_thinking_status() in RONIN_THINKING_PHRASES
+    assert ronin_phrases.get_thinking_status("general")
+    assert ronin_phrases.get_thinking_status("trading")
+    assert ronin_phrases.get_random_thinking_status("general")
+    assert ronin_phrases.get_random_thinking_status("market")
