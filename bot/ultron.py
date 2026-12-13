@@ -394,7 +394,7 @@ def _build_context(question: str, chat_history: str) -> Tuple[str, str]:
     mem = advisor.load_memory()
     core = [_item_txt(c) for c in mem.get("core_profile", [])]
     if active():
-        core = [c for c in core if "lil ronin" not in c.lower()]  # old persona line must not fight this one
+        core = [c for c in core if "lil ronin" not in c.lower() and "ultron ronin" not in c.lower()]  # old persona line must not fight this one
     notes = [_item_txt(n) for n in mem.get("notes", [])]
     log_lines = [l for l in (chat_history or "").splitlines() if l.strip()]
     relevant = recall(question, notes + log_lines[:-8], k=6)

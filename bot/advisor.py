@@ -25,6 +25,21 @@ SAMURAI_QUOTES = [
     "Observe the trend like wind through bamboo—never fight its root.",
 ]
 
+RONIN_THINKING_PHRASES = [
+    "⚔️ *Musashi is sharpening his blade...*",
+    "🗡️ *Mini Moto is contemplating the strategy...*",
+    "⚔️ *Sashi is calculating the strike...*",
+    "🗡️ *Miyamoto Musashi is observing the market wind...*",
+    "⚔️ *Mini Moto is meditating on the charts...*",
+    "🗡️ *Sashi is reading the orderflow...*",
+    "⚔️ *Musashi is drawing the twin katanas...*",
+    "🗡️ *Miyamoto is assessing the battlefield...*",
+    "⚔️ *Lil Ronin Sashi is analyzing the setup...*",
+    "🗡️ *Mini Moto is reading the Five Rings...*",
+    "⚔️ *Musashi is waiting in the high grass...*",
+    "🗡️ *Sashi is balancing sword and spirit...*",
+]
+
 MAX_CORE_PROFILE = 15
 MAX_WORKING_NOTES = 25
 
@@ -49,7 +64,7 @@ def _default_memory() -> Dict[str, Any]:
     return {
         "core_profile": [
             "User runs the vmonkii/tlbot Telegram trading bot deployed on Render.",
-            "User wants one unified advisor, Ultron Ronin: Ultron\'s analytical brain with a ronin\'s discipline.",
+            "User wants one unified advisor, Musashi: master strategist and disciplined ronin with sharp analytical intelligence.",
             "User timezone is America/Phoenix (MST, UTC-7).",
             "Never trigger /live or /allout automatically; /run activates trading.",
         ],
@@ -159,6 +174,18 @@ def record_learning(
     mem["notes"] = notes
     save_memory(mem)
     return mem
+
+
+def get_ronin_thinking_status() -> str:
+    return random.choice(RONIN_THINKING_PHRASES)
+
+
+def get_thinking_status() -> str:
+    return get_ronin_thinking_status()
+
+
+def get_random_thinking_status() -> str:
+    return get_ronin_thinking_status()
 
 
 def get_random_samurai_quote() -> str:
@@ -409,9 +436,9 @@ def build_daily_reset_review() -> str:
     )
 
 def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", available_cmds: str = "", **kwargs):
-    try:  # merged Ultron Ronin brain; legacy path below is only an exception fallback
+    try:  # merged Musashi brain; legacy path below is only an exception fallback
         from bot import ultron as _ultron
-        if True:  # one shared brain: Ronin is a voice on top of Ultron's brain
+        if True:  # one shared brain: Musashi strategy and advisor
             return _ultron.ask(question, extra_context=extra_context, chat_history=chat_history,
                                available_cmds=available_cmds)
     except Exception:
