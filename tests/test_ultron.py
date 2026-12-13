@@ -8,13 +8,16 @@ from bot import ultron, advisor, agent
 
 # persona
 assert ultron.persona() == "ultron" and ultron.active()
-ultron.set_persona("ronin"); assert not ultron.active() and ultron.name() == "Lil Ronin"
-ultron.set_persona("ultron"); assert ultron.name() == "Ultron"
+ultron.set_persona("ronin"); assert ultron.active() and ultron.persona() == "ultron"  # merged: no switch
+assert ultron.name() == "Ultron Ronin"
 
 # model ladder
 os.environ["GEMINI_MODEL"] = "gem-x"
-assert ultron.models("fast")[0] == "gemini-2.5-flash" and "gem-x" in ultron.models("fast")
-assert ultron.models("smart")[0] == "gemini-2.5-pro" and len(set(ultron.models("smart"))) == len(ultron.models("smart"))
+assert ultron.models("fast")[0] == "gemini-3.8-flash" and "gem-x" in ultron.models("fast")
+assert ultron.models("smart")[0] == "gemini-3.1-pro-preview" and len(set(ultron.models("smart"))) == len(ultron.models("smart"))
+ultron._DEAD["gemini-3.8-flash"] = __import__("time").time() + 60
+assert ultron.models("fast")[0] == "gemini-3.7-flash"  # dead models are skipped
+ultron._DEAD.clear()
 
 # recall
 docs = ["User trades MNQ on the 1m chart", "User likes sushi", "Never trade during CPI release"]
@@ -82,7 +85,7 @@ reply, actions = ultron.ask("never trade fridays, show status", available_cmds="
 assert actions == ["/status"] and "<" not in reply.split("🔎")[0] and "example.com/a" in reply
 assert any("Fridays" in str(c) for c in advisor.load_memory()["core_profile"])
 
-# advisor.ask_bot_ai delegates to Ultron by default and not when persona=ronin
+# advisor.ask_bot_ai always delegates to the merged Ultron Ronin brain
 r, a = advisor.ask_bot_ai("hi", available_cmds="/status")
 assert a == ["/status"]
 assert agent.needs_approval("/code add thing", False)
