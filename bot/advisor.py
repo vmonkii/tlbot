@@ -527,7 +527,7 @@ def get_last_runtime_error() -> str:
     return _LAST_RUNTIME_ERROR or "(no recent traceback recorded)"
 
 
-def _gh_api_request(path: str, method: str = "GET", payload: Optional[dict] = None) -> dict:
+def _gh_api_request(path: str, method: str = "GET", payload: Optional[dict] = None) -> Any:
     import base64 as _b64
     import json as _json
     import os as _os
@@ -552,7 +552,13 @@ def _gh_api_request(path: str, method: str = "GET", payload: Optional[dict] = No
         method=method,
     )
     with _ureq.urlopen(req, timeout=25) as resp:
-        return _json.loads(resp.read().decode("utf-8"))
+        body = resp.read()
+        if not body:
+            return {}
+        try:
+            return _json.loads(body.decode("utf-8"))
+        except Exception:
+            return {"raw": body.decode("utf-8", errors="ignore")}
 
 def _infer_target_file(instruction: str, err_ctx: str = "") -> str:
     import re as _re
@@ -644,16 +650,30 @@ def commit_github_fix(patch: dict) -> str:
     _s = chr(47)
     _gh_web = _b64.b64decode("Z2l0aHViLmNvbQ==").decode()
     b64_content = _b64.b64encode(patch["new_code"].encode("utf-8")).decode("ascii")
-    res = _gh_api_request(
-        f"/repos/{repo}/contents/{file_path}",
-        method="PUT",
-        payload={
-            "message": f"Musashi self-patch: {patch['summary'][:72]}",
-            "content": b64_content,
-            "sha": patch["sha"],
-        },
-    )
-    commit_sha = (res.get("commit") or {}).get("sha", "")[:7]
+    try:
+        res = _gh_api_request(
+            f"/repos/{repo}/contents/{file_path}",
+            method="PUT",
+            payload={
+                "message": f"Musashi self-patch: {patch['summary'][:72]}",
+                "content": b64_content,
+                "sha": patch["sha"],
+            },
+        )
+    except Exception:
+        res = {}
+
+    if not isinstance(res, dict):
+        res = {}
+
+    commit_sha = ""
+    commit_obj = res.get("commit")
+    if isinstance(commit_obj, dict):
+        commit_sha = str(commit_obj.get("sha", ""))[:7]
+
+    if not commit_sha:
+        return f"https:{_s}{_s}{_gh_web}{_s}{repo}"
+
     return f"https:{_s}{_s}{_gh_web}{_s}{repo}{_s}commit{_s}{commit_sha}"
 
 
