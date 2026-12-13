@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import logging
+import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
+
+import requests
+
+log = logging.getLogger("models")
 
 
 ENV_TO_BASE_URL = {
@@ -318,3 +324,157 @@ class RuntimeState:
     # Estimated commissions + spread/slippage charged today (account currency).
     daily_fees: float = 0.0
     fee_blocked: int = 0
+
+
+@dataclass
+class ModelEndpoint:
+    provider: str
+    model_name: str
+    base_url: str
+    api_key_env: str = ""
+    format_type: str = "openai"
+    cooldown_until: float = 0.0
+    failures: int = 0
+    successes: int = 0
+
+    def get_api_key(self) -> str:
+        if not self.api_key_env:
+            return ""
+        return __import__("os").getenv(self.api_key_env, "").strip()
+
+
+DEFAULT_FREE_ENDPOINTS = [
+    ModelEndpoint(
+        provider="huggingface",
+        model_name="meta-llama/Meta-Llama-3-8B-Instruct",
+        base_url="https://api-inference.huggingface.co/models/meta-llama/Meta-Llama-3-8B-Instruct",
+        api_key_env="HUGGINGFACE_API_KEY",
+        format_type="huggingface",
+    ),
+    ModelEndpoint(
+        provider="huggingface",
+        model_name="mistralai/Mistral-7B-Instruct-v0.3",
+        base_url="https://api-inference.huggingface.co/models/mistralai/Mistral-7B-Instruct-v0.3",
+        api_key_env="HUGGINGFACE_API_KEY",
+        format_type="huggingface",
+    ),
+    ModelEndpoint(
+        provider="huggingface",
+        model_name="Qwen/Qwen2.5-72B-Instruct",
+        base_url="https://api-inference.huggingface.co/models/Qwen/Qwen2.5-72B-Instruct",
+        api_key_env="HUGGINGFACE_API_KEY",
+        format_type="huggingface",
+    ),
+    ModelEndpoint(
+        provider="openrouter_free",
+        model_name="meta-llama/llama-3-8b-instruct:free",
+        base_url="https://openrouter.ai/api/v1/chat/completions",
+        api_key_env="OPENROUTER_API_KEY",
+        format_type="openai",
+    ),
+    ModelEndpoint(
+        provider="groq_free",
+        model_name="llama3-8b-8192",
+        base_url="https://api.groq.com/openai/v1/chat/completions",
+        api_key_env="GROQ_API_KEY",
+        format_type="openai",
+    ),
+    ModelEndpoint(
+        provider="ollama_local",
+        model_name="llama3",
+        base_url="http://localhost:11434/v1/chat/completions",
+        api_key_env="",
+        format_type="openai",
+    ),
+]
+
+
+class ModelFallbackRotator:
+    def __init__(self, endpoints: list[ModelEndpoint] | None = None) -> None:
+        self.endpoints = endpoints if endpoints is not None else list(DEFAULT_FREE_ENDPOINTS)
+
+    def query(self, prompt: str, system_prompt: str = "", temperature: float = 0.7, max_tokens: int = 1024) -> tuple[str, str, str]:
+        now = time.time()
+        sorted_endpoints = sorted(
+            self.endpoints,
+            key=lambda e: (e.cooldown_until > now, e.failures - e.successes)
+        )
+
+        last_error = ""
+        for ep in sorted_endpoints:
+            if ep.cooldown_until > now:
+                continue
+            try:
+                text = self._call_endpoint(ep, prompt, system_prompt, temperature, max_tokens)
+                if text:
+                    ep.successes += 1
+                    ep.cooldown_until = 0.0
+                    return text, ep.provider, ep.model_name
+            except Exception as e:
+                err_str = str(e)
+                last_error = err_str
+                ep.failures += 1
+                if "429" in err_str or "rate limit" in err_str.lower() or "503" in err_str or "502" in err_str:
+                    ep.cooldown_until = time.time() + 60.0
+                log.warning(f"Model endpoint {ep.provider}/{ep.model_name} failed: {e}. Rotating...")
+                continue
+
+        if self.endpoints:
+            ep = self.endpoints[0]
+            try:
+                ep.cooldown_until = 0.0
+                text = self._call_endpoint(ep, prompt, system_prompt, temperature, max_tokens)
+                if text:
+                    return text, ep.provider, ep.model_name
+            except Exception as e:
+                last_error = str(e)
+
+        raise RuntimeError(f"All free model fallback providers failed. Last error: {last_error}")
+
+    def _call_endpoint(self, ep: ModelEndpoint, prompt: str, system_prompt: str, temperature: float, max_tokens: int) -> str:
+        api_key = ep.get_api_key()
+        headers = {}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        if ep.format_type == "huggingface":
+            combined = f"System: {system_prompt}\nUser: {prompt}\nAssistant:" if system_prompt else prompt
+            payload = {
+                "inputs": combined,
+                "parameters": {"temperature": temperature, "max_new_tokens": max_tokens, "return_full_text": False}
+            }
+            resp = requests.post(ep.base_url, json=payload, headers=headers, timeout=25)
+            if resp.status_code == 429:
+                raise RuntimeError(f"Rate limit 429 from Hugging Face: {resp.text}")
+            if resp.status_code != 200:
+                raise RuntimeError(f"Hugging Face HTTP {resp.status_code}: {resp.text}")
+            data = resp.json()
+            if isinstance(data, list) and len(data) > 0 and "generated_text" in data[0]:
+                return str(data[0]["generated_text"]).strip()
+            if isinstance(data, dict) and "generated_text" in data:
+                return str(data["generated_text"]).strip()
+            return str(data)
+
+        elif ep.format_type == "openai":
+            messages = []
+            if system_prompt:
+                messages.append({"role": "system", "content": system_prompt})
+            messages.append({"role": "user", "content": prompt})
+            payload = {
+                "model": ep.model_name,
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            resp = requests.post(ep.base_url, json=payload, headers=headers, timeout=25)
+            if resp.status_code == 429:
+                raise RuntimeError(f"Rate limit 429 from {ep.provider}: {resp.text}")
+            if resp.status_code != 200:
+                raise RuntimeError(f"{ep.provider} HTTP {resp.status_code}: {resp.text}")
+            data = resp.json()
+            choices = data.get("choices", [])
+            if choices and "message" in choices[0]:
+                return str(choices[0]["message"].get("content", "")).strip()
+            return str(data)
+
+        raise ValueError(f"Unknown format type: {ep.format_type}")
