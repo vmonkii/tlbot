@@ -25,6 +25,29 @@ def watchlist() -> list[str]:
     return [s.strip().upper() for s in os.getenv("CHART_WATCHLIST", "MNQ,MES,MGC,MCL,BTC").split(",") if s.strip()]
 
 
+def _scanner():
+    """The running AllOut scanner, or None."""
+    bot, uid = _state["bot"], _uid()
+    try:
+        return bot._manager.allout_scanner(uid) if bot and uid is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def active_watchlist() -> list[str]:
+    """CHART_WATCHLIST, plus every AllOut market that Yahoo can chart while AllOut is running.
+    Names that are the same market under another spelling (MGC / XAUUSD) are charted once."""
+    names, seen = [], set()
+    sc = _scanner()
+    for n in watchlist() + (list(sc.markets) if sc else []):
+        y = specialists.yahoo_symbol(n)
+        key = y or n
+        if (sc is None or y) and key not in seen:
+            seen.add(key)
+            names.append(n)
+    return names
+
+
 def fetch(name: str) -> list[tuple]:
     """Completed (time, open, high, low, close) bars from Yahoo. Empty on failure."""
     symbol = specialists.yahoo_symbol(name) or name
@@ -171,19 +194,20 @@ def cleanest(limit: int = 3) -> list[tuple[str, bytes]]:
 
 def fresh_alerts() -> list[tuple[str, bytes]]:
     found = []
-    for name in watchlist():
+    for name in active_watchlist():
         bars = fetch(name)
         if not bars or time.time() - bars[-1][0] > 3 * BAR:  # market closed or stale feed
             continue
+        market = specialists.yahoo_symbol(name) or name
         for s in find(bars):
-            key = (name, bars[s["i"]][0])
+            key = (market, bars[s["i"]][0])
             if s["i"] == len(bars) - 1 and s["score"] >= _state["min"] and key not in _state["sent"]:
                 _state["sent"].add(key)
                 head, tail, markup = "👀 Here's a nice one\n", "", buttons(name, bars, s)
-                if markup and engine_running():  # engine on = auto-trade on, no tap
-                    problem = auto_enter(name, s["side"])
-                    head, markup = ("🤖 Auto-taking this one\n" if not problem else "👀 Setup (not taken)\n"), None
-                    tail = "\n" + ("📨 Sent to engine (its limits still apply)." if not problem else f"❌ {problem}")
+                if markup and engine_running():  # engine / AllOut on = auto-trade on, no tap
+                    problem = auto_enter(name, s)
+                    head, markup = (("🤖 Auto-taking this one\n" if not problem else "👀 Setup (not taken)\n"), None)
+                    tail = "\n" + ("📨 Sent to AllOut/engine (its limits still apply)." if not problem else f"❌ {problem}")
                 found.append((head + caption(name, bars, s) + tail, render(name, bars, s), markup))
     return found
 
@@ -201,13 +225,29 @@ def engine_running() -> bool:
         return False
 
 
-def auto_enter(name, side) -> str:
-    """Hand a fresh setup to the running engine (same path as the button). Returns why not, or ""."""
+def _notify(text: str) -> None:
+    token, chat = os.getenv("TELEGRAM_BOT_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", "").split(",")[0].strip()
+    if not (token and chat):
+        return
+    try:
+        requests.post(f"https://api.telegram.org/bot{token}/sendMessage", data={"chat_id": chat, "text": text}, timeout=15)
+    except Exception as exc:  # noqa: BLE001 - never log the URL, it holds the token
+        log.warning("chart notify failed (%s)", type(exc).__name__)
+
+
+def auto_enter(name, s) -> str:
+    """Hand a fresh setup to AllOut (symbol mapped to its own market) or the running engine.
+    `s` is the setup dict. Returns why not, or ""."""
     bot, chat = _state["bot"], os.getenv("TELEGRAM_CHAT_ID", "").split(",")[0].strip()
     if bot is None or not chat.lstrip("-").isdigit():
         return "Auto-trade has no user/engine to use."
+    risk = abs(s["entry"] - s["stop"])
+    rr = abs(s["target"] - s["entry"]) / risk if risk else 2.0
     try:
-        return bot._manager.request_entry(int(chat), name, int(side))
+        sc = bot._manager.allout_scanner(int(chat))
+        if sc is not None:
+            sc.notify = _notify
+        return bot._manager.request_entry(int(chat), name, int(s["side"]), risk, rr)
     except Exception as exc:  # noqa: BLE001
         return f"Auto-trade failed ({type(exc).__name__})."
 
@@ -260,7 +300,16 @@ def register(app, bot) -> None:
                 reply_markup=InlineKeyboardMarkup.de_json(markup, context.bot))
         else:
             await q.edit_message_reply_markup(None)  # no double taps
-            problem = bot._manager.request_entry(user_id, name, int(side))
+            bars = await asyncio.to_thread(fetch, name)
+            hit = next((x for x in find(bars) if bars[x["i"]][0] == int(ts) and x["side"] == int(side)), None)
+            if hit is None:
+                problem = "Could not rebuild that setup from the chart data."
+            else:
+                sc = bot._manager.allout_scanner(user_id)
+                if sc is not None:
+                    sc.notify = _notify
+                risk = abs(hit["entry"] - hit["stop"])
+                problem = bot._manager.request_entry(user_id, name, int(side), risk, abs(hit["target"] - hit["entry"]) / risk)
             if problem:
                 await q.message.reply_text(f"❌ {problem}")
             else:
@@ -301,7 +350,7 @@ def register(app, bot) -> None:
         arg = (context.args or [""])[0].lower()
         if arg in ("on", "off"):
             _state["on"] = arg == "on"
-        await update.message.reply_text(f"Chart alerts {'ON' if _state['on'] else 'OFF'} for {', '.join(watchlist())}. /alerts on|off")
+        await update.message.reply_text(f"Chart alerts {'ON' if _state['on'] else 'OFF'} for {', '.join(active_watchlist())}. /alerts on|off")
 
     async def minscore(update, context):
         if not file_push.is_authorized(update):

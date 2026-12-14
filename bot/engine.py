@@ -1554,12 +1554,22 @@ class UserTradingEngine:
 
 
 class EngineManager:
-    def request_entry(self, user_id: int, symbol: str, side: int) -> str:
+    def allout_scanner(self, user_id: int):
+        """The running AllOut scanner for this user, or None."""
+        active = self._engines.get(user_id)
+        if active and not active[1].done() and hasattr(active[0], "request_chart_entry"):
+            return active[0]
+        return None
+
+    def request_entry(self, user_id: int, symbol: str, side: int, risk: float = 0.0, rr: float = 2.0) -> str:
         """Queue a one-off entry for the running engine. Returns why not, or "" if queued."""
         from bot.specialists import yahoo_symbol
+        scanner = self.allout_scanner(user_id)
+        if scanner is not None:      # AllOut: map the symbol (MGC -> XAUUSD ...) and take it on its own markets
+            return scanner.request_chart_entry(symbol, side, risk, rr)
         active = self._engines.get(user_id)
         if not active or active[1].done() or not isinstance(active[0], UserTradingEngine):
-            return "Start the engine with /run first (not available in AllOut mode)."
+            return "Start the engine with /run (or AllOut) first."
         engine = active[0]
         traded = engine._config.strategy.symbol
         if (yahoo_symbol(traded) or traded) != (yahoo_symbol(symbol) or symbol):

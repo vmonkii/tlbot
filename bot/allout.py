@@ -11,6 +11,7 @@ it refuses to enter a symbol that already has a position it does not own.
 from __future__ import annotations
 
 import asyncio
+import collections
 import dataclasses
 import math
 import time
@@ -22,7 +23,7 @@ from bot.sizing import size_for_risk
 from bot.brain import Brain
 from bot.brokers import BrokerApiError, create_broker_client, normalize_broker_name
 from bot.costs import round_trip_cost_price
-from bot.instruments import ALL_INSTRUMENTS, find_instrument, symbol_for_broker
+from bot.instruments import ALL_INSTRUMENTS, find_instrument, futures_root, symbol_for_broker
 from bot.levels import fetch_levels, resolve_source
 from bot.models import ALWAYS_IN_MODES, SUPPORTED_STRATEGY_MODES, UserConfig
 from bot.strategy import ScalpStrategy, StrategySignal
@@ -336,6 +337,10 @@ class AllOutScanner:
         self._level_task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
         self._entry_lock = asyncio.Lock()
+        # Chart setups (the 👀 pictures) are handed in from another thread and taken here,
+        # on the scanner's own loop, through the same sizing / margin / broker path as any entry.
+        self.chart_queue: collections.deque = collections.deque()
+        self.notify = None                # optional callable(text) -> None, set by the chart alerts
         # AllOut can run several markets at once. slots=1 keeps the old
         # one-trade-at-a-time behaviour.
         self.positions: dict[str, PaperTrade] = {}
@@ -1382,6 +1387,151 @@ class AllOutScanner:
             self.last_error = (f'{symbol} dropped from the watchlist: the broker cannot quote it '
                                f'({self._why(exc)}). Scanning the markets it can.')
 
+    # ------------------------------------------------------------------ chart setups --
+    def _family(self, symbol: str) -> str:
+        """Yahoo ticker for a market: the broker-independent key (MGC, GC, XAUUSD, GOLD -> GC=F)."""
+        from bot.specialists import yahoo_symbol
+        inst = find_instrument(symbol)       # same ticker the chart fetch uses, so charts and markets agree
+        return str(yahoo_symbol(symbol) or (inst.aliases.get('yahoo') if inst else '') or '')
+
+    def resolve_market(self, name: str) -> str | None:
+        """Map ANY spelling of an instrument onto the symbol the ACTIVE broker lists it under.
+
+        TradeLocker: MGC/GC/GOLD -> XAUUSD.  Tradovate: XAUUSD/GOLD -> MGC (micro first) or GC.
+        Vest and the rest: whatever that broker calls it. None if AllOut has no such market.
+        """
+        raw = (name or '').strip().upper()
+        if not raw:
+            return None
+        have = {self._squash(m): m for m in self.markets if m not in self.dropped}
+        inst = find_instrument(raw)
+        cands: list[str] = []
+        if inst is not None:                    # the broker's own name for it comes first
+            cands.append(str(symbol_for_broker(inst, self.broker)).upper())
+        cands.append(raw)
+        for c in list(cands):
+            cands += symbol_candidates(c)
+        for c in cands:
+            hit = have.get(self._squash(c))
+            if hit:
+                return hit
+        # Same underlying market listed under a different name at this broker
+        # (XAUUSD on a futures broker, MGC on a CFD broker): match by chart ticker.
+        fam = self._family(raw)
+        if not fam:
+            return None
+        same = [m for m in have.values() if self._family(m) == fam]
+        if not same:
+            return None
+        root = (futures_root(raw) or '').lower()
+
+        def rank(m: str):
+            mi = find_instrument(m)
+            return (0 if root and mi and mi.key == root else 1, mi.tick_value if mi else 1e9)
+        return min(same, key=rank)
+
+    def request_chart_entry(self, name: str, side: int, risk: float, rr: float = 2.0, label: str = '') -> str:
+        """Queue a chart setup for the scanner. Returns why not, or '' if queued. Thread-safe."""
+        if not self.running or self._stop.is_set():
+            return 'AllOut is not scanning right now.'
+        symbol = self.resolve_market(name)
+        if symbol is None:
+            return f'{name} is not on the AllOut market list (/allout symbols).'
+        if not (math.isfinite(risk) and risk > 0):
+            return 'The setup has no usable stop distance.'
+        if symbol in self.positions:
+            return f'{symbol}: AllOut is already in a trade on it.'
+        if len(self.positions) >= self.max_open:
+            return f'All {self.max_open} AllOut slot(s) are in use.'
+        self.chart_queue.append((symbol, 1 if side > 0 else -1, float(risk), float(rr), label or name, time.time()))
+        return ''
+
+    def _say(self, text: str) -> None:
+        cb = self.notify
+        if callable(cb):
+            try:
+                cb(text)
+            except Exception:
+                pass
+
+    async def _drain_chart_queue(self, client: Any) -> None:
+        while self.chart_queue:
+            symbol, side, risk, rr, label, queued = self.chart_queue.popleft()
+            if time.time() - queued > 180:
+                continue                      # stale: the bar it fired on is long gone
+            try:
+                why = await self._take_chart(client, symbol, side, risk, rr, label)
+            except Exception as exc:
+                why = f'failed ({self._why(exc)})'
+            word = 'LONG' if side > 0 else 'SHORT'
+            if why:
+                self._say(f'❌ AllOut skipped {label} {word} ({symbol}): {why}')
+            else:
+                p = self.positions.get(symbol)
+                if p is not None:
+                    tgt = f'{p.target:.6g}' if p.target is not None else 'trail'
+                    self._say(f'🤖 AllOut took {label} {word} as {symbol} on {self.plan.account_label}\n'
+                              f'Entry {p.entry:.6g} | Stop {p.stop:.6g} | Target {tgt} | Qty {p.qty:g}')
+
+    async def _take_chart(self, client: Any, symbol: str, side: int, risk: float, rr: float, label: str) -> str:
+        from bot.engine import _symbol_meta, _points_to_price_distance as _p2d
+        from bot.margin import resolve_daily_limit
+        now = time.time()
+        base = self.config.strategy
+        if symbol in self.positions:
+            return 'already in a trade on it.'
+        if len(self.positions) >= self.max_open:
+            return f'all {self.max_open} slot(s) are in use.'
+        lim = resolve_daily_limit(self._equity(), base)
+        if lim > 0 and self.net <= -abs(lim):
+            return 'daily loss limit reached.'
+        if base.max_trades_per_session > 0 and self.count >= base.max_trades_per_session:
+            return 'session trade limit reached.'
+        price = await self._quote(client, symbol)
+        tick, tick_value = _symbol_meta(symbol)
+        if not all(math.isfinite(x) and x > 0 for x in (tick, tick_value)):
+            return 'missing tick size or contract value.'
+        value = await self._point_value(symbol, tick, tick_value)
+        if value is None:
+            return 'no contract value yet.'
+        # Take the setup's stop DISTANCE and R:R, applied to the broker's own live price.
+        # Yahoo's gold futures and the broker's XAUUSD never quote exactly the same number.
+        rnd_stop, rnd_tgt = (math.floor, math.ceil) if side > 0 else (math.ceil, math.floor)
+        stop = rnd_stop((price - side * risk) / tick) * tick
+        target = rnd_tgt((price + side * abs(price - stop) * max(1.0, rr)) / tick) * tick
+        if stop <= 0 or target <= 0 or abs(price - stop) < tick * 0.5:
+            return 'stop distance is smaller than one tick.'
+        overrides = (self.brain._settings_cached(self.uid).get('fees') or {})
+        cost = round_trip_cost_price(symbol, price, overrides)
+        risk_pct = min(base.max_risk_percent, base.min_risk_percent)
+        qty, sizing_why = self._size(symbol, price, stop, cost, value, risk_pct)
+        if qty <= 0:
+            return sizing_why or 'risk budget cannot cover the minimum size.'
+        trail = act = lock = 0.0
+        tpts = float(getattr(base, 'trailing_stop_points', 0.0) or 0.0)
+        if self.trail_enabled and tpts > 0:
+            trail = _p2d(tpts, symbol=symbol, reference_price=price)
+            act = _p2d(max(0.0, float(getattr(base, 'trailing_activation_points', 0.0) or 0.0)), symbol=symbol, reference_price=price)
+            lock = _p2d(max(0.0, float(getattr(base, 'trailing_lock_in_points', 0.0) or 0.0)), symbol=symbol, reference_price=price)
+        per_unit_risk = (abs(price - stop) + cost) * value
+        trade = PaperTrade(symbol, 'chart_setup', 900, side, price, stop, target, qty, cost * value * qty, value,
+                           qty * per_unit_risk, risk_pct, 1.0, now, 0.0, f'chart setup {label}', False,
+                           trail=trail, flip=False, best=price, activate=act, lock=lock)
+        async with self._entry_lock:
+            if symbol in self.positions or len(self.positions) >= self.max_open:
+                return 'a slot was taken first.'
+            if self.plan.real:
+                trade = await self._open_real(trade, price, now)
+                if trade is None:
+                    return self.skip or self.last_error or 'the broker did not fill it.'
+            if trade.trail > 0:
+                trade.best = trade.entry
+            self.positions[symbol] = trade
+            self.position_price = price
+            self.count += 1
+            self.skip = ''
+        return ''
+
     async def _scan(self, client: Any) -> None:
         """Watch the open trade first, then quote every other market in parallel.
 
@@ -1389,6 +1539,7 @@ class AllOutScanner:
         got a price once every few tens of seconds and its bars - and therefore
         its signals - arrived far too slowly to ever trade.
         """
+        await self._drain_chart_queue(client)
         now = time.time()
         self.setups = 0
         held = [s for s in self.positions if now >= self._failed_until.get(s, 0.0)]
