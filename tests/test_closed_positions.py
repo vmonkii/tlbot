@@ -1,0 +1,170 @@
+"""Closed-position rebuild must reproduce the TradeLocker app's Closed Positions -> Today numbers."""
+from datetime import timedelta, timezone
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+
+from bot import account_report
+from bot.brokers import TradeLockerBrokerClient
+
+ZONE = timezone(timedelta(hours=-7))  # Phoenix
+INSTRUMENTS = {  # id: (name, lotSize, quote)
+    1: ('GBPUSD', 100000, 'USD'), 2: ('BTCUSD', 1, 'USD'), 3: ('EURUSD', 100000, 'USD'),
+    4: ('XAGUSD', 5000, 'USD'), 5: ('USDJPY', 100000, 'JPY'), 6: ('EURGBP', 100000, 'GBP'),
+}
+
+
+class StubSDK:
+    account_id, acc_num = 100, 1
+
+    def __init__(self, orders, state):
+        self.orders, self.state = orders, state
+
+    def get_all_accounts(self):
+        return [{'id': 200, 'accNum': 2}]
+
+    def _set_account_id_and_acc_num(self, account_id, acc_num):
+        self.account_id, self.acc_num = account_id, acc_num
+
+    def get_account_state(self):
+        return dict(self.state)
+
+    def get_all_orders(self, history=False, start_timestamp=0, **_):
+        assert history is True
+        return [o for o in self.orders if o['lastModified'] >= start_timestamp]
+
+    def get_all_instruments(self):
+        return [{'tradableInstrumentId': i, 'name': v[0]} for i, v in INSTRUMENTS.items()]
+
+    def get_instrument_details(self, instrument_id, *_):
+        _name, lot, quote = INSTRUMENTS[instrument_id]
+        return {'lotSize': lot, 'quotingCurrency': quote}
+
+
+class Book:
+    """Builds orders history the way the broker reports it: entry + exit order per position."""
+
+    def __init__(self):
+        self.orders, self.n = [], 0
+        self.t0 = account_report.day_start_ms(ZONE)
+
+    def trade(self, inst, side, qty, entry, exit_, minute):
+        self.n += 1
+        opposite = 'sell' if side == 'buy' else 'buy'
+        ts = self.t0 + minute * 60_000
+        for oid, s, px, when in ((self.n * 10, side, entry, ts - 5_000), (self.n * 10 + 1, opposite, exit_, ts)):
+            self.orders.append({'id': oid, 'tradableInstrumentId': inst, 'side': s, 'filledQty': qty, 'avgPrice': px,
+                                'positionId': self.n, 'lastModified': when, 'createdDate': when, 'status': 'Filled'})
+
+    def client(self, **state):
+        base = {'balance': '474.32', 'availableFunds': '474.32'}
+        client = object.__new__(TradeLockerBrokerClient)
+        client._tl = StubSDK(self.orders, {**base, **state})
+        client._account_acc_num, client._report_environment = {}, 'demo'
+        return client
+
+
+@pytest.fixture(autouse=True)
+def _fresh():
+    account_report.reset_clients()
+    yield
+    account_report.reset_clients()
+
+
+def cfg():
+    return SimpleNamespace(credentials={'environment': 'demo'}, account_id='200', broker='tradelocker')
+
+
+def run(monkeypatch, book, **state):
+    monkeypatch.setattr(account_report, 'create_broker_client', lambda *_: book.client(**state))
+    return account_report.trade_locker_report(cfg(), include_fills=True, tz=ZONE)
+
+
+def screenshot_book():
+    """The rows visible in the app screenshot, oldest first."""
+    b = Book()
+    b.trade(4, 'buy', 0.02, 43.775, 43.734, 1)     # XAGUSD  -4.10 (stop loss)
+    b.trade(1, 'buy', 0.03, 1.29167, 1.29162, 2)   # GBPUSD  -0.15
+    b.trade(1, 'sell', 0.03, 1.29161, 1.29170, 3)  # GBPUSD  -0.27
+    b.trade(3, 'sell', 0.01, 1.07831, 1.07846, 4)  # EURUSD  -0.15
+    b.trade(2, 'buy', 0.09, 47577.66, 47595.74, 5)  # BTCUSD  +1.63
+    b.trade(1, 'buy', 0.02, 1.29170, 1.29171, 6)   # GBPUSD  +0.02
+    return b
+
+
+def test_rows_match_the_app_to_the_cent(monkeypatch):
+    text = run(monkeypatch, screenshot_book())
+    for row in ('GBPUSD BUY 0.02 1.2917 → 1.29171  0.02', 'BTCUSD BUY 0.09 47577.66 → 47595.74  1.63',
+                'EURUSD SELL 0.01 1.07831 → 1.07846  -0.15', 'GBPUSD SELL 0.03 1.29161 → 1.2917  -0.27',
+                'GBPUSD BUY 0.03 1.29167 → 1.29162  -0.15'):
+        assert row in text
+    # the sixth row (XAGUSD, -4.10) is older than the five listed; it is still in the total
+    assert 'Total P&L: -3.02' in text and 'Amount: 0.20 lots' in text and 'Closed positions: 6' in text
+
+
+def test_xagusd_row_is_minus_4_10(monkeypatch):
+    b = Book()
+    b.trade(4, 'buy', 0.02, 43.775, 43.734, 1)
+    monkeypatch.setattr(account_report, 'create_broker_client', lambda *_: b.client())
+    summary = account_report.closed_summary(account_report._read(cfg(), zone=ZONE)[1], ZONE)
+    assert summary['gross'] == Decimal('-4.10')
+
+
+def test_yesterday_is_excluded_and_partials_net_out(monkeypatch):
+    b = screenshot_book()
+    b.trade(1, 'buy', 1.0, 1.30000, 1.20000, -60)  # closed 1h before local midnight: not "today"
+    b.orders += [  # one position: open 0.04, close 0.01 then 0.03 (average-cost, two rows)
+        {'id': 900, 'tradableInstrumentId': 1, 'side': 'buy', 'filledQty': 0.04, 'avgPrice': 1.20000, 'positionId': 77, 'lastModified': b.t0 + 10_000, 'createdDate': b.t0 + 10_000},
+        {'id': 901, 'tradableInstrumentId': 1, 'side': 'sell', 'filledQty': 0.01, 'avgPrice': 1.20100, 'positionId': 77, 'lastModified': b.t0 + 20_000, 'createdDate': b.t0 + 20_000},
+        {'id': 902, 'tradableInstrumentId': 1, 'side': 'sell', 'filledQty': 0.03, 'avgPrice': 1.20200, 'positionId': 77, 'lastModified': b.t0 + 30_000, 'createdDate': b.t0 + 30_000}]
+    monkeypatch.setattr(account_report, 'create_broker_client', lambda *_: b.client())
+    summary = account_report.closed_summary(account_report._read(cfg(), zone=ZONE)[1], ZONE)
+    assert summary['count'] == 8 and summary['gross'] == Decimal('-3.02') + Decimal('1.00') + Decimal('6.00')
+
+
+def test_usdjpy_converted_and_cross_currency_flagged(monkeypatch):
+    b = Book()
+    b.trade(5, 'buy', 0.1, 150.00, 150.10, 1)   # 0.10 * 100000/150.10 = 6.66
+    b.trade(6, 'buy', 0.1, 0.8500, 0.8510, 2)   # GBP-quoted: can't be priced in USD
+    monkeypatch.setattr(account_report, 'create_broker_client', lambda *_: b.client())
+    summary = account_report.closed_summary(account_report._read(cfg(), zone=ZONE)[1], ZONE)
+    assert summary['gross'] == Decimal('6.66') and summary['unpriced'] == 1
+
+
+def test_fee_is_exact_when_broker_session_equals_app_day(monkeypatch):
+    text = run(monkeypatch, screenshot_book(), todayGross='-3.02', todayFees='1.25', todayNet='-4.27', todayTradesCount=12)
+    assert 'Fee: -1.25' in text and 'Net after fees: -4.27' in text and '~' not in text
+
+
+def test_fee_scaled_when_broker_session_is_shorter_than_app_day(monkeypatch):
+    # Broker "today" only saw the newest 3 closes: +0.02 +1.63 -0.15 = 1.50
+    text = run(monkeypatch, screenshot_book(), todayGross='1.50', todayFees='0.60', todayNet='0.90', todayTradesCount=6)
+    # 3 newest closes = 0.02 + 0.09 + 0.01 = 0.12 lots -> $5/lot; app day has 0.20 lots -> $1.00
+    assert 'Fee: -1.00 (~ scaled from broker session (3 closes))' in text
+    assert 'Broker session: gross 1.50 · fees 0.60 · net 0.90 · fills 6' in text
+
+
+def test_no_clean_session_match_never_invents_a_fee(monkeypatch):
+    text = run(monkeypatch, screenshot_book(), todayGross='-999.00', todayFees='5.00', todayNet='-1004.00', todayTradesCount=3)
+    assert 'Fee: unavailable' in text and 'Total P&L: -3.02' in text
+
+
+def test_order_history_failure_falls_back_to_broker_figures(monkeypatch):
+    b = screenshot_book()
+    client = b.client(todayGross='809.97', todayFees='-580.83', todayNet='229.14', todayTradesCount=12)
+    client._tl.get_all_orders = lambda **_: (_ for _ in ()).throw(ValueError('down'))
+    monkeypatch.setattr(account_report, 'create_broker_client', lambda *_: client)
+    text = account_report.trade_locker_report(cfg(), tz=ZONE)
+    assert 'Today gross P&L: 809.97' in text and 'Today net P&L: 229.14' in text and 'Total P&L' not in text
+
+
+def test_equity_uses_projected_balance_and_figures_feed_the_mainframe(monkeypatch):
+    b = screenshot_book()
+    monkeypatch.setattr(account_report, 'create_broker_client', lambda *_: b.client(projectedBalance='480.00'))
+    text = account_report.trade_locker_report(cfg(), tz=ZONE)
+    assert 'Equity: 480.00' in text and 'Open net P&L: 5.68' in text
+    status = {'account_balance': 500.79, 'daily_realized_pnl': -5508.73, 'total_pnl': -5508.73}
+    figures = account_report.overlay_status(cfg(), status, ttl=0)
+    assert figures['view'] == 'app' and figures['today_gross'] == pytest.approx(-3.02)
+    assert status['account_balance'] == 474.32 and status['daily_realized_pnl'] is None
