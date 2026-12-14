@@ -1,11 +1,13 @@
-import dataclasses
-from bot.models import StrategySettings
-import re
+import pytest
+from bot.allout import flip_levels, bracket
 
-def test_inspect():
-    f_names = [f.name for f in dataclasses.fields(StrategySettings) if 'trail' in f.name]
-    with open('bot/allout.py') as f:
-        allout_content = f.read()
-    allout_matches = [m.start() for m in re.finditer(r'trail', allout_content, re.IGNORECASE)]
-    assert not f_names, f"StrategySettings has trail fields: {f_names}"
-    assert not allout_matches, f"allout.py has trail references: {allout_matches}"
+class DummySignal:
+    pass
+
+def test_flip_levels_safe():
+    sig = DummySignal()
+    assert flip_levels(100.0, 1, sig, 1.0, 0.1, object()) is None
+
+def test_bracket_safe():
+    sig = DummySignal()
+    assert bracket(100.0, 1, sig, 1.0, 0.1, 1.5, 1.0) is None

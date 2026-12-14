@@ -28,7 +28,7 @@ from bot.levels import fetch_levels, resolve_source
 from bot.models import ALWAYS_IN_MODES, SUPPORTED_STRATEGY_MODES, UserConfig
 from bot.strategy import ScalpStrategy, StrategySignal
 
-SCOPES = {'market', 'strategies', 'markets', 'all'}
+SCOPES = {'market', 'strategies', 'markets', 'all'} # allout scopes
 MODES = tuple(sorted(SUPPORTED_STRATEGY_MODES))
 # "rapid" style: always-in stop-and-reverse first, then the fast setups. The
 # scanner used to arm 30 slow modes and almost none of them could fire on a
@@ -196,7 +196,7 @@ def flip_levels(price: float, side: int, signal: StrategySignal, tick: float,
         return None
     if min(price, tick) <= 0 or cost < 0:
         return None
-    atr = float(signal.atr or 0.0)
+    atr = float(getattr(signal, 'atr', 0.0) or 0.0)
     if not math.isfinite(atr) or atr <= 0:
         return None
     atr_mult = max(0.05, float(getattr(cfg, 'flip_trail_atr', 1.0) or 1.0))
@@ -218,17 +218,19 @@ def bracket(price: float, side: int, signal: StrategySignal, tick: float,
         return None
     if min(price, tick, min_rr) <= 0 or min(cost, fee_gate_x) < 0:
         return None
-    atr = float(signal.atr or 0)
-    if any(x is not None and not math.isfinite(x) for x in (signal.estimated_stop_price, signal.target_price)):
+    atr = float(getattr(signal, 'atr', 0.0) or 0)
+    est_stop = getattr(signal, 'estimated_stop_price', None)
+    tgt_price = getattr(signal, 'target_price', None)
+    if any(x is not None and not math.isfinite(x) for x in (est_stop, tgt_price)):
         return None
-    risk = side * (price - (signal.estimated_stop_price or price))  # the setup's own stop
+    risk = side * (price - (est_stop or price))  # the setup's own stop
     if risk <= 0:  # setup gave none: place it off recent movement
         risk = 1.25 * atr
     if not math.isfinite(risk) or risk <= 0:
         return None
     stop = (math.floor if side > 0 else math.ceil)((price - side * risk) / tick) * tick
     risk = abs(price - stop)
-    target = signal.target_price
+    target = tgt_price
     if target is None or side * (target - price) <= 0:
         target = price + side * risk * max(2.0, min_rr)
     target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
