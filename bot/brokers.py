@@ -160,6 +160,33 @@ _TRADOVATE_DAY_MARGIN_TABLE: dict[str, float] = {
 
 _FALLBACK_DAY_MARGIN = 1000.0  # used when symbol root is unknown
 
+TRADELOCKER_SYMBOL_ALIASES: dict[str, str] = {
+    "MES": "SPX500",
+    "ES": "SPX500",
+    "MNQ": "NAS100",
+    "NQ": "NAS100",
+    "MGC": "XAUUSD",
+    "GC": "XAUUSD",
+    "CL": "USOIL",
+    "MCL": "USOIL",
+    "SI": "XAGUSD",
+    "SIL": "XAGUSD",
+}
+
+
+def normalize_tradelocker_symbol(symbol: str) -> str:
+    s = str(symbol or "").strip().upper()
+    root = _futures_root(s)
+    if root in TRADELOCKER_SYMBOL_ALIASES:
+        return TRADELOCKER_SYMBOL_ALIASES[root]
+    if s in TRADELOCKER_SYMBOL_ALIASES:
+        return TRADELOCKER_SYMBOL_ALIASES[s]
+    from bot.instruments import find_instrument, symbol_for_broker
+    inst = find_instrument(s)
+    if inst is not None:
+        return symbol_for_broker(inst, "tradelocker")
+    return s
+
 
 def _futures_root(symbol: str) -> str:
     """Strip the month/year suffix from a futures symbol.
