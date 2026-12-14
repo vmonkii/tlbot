@@ -1,0 +1,1708 @@
+"""AllOut scanner: scans every strategy x market x timeframe and fires the best setup.
+
+Execution target (chosen by the ACTIVE account, never hard-coded):
+  * crypto_paper broker, or /allout exec paper  -> simulated fills, no orders
+  * active account is a DEMO account            -> real orders on the demo account
+  * active account is a LIVE account            -> real orders on the live account
+                                                   (Telegram asks for an explicit confirmation first)
+One position at a time. The scanner only ever manages the position it opened itself:
+it refuses to enter a symbol that already has a position it does not own.
+"""
+from __future__ import annotations
+
+import asyncio
+import collections
+import dataclasses
+import math
+import time
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from typing import Any
+
+from bot.sizing import size_for_risk
+from bot.brain import Brain
+from bot.brokers import BrokerApiError, create_broker_client, normalize_broker_name
+from bot.costs import round_trip_cost_price
+from bot.instruments import ALL_INSTRUMENTS, find_instrument, futures_root, symbol_for_broker
+from bot.levels import fetch_levels, resolve_source
+from bot.models import ALWAYS_IN_MODES, SUPPORTED_STRATEGY_MODES, UserConfig
+from bot.strategy import ScalpStrategy, StrategySignal
+
+SCOPES = {'market', 'strategies', 'markets', 'all'} # allout scopes
+MODES = tuple(sorted(SUPPORTED_STRATEGY_MODES))
+# "rapid" style: always-in stop-and-reverse first, then the fast setups. The
+# scanner used to arm 30 slow modes and almost none of them could fire on a
+# live tick stream, which is why AllOut sat idle.
+RAPID_MODES = tuple(m for m in (
+    'rapid_trend_flip', 'rapid_fire_sar', 'rapid_fire_pullback',
+    'supertrend_flip_sma_filter', 'ema_retest_continuation',
+    'breakout_sma_momentum', 'orb_ma_trend',
+) if m in SUPPORTED_STRATEGY_MODES)
+STYLES = {'rapid', 'classic', 'all'}
+QUOTE_CONCURRENCY = 24        # symbols quoted in parallel per scan cycle
+SYMBOL_DROP_AFTER = 3         # failed quotes (with every alternate tried) before a market is dropped
+SYMBOL_SUFFIXES = ('.ecn', '.cash', '.raw', '.pro')
+# The same instrument is written differently broker to broker. When a quote
+# fails we try these before giving up on the market.
+SYMBOL_ALIASES = {
+    'NAS100': ('US100', 'USTEC', 'NDX100', 'NAS100.CASH', 'US100.CASH', 'US100.ecn'),
+    'US100': ('NAS100', 'USTEC', 'NDX100', 'US100.CASH'),
+    'USTEC': ('NAS100', 'US100', 'NDX100'),
+    'NDX100': ('NAS100', 'US100', 'USTEC'),
+    'US30': ('DJ30', 'WS30', 'DOW30', 'US30.CASH'),
+    'WS30': ('US30', 'DJ30', 'DOW30'),
+    'US500': ('SPX500', 'SP500', 'US500.CASH'),
+    'SPX500': ('US500', 'SP500', 'SPX500.CASH'),
+    'GER40': ('DE40', 'DAX40', 'GER40.CASH'),
+    'DE40': ('GER40', 'DAX40', 'DE40.CASH'),
+    'UK100': ('FTSE100', 'UK100.CASH'),
+    'USOIL': ('CL', 'WTI', 'CRUDOIL', 'USOIL.CASH'),
+    'UKOIL': ('BRENT', 'UKOIL.CASH'),
+    'XAUUSD': ('GOLD', 'XAU/USD', 'XAUUSD.ecn'),
+    'GOLD': ('XAUUSD', 'XAU/USD'),
+    'XAGUSD': ('SILVER', 'XAG/USD'),
+    'SILVER': ('XAGUSD',),
+    'BTCUSD': ('BTCUSDT', 'BTC/USD', 'XBTUSD'),
+    'ETHUSD': ('ETHUSDT', 'ETH/USD'),
+    'JP225': ('JPN225', 'NIKKEI', 'JP225.CASH'),
+    'AUS200': ('AU200', 'ASX200'),
+}
+def symbol_candidates(symbol: str) -> list[str]:
+    """Other tickers the same instrument might be listed under at the broker."""
+    sym = (symbol or '').strip().upper()
+    if not sym:
+        return []
+    seen = {sym}
+    out: list[str] = []
+
+    def add(candidate: str) -> None:
+        candidate = (candidate or '').strip().upper()
+        if candidate and candidate not in seen:
+            seen.add(candidate)
+            out.append(candidate)
+
+    for alias in SYMBOL_ALIASES.get(sym, ()):
+        add(alias)
+    base = sym.split('.')[0] if '.' in sym else sym
+    if base != sym:
+        add(base)
+    for suffix in SYMBOL_SUFFIXES:
+        add(base + suffix)
+        add(base + suffix.upper())
+    if '/' in sym:
+        add(sym.replace('/', ''))
+    elif len(sym) >= 6 and sym.isalpha():
+        add(sym[:3] + '/' + sym[3:])
+    return out
+HISTORY_ATTEMPTS = 3          # candle-seed retries before we fall back to ticking
+TRAIL_SYNC_SECONDS = 1.0      # how often a real account's trailing stop is pushed
+LEVEL_MAP = {'gex_call_wall': 'call_wall', 'gex_put_wall': 'put_wall',
+             'gex_flip': 'gamma_flip', 'iv_upper': 'iv_upper', 'iv_lower': 'iv_lower'}
+QUOTE_INTERVAL = 0.5
+LEVEL_TTL = 900
+ERROR_TTL = 90.0      # an error stays visible this long (longer than a dashboard refresh), unless a position is orphaned
+
+
+class LiveConfirmationRequired(RuntimeError):
+    """Raised when AllOut would trade a LIVE account and the user has not confirmed yet."""
+
+    def __init__(self, plan: "ExecPlan") -> None:
+        super().__init__("Live account trading needs confirmation.")
+        self.plan = plan
+
+
+@dataclass(frozen=True)
+class ExecPlan:
+    mode: str                      # 'sim' | 'demo' | 'live'
+    account_id: str | None = None
+    account_spec: str | None = None
+    broker: str = ''
+
+    @property
+    def real(self) -> bool:
+        return self.mode != 'sim'
+
+    @property
+    def is_paper(self) -> bool:     # demo money is recorded as paper money
+        return self.mode != 'live'
+
+    @property
+    def account_label(self) -> str:
+        if not self.real:
+            return 'simulation'
+        spec = f' ({self.account_spec})' if self.account_spec and self.account_spec != self.account_id else ''
+        return f'{self.account_id}{spec}'
+
+
+def resolve_execution(config: UserConfig, settings: dict[str, Any]) -> ExecPlan:
+    """Decide where AllOut fires, from the ACTIVE account + the /allout exec setting."""
+    broker = normalize_broker_name(config.broker)
+    if broker == 'crypto_paper' or str(settings.get('exec', 'account')).lower() == 'paper':
+        return ExecPlan('sim', broker=broker)
+    if broker == 'vest':
+        from bot.vest import VestBrokerClient
+        try:
+            real = VestBrokerClient(config.credentials or {}).is_live   # auto: funded + selectors captured
+        except Exception:  # noqa: BLE001
+            real = False
+        if not real:
+            return ExecPlan('sim', broker=broker)   # unfunded / not ready: simulated, no real orders
+    creds = config.credentials or {}
+    env = str(creds.get('selected_environment') or creds.get('environment') or '').strip().lower()
+    # Anything that is not clearly demo (live, both, blank) is treated as live: confirmation required.
+    return ExecPlan('demo' if env == 'demo' else 'live',
+                    None if config.account_id is None else str(config.account_id),
+                    config.account_spec, broker)
+
+
+@dataclass
+class PaperTrade:
+    symbol: str
+    mode: str
+    tf: int
+    side: int
+    entry: float
+    stop: float
+    target: float | None
+    qty: float
+    cost: float
+    point_value: float
+    risk_money: float
+    risk_percent: float
+    multiplier: float
+    opened_at: float
+    quality: float
+    note: str
+    levels_set: bool
+    # --- always-in (stop-and-reverse) fields -------------------------------
+    trail: float = 0.0            # 0 = static stop; >0 = trailing distance in price
+    flip: bool = False            # a stop-out reopens the opposite direction
+    best: float = 0.0             # best price seen since entry (trail anchor)
+    sent_stop: float = 0.0        # last stop pushed to the broker (real accounts)
+    activate: float = 0.0         # trailing arms once price is this far in profit (price units)
+    lock: float = 0.0             # once armed, the stop never sits behind entry +/- lock
+
+
+def flip_levels(price: float, side: int, signal: StrategySignal, tick: float,
+                cost: float, cfg: object, gate: float = 1.5) -> tuple[float, float] | None:
+    """Stop-and-reverse bracket: one trailing stop, no take-profit.
+
+    The stop is the trailing distance behind price. It is widened - never
+    beyond the configured maximum - just enough for a round trip to pay for
+    itself at the fee gate, so a fast timeframe still trades instead of being
+    silently filtered out.
+    """
+    if side not in (-1, 1) or not all(map(math.isfinite, (price, tick, cost))):
+        return None
+    if min(price, tick) <= 0 or cost < 0:
+        return None
+    atr = float(getattr(signal, 'atr', 0.0) or 0.0)
+    if not math.isfinite(atr) or atr <= 0:
+        return None
+    atr_mult = max(0.05, float(getattr(cfg, 'flip_trail_atr', 1.0) or 1.0))
+    max_ticks = max(1.0, float(getattr(cfg, 'flip_max_trail_ticks', 40.0) or 40.0))
+    trail = min(atr * atr_mult, max_ticks * tick)
+    if not math.isfinite(trail) or trail <= 0:
+        return None
+    raw_stop = price - side * trail
+    stop = (math.floor if side > 0 else math.ceil)(raw_stop / tick) * tick
+    if stop <= 0 or abs(price - stop) < tick * 0.5:
+        return None
+    return stop, trail
+
+
+
+def bracket(price: float, side: int, signal: StrategySignal, tick: float,
+            cost: float, min_rr: float, fee_gate_x: float) -> tuple[float, float] | None:
+    if side not in (-1, 1) or not all(map(math.isfinite, (price, tick, cost, min_rr, fee_gate_x))):
+        return None
+    if min(price, tick, min_rr) <= 0 or min(cost, fee_gate_x) < 0:
+        return None
+    atr = float(getattr(signal, 'atr', 0.0) or 0)
+    est_stop = getattr(signal, 'estimated_stop_price', None)
+    tgt_price = getattr(signal, 'target_price', None)
+    if any(x is not None and not math.isfinite(x) for x in (est_stop, tgt_price)):
+        return None
+    risk = side * (price - (est_stop or price))  # the setup's own stop
+    if risk <= 0:  # setup gave none: place it off recent movement
+        risk = 1.25 * atr
+    if not math.isfinite(risk) or risk <= 0:
+        return None
+    stop = (math.floor if side > 0 else math.ceil)((price - side * risk) / tick) * tick
+    risk = abs(price - stop)
+    target = tgt_price
+    if target is None or side * (target - price) <= 0:
+        target = price + side * risk * max(2.0, min_rr)
+    target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
+    if min(stop, target) <= 0 or risk < tick * 0.5:
+        return None
+    return stop, target
+
+
+def _markets(config: UserConfig, broker: str, scope: str, requested: list[str]) -> dict[str, str]:
+    from bot.engine import _asset_class_for
+    base = config.strategy.symbol.upper()
+    categories = {'crypto_paper': {'crypto'}, 'vest': {'crypto'}, 'tradovate': {'futures'}, 'ninjatrader': {'futures'}}
+    allowed = categories.get(broker, {'crypto', 'fx', 'indices', 'metals', 'energy'})
+    result: dict[str, str] = {}
+    if scope in {'market', 'strategies'} or requested:
+        for symbol in ([base] if scope in {'market', 'strategies'} else requested):
+            symbol = symbol.upper()
+            inst = find_instrument(symbol)
+            category = inst.category if inst else _asset_class_for(symbol)
+            if category in allowed:
+                mapped = symbol_for_broker(inst, broker) if inst and symbol != base else symbol
+                if mapped:
+                    result[str(mapped).upper()] = category
+        return result
+    catalog = ALL_INSTRUMENTS.values() if isinstance(ALL_INSTRUMENTS, dict) else ALL_INSTRUMENTS
+    for inst in catalog:
+        if inst.category in allowed:
+            symbol = symbol_for_broker(inst, broker)
+            if symbol:
+                result[str(symbol).upper()] = inst.category
+    if _asset_class_for(base) in allowed:
+        result = {base: _asset_class_for(base), **result}
+    return result
+
+
+class AllOutScanner:
+    def __init__(self, user_id: int, config: UserConfig, brain: Brain, settings: dict[str, Any],
+                 plan: ExecPlan | None = None):
+        self.uid, self.config, self.brain = user_id, config, brain
+        self.config_source = None         # set by the manager: callable returning the saved UserConfig
+        self._cfg_ts = 0.0
+        self.risk_note = ''
+        self._pv_cache: dict[str, float] = {}
+        self._inst_rows: list[dict[str, Any]] = []
+        self._pv_retry: dict[str, float] = {}
+        self._pv_ccy: dict[str, tuple[str, bool]] = {}
+        self._fx_cache: dict[str, tuple[float, float]] = {}
+        self._pv_noted: dict[str, float] = {}
+        self.broker = normalize_broker_name(config.broker)
+        self.plan = plan or resolve_execution(config, settings)
+        if self.plan.real:
+            if not config.credentials:
+                raise ValueError('Link a broker first: /setcreds.')
+            if not self.plan.account_id or not self.plan.account_spec:
+                raise ValueError('Pick the account AllOut should trade: /accounts, then choose a demo or live account.')
+        self.scope = settings.get('scope', 'all')
+        if self.scope not in SCOPES:
+            raise ValueError('Invalid paper scan scope.')
+        self.markets = _markets(config, self.broker, self.scope, settings.get('symbols') or [])
+        if not self.markets:
+            raise ValueError('No symbols for this broker. Choose a supported instrument or /allout symbols …')
+        self.style = str(settings.get('style', 'all')).lower()
+        if self.style not in STYLES:
+            self.style = 'all'
+        picks = tuple(dict.fromkeys(m for m in (settings.get('setups') or []) if m in SUPPORTED_STRATEGY_MODES))
+        if picks:                   # the user chose setups: scan exactly those, on whichever markets are selected
+            self.modes = picks
+        elif self.scope in {'all', 'strategies'}:
+            if self.style == 'rapid':
+                self.modes = RAPID_MODES
+            elif self.style == 'classic':
+                self.modes = MODES
+            else:       # 'all': every setup including always-in
+                self.modes = MODES
+        else:
+            self.modes = (config.strategy.strategy_mode,)
+        self.flip_enabled = any(m in ALWAYS_IN_MODES for m in self.modes)
+        self.setups = 0               # setups seen on the last scan pass
+        self._seeded: set[str] = set()
+        self._seed_tries: dict[str, int] = {}
+        self._stop_sync_ts = 0.0
+        self._fee_blocked_at: dict[str, float] = {}
+        self.tfs = sorted(set(int(x) for x in settings.get('timeframes', [5, 15, 30, 60])))
+        if not 1 <= len(self.tfs) <= 8 or not all(1 <= x <= 86400 for x in self.tfs):
+            raise ValueError('Choose 1–8 timeframes in the 1-second to 1-day range.')
+        self.rr = float(settings.get('min_rr', 1.5))
+        self.starting_balance = float(settings.get('paper_balance', 10000))
+        if not 1 <= self.rr <= 10 or not 0 < self.starting_balance < 1e9:
+            raise ValueError('Invalid minimum R:R or paper balance.')
+        self._started = time.time()
+        self._client: Any = None
+        self._balance: float | None = None
+        self._equity_live: float | None = None
+        self._balance_ts = 0.0
+        self._last_sync: dict[str, float] = {}
+        self._close_retry_at = 0.0
+        self.orphans: list[PaperTrade] = []       # real positions that could not be closed on stop
+        self._engines: dict[tuple[str, int], ScalpStrategy] = {}
+        self._quote_ts: dict[str, float] = {}
+        self._failed_until: dict[str, float] = {}
+        self._misses: dict[str, int] = {}          # consecutive failed quotes per market
+        self.dropped: dict[str, str] = {}          # market -> why it left the watchlist
+        self._level_cache: dict[str, tuple[Any, dict[str, Any]]] = {}
+        self._level_due: dict[str, float] = {}
+        self._level_task: asyncio.Task[None] | None = None
+        self._stop = asyncio.Event()
+        self._entry_lock = asyncio.Lock()
+        # Chart setups (the 👀 pictures) are handed in from another thread and taken here,
+        # on the scanner's own loop, through the same sizing / margin / broker path as any entry.
+        self.chart_queue: collections.deque = collections.deque()
+        self.notify = None                # optional callable(text) -> None, set by the chart alerts
+        # AllOut can run several markets at once. slots=1 keeps the old
+        # one-trade-at-a-time behaviour.
+        self.positions: dict[str, PaperTrade] = {}
+        self.max_open = max(1, int(settings.get('slots', 1) or 1))
+        self._marks: dict[str, float] = {}
+        self.last_symbol: str | None = None
+        self.last_price: float | None = None
+        self.position_price: float | None = None
+        self.day = -1
+        self.net = self.fees = self.total_realized = 0.0
+        self.count = self.fee_blocked = 0
+        self.last_error = self.skip = self.last_exit = ''
+        self.last_exit_time = 0.0
+        self.running = False
+        self._reset_day(self._started)
+
+    def _trail_rules(self, symbol: str, price: float) -> tuple[float, float, float] | None:
+        """/settrailing <trail> [activation] [lock-in] as price distances, or None if unset (0)."""
+        from bot.engine import _points_to_price_distance as _p2d
+        base = self.config.strategy
+        tpts = float(getattr(base, 'trailing_stop_points', 0.0) or 0.0)
+        if not (math.isfinite(tpts) and tpts > 0):
+            return None
+        def d(points: float) -> float:
+            return _p2d(max(0.0, float(points or 0.0)), symbol=symbol, reference_price=price)
+        return (d(tpts), d(getattr(base, 'trailing_activation_points', 0.0)),
+                d(getattr(base, 'trailing_lock_in_points', 0.0)))
+
+    @property
+    def trail_enabled(self) -> bool:
+        """Trailing stop on/off, read live from the /trail setting (default: on)."""
+        try:
+            opts = self.brain._settings_cached(self.uid).get('allout') or {}
+            return bool(opts.get('trail', True))
+        except Exception:
+            return True
+
+    @property
+    def last_error(self) -> str:
+        if self._error and (self.orphans or time.time() - self._error_ts < ERROR_TTL):
+            return self._error
+        return ''
+
+    @last_error.setter
+    def last_error(self, value: str) -> None:
+        self._error, self._error_ts = value or '', time.time()
+
+    @property
+    def position(self) -> PaperTrade | None:
+        """The newest open trade. Use `positions` when you need all of them."""
+        if not self.positions:
+            return None
+        return max(self.positions.values(), key=lambda t: t.opened_at)
+
+    @property
+    def orphan(self) -> PaperTrade | None:
+        """Backwards-compatible view: the first real position we could not close."""
+        return self.orphans[0] if self.orphans else None
+
+    @staticmethod
+    def _squash(name: str) -> str:
+        """Case/separator-insensitive form: 'nas100.pro' == 'NAS100-PRO' == 'NAS100 PRO'.
+        The suffix is KEPT, so NAS100 and NAS100.PRO never squash to the same thing."""
+        return ''.join(ch for ch in str(name).upper() if ch.isalnum())
+
+    async def _load_instruments(self, force: bool = False) -> list[dict[str, Any]]:
+        if self._inst_rows and not force:
+            return self._inst_rows
+        rows: list[dict[str, Any]] = []
+        caller = getattr(self._client, '_call_first', None)
+        if callable(caller):
+            try:
+                from bot.brokers import _records_from_any
+                payload = await asyncio.to_thread(caller, ['get_all_instruments'])
+                rows = [r for r in _records_from_any(payload) if isinstance(r, dict)]
+            except Exception:
+                rows = []
+        if rows:
+            self._inst_rows = rows
+        return self._inst_rows or []
+
+    async def _broker_row(self, symbol: str) -> dict[str, Any] | None:
+        """Find the broker instrument for this symbol, searching wider each step.
+
+        Every step keeps the suffix, so NAS100 never resolves to NAS100.PRO:
+          1 exact name  2 ignoring case/separators  3 same-suffix aliases
+            (US100.PRO, USTEC.PRO ...)  4 the broker's own per-symbol lookup,
+            accepted only if the row it returns carries one of those names.
+        """
+        if self._client is None:
+            return None
+        rows = await self._load_instruments()
+        fields = ('symbol', 'name', 'instrument', 'tradableInstrumentName')
+        key = symbol.upper()
+        base, dot, suffix = key.partition('.')
+        wanted = [key]
+        wanted += [self._squash(key)]
+        for alias in SYMBOL_ALIASES.get(base, ()):
+            wanted.append((alias.upper() + dot + suffix) if dot else alias.upper())
+        squashed = []
+        for w in wanted:
+            s = self._squash(w)
+            if s and s not in squashed:
+                squashed.append(s)
+        for row in rows:                                   # 1) exact
+            if any(str(row.get(f, '')).strip().upper() == key for f in fields):
+                return row
+        for target in squashed:                            # 2) + 3) normalised names, then aliases
+            for row in rows:
+                if any(self._squash(row.get(f, '')) == target for f in fields):
+                    return row
+        spec_fn = getattr(self._client, '_resolve_symbol_spec', None)   # 4) broker lookup, verified
+        if callable(spec_fn):
+            try:
+                spec = await asyncio.to_thread(spec_fn, symbol)
+            except Exception:
+                spec = None
+            if isinstance(spec, dict) and any(self._squash(spec.get(f, '')) in squashed for f in fields):
+                return spec
+        return None
+
+    _INDEX_CCY = {
+        'GER40': 'EUR', 'GER30': 'EUR', 'DE40': 'EUR', 'DE30': 'EUR', 'DAX40': 'EUR', 'DAX': 'EUR', 'FRA40': 'EUR',
+        'FR40': 'EUR', 'EU50': 'EUR', 'STOXX50': 'EUR', 'ESP35': 'EUR', 'ITA40': 'EUR', 'NL25': 'EUR',
+        'UK100': 'GBP', 'FTSE100': 'GBP', 'JP225': 'JPY', 'JPN225': 'JPY', 'NIKKEI225': 'JPY', 'NI225': 'JPY',
+        'HK50': 'HKD', 'HSI': 'HKD', 'AUS200': 'AUD', 'ASX200': 'AUD', 'SWI20': 'CHF', 'CH20': 'CHF',
+    }
+
+    def _quote_currency(self, symbol: str, row: dict[str, Any] | None) -> tuple[str, bool]:
+        """(currency the price is quoted in, was it actually known?)."""
+        if row:
+            for f in ('quoteCurrency', 'profitCurrency', 'counterCurrency', 'currency', 'quoteCcy'):
+                c = str(row.get(f) or '').strip().upper()
+                if len(c) == 3 and c.isalpha():
+                    return c, True
+        base = symbol.upper().split('.')[0]
+        if base in self._INDEX_CCY:
+            return self._INDEX_CCY[base], True
+        if base.endswith('USDT') or base.endswith('USD'):
+            return 'USD', True
+        if len(base) == 6 and base.isalpha():
+            return base[3:], True
+        if base.startswith(('US', 'NAS', 'SPX', 'NDX', 'DJ', 'WS', 'XTI', 'XBR', 'USO', 'UKO')):
+            return 'USD', True
+        return 'USD', False
+
+    async def _usd_per(self, ccy: str, suffix: str) -> float | None:
+        """USD value of 1 unit of ccy, from the broker's own FX quotes (cached 10 min)."""
+        if ccy in ('USD', 'USDT'):
+            return 1.0
+        hit = self._fx_cache.get(ccy)
+        if hit and time.time() - hit[1] < 600:
+            return hit[0]
+        for pair, invert in ((ccy + 'USD', False), ('USD' + ccy, True)):
+            for name in dict.fromkeys((pair + suffix, pair)):
+                try:
+                    px = await self._quote(self._client, name)
+                except Exception:
+                    continue
+                if math.isfinite(px) and px > 0:
+                    rate = (1.0 / px) if invert else px
+                    self._fx_cache[ccy] = (rate, time.time())
+                    return rate
+        return hit[0] if hit else None
+
+    async def _point_value(self, symbol: str, tick: float, tick_value: float) -> float | None:
+        """USD per 1.0 of price move per 1 lot, for EVERY market (fx, indices, metals, crypto, energy).
+
+        value = broker contract size x (quote currency -> USD). Trust order, per symbol:
+          1 your /setvalue override   2 the broker's own instrument row   3 the catalog.
+        On a real account a symbol the broker list does not yet reveal returns None
+        (no entry is sized on a guess) and the search repeats every 30 seconds; on a
+        paper scan it falls back to the catalog so the simulation never stalls.
+        """
+        catalog = float(tick_value) / float(tick)
+        key = symbol.upper()
+        over = self.brain._settings_cached(self.uid).get('point_values') or {}
+        try:
+            v = float(over.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            v = 0.0
+        if v > 0:
+            return v
+        spec_fn = getattr(self._client, 'contract_spec', None)
+        if callable(spec_fn):
+            try:
+                spec = await asyncio.to_thread(spec_fn, symbol)
+                self.__dict__.setdefault('_specs', {})[symbol] = spec
+                return float(spec['value_per_point'])
+            except Exception:
+                pass  # e.g. USDJPY needs a price: use the conversion path below
+        if self._client is None or not callable(getattr(self._client, '_call_first', None)):
+            return catalog
+        strict = bool(self.plan.real)
+        now = time.time()
+        suffix = ('.' + key.split('.', 1)[1]) if '.' in key else ''
+        ccy_known = True
+        contract = self._pv_cache.get(key)
+        if not contract:
+            if now < self._pv_retry.get(key, 0.0):
+                if strict:
+                    self.skip = f'{symbol}: still searching the broker list for its contract size.'
+                    return None
+                return catalog
+            row = await self._broker_row(symbol)
+            if row is None and self._inst_rows:
+                await self._load_instruments(force=True)
+                row = await self._broker_row(symbol)
+            if row is not None:
+                for name in ('contractSize', 'tradeContractSize', 'lotSize', 'qtyMultiplier'):
+                    try:
+                        num = float(row.get(name))
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(num) and num > 0:
+                        contract = num
+                        break
+                if not contract:
+                    self._pv_cache[key] = -1.0          # listed, but publishes no size
+                    self.risk_note = (f'{symbol}: broker lists it but gives no contract size; using catalog {catalog:g}. '
+                                      f'Confirm with /setvalue {symbol} <usd per point per lot>.')
+                    return catalog
+                self._pv_ccy[key] = self._quote_currency(symbol, row)
+                self._pv_cache[key] = contract
+            else:
+                self._pv_retry[key] = now + 30
+                if strict:
+                    self.skip = f'{symbol}: not found in the broker list yet - searching again, no trade until it is.'
+                    self.risk_note = f'{symbol}: searching the broker list for its contract size (retrying every 30s).'
+                    return None
+                return catalog
+        if contract < 0:
+            return catalog
+        ccy, ccy_known = self._pv_ccy.get(key, ('USD', True))
+        rate = await self._usd_per(ccy, suffix)
+        if rate is None:
+            if strict:
+                self.skip = f'{symbol}: cannot convert {ccy} to USD yet (no {ccy}/USD quote) - no trade until it can.'
+                return None
+            return catalog
+        value = contract * rate
+        if abs(value - catalog) / catalog > 0.05 and self._pv_noted.get(key) != round(value, 4):
+            self._pv_noted[key] = round(value, 4)
+            self.risk_note = (f'{symbol}: broker value {value:g} USD per point per lot '
+                              f'(contract {contract:g} x {ccy}->USD {rate:.5g}; catalog said {catalog:g}); sizing uses the broker value.'
+                              + ('' if ccy_known else f' Quote currency assumed {ccy}: confirm with /setvalue.'))
+        return value
+
+    def _refresh_config(self, now: float) -> None:
+        """Pick up /risk, /settrailing etc. while AllOut is running.
+
+        The scanner used to keep the settings it was started with, so changing
+        the risk per trade afterwards did nothing until a restart. Strategy
+        fields are copied from the saved config at most once a second; the
+        account, credentials and execution plan are never touched.
+        """
+        src = self.config_source
+        if src is None or now - self._cfg_ts < 1.0:
+            return
+        self._cfg_ts = now
+        try:
+            fresh = src()
+        except Exception:
+            return
+        if fresh is None or getattr(fresh, 'strategy', None) is None:
+            return
+        cur, new = self.config.strategy, fresh.strategy
+        before = (getattr(cur, 'risk_mode', ''), getattr(cur, 'risk_value', 0.0))
+        try:
+            names = [f.name for f in dataclasses.fields(new)]
+        except TypeError:
+            names = list(vars(new))
+        for name in names:
+            try:
+                setattr(cur, name, getattr(new, name))
+            except Exception:
+                pass
+        for p in list(self.positions.values()):     # /settrailing applies to trades already open
+            rules = self._trail_rules(p.symbol, p.best or p.entry)
+            if rules and self.trail_enabled:
+                p.trail, p.activate, p.lock = rules
+        after = (getattr(cur, 'risk_mode', ''), getattr(cur, 'risk_value', 0.0))
+        if after != before:
+            self.risk_note = f'Risk per trade updated: {after[0]} {after[1]:g} (applies to the next entry).'
+
+    def _reset_day(self, now: float) -> None:
+        day = int(now // 86400)
+        if day != self.day:
+            self.net, self.fees, self.count, self.total_realized = self.brain.paper_totals(self.uid, day * 86400, self.plan.mode)
+            self.day = day
+
+    def request_stop(self) -> None:
+        self._stop.set()
+
+    @property
+    def snapshot(self):
+        from bot.engine import StatusSnapshot
+        open_trades = list(self.positions.values())
+        p = max(open_trades, key=lambda t: t.opened_at) if open_trades else None
+        mark = self._marks.get(p.symbol, p.entry) if p else self.last_price
+        unrealized = 0.0
+        for t in open_trades:
+            mark_t = self._marks.get(t.symbol, t.entry)
+            unrealized += ((mark_t - t.entry) * t.side * t.point_value * t.qty) - t.cost
+        age = time.time() - self._quote_ts.get(p.symbol if p else self.last_symbol or '', self._started)
+        return StatusSnapshot(
+            running=self.running, allout=True, allout_markets=len(self.markets), allout_quoted=len(self._quote_ts),
+            allout_slots=len(self.markets) * len(self.tfs) * len(self.modes),
+            allout_scope=self.scope, allout_timeframes=tuple(self.tfs),
+            allout_mode=self.plan.mode, allout_account=self.plan.account_label,
+            symbol=p.symbol if p else self.last_symbol, last_price=mark,
+            entry_price=p.entry if p else None,
+            position=(f'{"long" if p.side == 1 else "short"} x{p.qty:.8g}'
+                      + (f' · {len(open_trades)} open' if len(open_trades) > 1 else '')) if p else 'flat',
+            account_balance=self._balance if self.plan.real else self.starting_balance + self.total_realized,
+            unrealized_pnl=unrealized,
+            daily_realized_pnl=self.net, daily_fees=self.fees, total_pnl=self.net + unrealized,
+            trade_count=self.count, fee_blocked=self.fee_blocked, skip_reason=self.skip,
+            last_error=self.last_error or (('ℹ ' + self.risk_note) if self.risk_note else '') or ('Position quote is stale.' if p and age > 15 else ''),
+            last_exit_reason=self.last_exit, stop_loss_price=p.stop if p else None,
+            take_profit_price=p.target if p else None,
+            trailing_sl_price=p.stop if p and p.trail > 0 else None,
+            active_mode=p.mode if p else '', active_tf=p.tf if p else 0,
+            risk_multiplier=p.multiplier if p else 1.0, last_risk_percent=p.risk_percent if p else 0.0,
+            last_risk_usd=p.risk_money if p else 0.0,
+            last_signal_quality=p.quality if p else 0.0,
+        )
+
+    async def _refresh_levels(self, symbol: str, price: float, now: float) -> None:
+        self._level_due[symbol] = now + 120
+        try:
+            old = self._level_cache.get(symbol)
+            levels, anchor = await asyncio.to_thread(fetch_levels, symbol, traded_price=price,
+                                                     anchor_state=old[1] if old else None)
+            self._level_cache[symbol] = levels, anchor
+            self._level_due[symbol] = now + 600
+        except Exception:
+            # Missing or stale feed disables dependent signals instead of fabricating levels.
+            pass
+
+    def _strategy_settings(self, symbol: str, tf: int, now: float):
+        base = self.config.strategy
+        values = {k: getattr(base, k) if symbol == base.symbol.upper() else 0.0 for k in LEVEL_MAP}
+        cached = self._level_cache.get(symbol)
+        if cached and now - cached[0].fetched_at <= LEVEL_TTL:
+            for key, attr in LEVEL_MAP.items():
+                auto = getattr(cached[0], attr)
+                if auto is not None and math.isfinite(auto) and auto > 0:
+                    values[key] = float(auto)
+        return replace(base, symbol=symbol, asset_class=self.markets[symbol], timeframe_seconds=tf, **values)
+
+    # ------------------------------------------------------------ broker I/O
+    @staticmethod
+    def _why(exc: Exception) -> str:
+        """Broker rejection text is useful (margin, market closed, HTTP status); show it."""
+        text = str(exc).strip().replace('\n', ' ')[:140]
+        resp = getattr(exc, 'response', None)
+        code = getattr(resp, 'status_code', None)
+        if code is not None:
+            body = ''
+            try:
+                body = (resp.text or '').strip().replace('\n', ' ')[:100]
+            except Exception:
+                pass
+            return f'{type(exc).__name__} {code}' + (f': {body}' if body else '')
+        if text and isinstance(exc, (BrokerApiError, AttributeError, KeyError, ValueError, TypeError, OSError)):
+            return f'{type(exc).__name__}: {text}'
+        return f'{type(exc).__name__}: {text}' if text else type(exc).__name__
+
+    @staticmethod
+    def _side_of(raw: Any) -> int:
+        from bot.engine import UserTradingEngine
+        return UserTradingEngine._normalize_broker_side(raw)
+
+    async def _broker_position(self, symbol: str) -> tuple[bool, float, int, float]:
+        """(known, qty, side, entry). Raises on broker errors so an outage is never read as 'flat'."""
+        getter = getattr(self._client, 'get_open_position', None)
+        if not callable(getter):
+            return False, 0.0, 0, 0.0
+        pos = await asyncio.to_thread(getter, account_id=self.config.account_id, symbol=symbol)
+        if not isinstance(pos, dict):
+            return True, 0.0, 0, 0.0
+        try:
+            qty = float(pos.get('qty', 0.0) or 0.0)
+            entry = float(pos.get('entry_price', 0.0) or 0.0)
+        except (TypeError, ValueError):
+            qty = entry = 0.0
+        side = self._side_of(pos.get('side'))
+        if not math.isfinite(qty) or qty <= 0 or side == 0:
+            return True, 0.0, 0, 0.0
+        return True, qty, side, entry if math.isfinite(entry) else 0.0
+
+    def _fetch_balance(self) -> float | None:
+        from bot.engine import UserTradingEngine
+        client, cfg = self._client, self.config
+        from bot.margin import fetch_account_funds
+        equity, free = fetch_account_funds(client, cfg.account_id, cfg.account_spec)
+        if equity is not None:
+            self._equity_live = equity      # risk % is sized off equity
+        if free is not None:                # qty is capped by free margin
+            if equity is None:
+                self._equity_live = free
+            return free
+        getter = getattr(client, 'get_account_balance', None)
+        if callable(getter):
+            direct = getter(account_id=cfg.account_id, account_spec=cfg.account_spec)
+            try:
+                value = float(direct) if direct is not None else 0.0
+            except (TypeError, ValueError):
+                value = 0.0
+            if math.isfinite(value) and value > 0:
+                return value
+        want_id = str(cfg.account_id or '').strip().lower()
+        want_name = str(cfg.account_spec or '').strip().lower()
+        for account in client.list_accounts():
+            if str(account.get('id', '')).strip().lower() == want_id \
+                    or str(account.get('name', '')).strip().lower() == want_name:
+                return UserTradingEngine._extract_balance_value(account)   # never another account's balance
+        return None
+
+    async def _refresh_balance(self, now: float) -> None:
+        if not self.plan.real or now - self._balance_ts < 15.0:
+            return
+        self._balance_ts = now
+        try:
+            value = await asyncio.to_thread(self._fetch_balance)
+        except Exception:
+            return
+        if value is not None and math.isfinite(value) and value > 0:
+            self._balance = value
+
+    def _equity(self) -> float | None:
+        if self.plan.real:
+            return self._equity_live if self._equity_live else self._balance
+        return self.starting_balance + self.total_realized
+
+    def _place_order(self, symbol: str, side: str, qty: float, stop: float,
+                     target: float | None = None) -> Any:
+        kwargs = dict(account_spec=self.config.account_spec, account_id=self.config.account_id,
+                      symbol=symbol, side=side, quantity=qty)
+        bracket_kwargs = dict(kwargs, stop_loss_price=stop)
+        if target is not None:            # always-in trades have no take-profit
+            bracket_kwargs['take_profit_price'] = target
+        try:   # native bracket where the broker supports it (engine-side stop/target stay as a safety net)
+            return self._client.place_market_order(**bracket_kwargs)
+        except TypeError:
+            return self._client.place_market_order(**kwargs)
+
+    async def _broker_flatten(self, symbol: str, side: int, qty: float) -> str:
+        """Close the position on the ACTIVE account. Returns 'closed' | 'already_flat' | 'unverified'."""
+        known, held, _s, _e = await self._broker_position(symbol)
+        if known and held <= 0:
+            return 'already_flat'
+        closer = getattr(self._client, 'close_symbol_position', None)
+        if callable(closer):
+            await asyncio.to_thread(closer, account_id=self.config.account_id, symbol=symbol)
+        else:
+            await asyncio.to_thread(
+                self._client.place_market_order, account_spec=self.config.account_spec,
+                account_id=self.config.account_id, symbol=symbol,
+                side='sell' if side > 0 else 'buy', quantity=held if known and held > 0 else qty)
+        if not known:
+            return 'closed'          # this broker cannot report positions; nothing to verify against
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            _k, left, _s, _e = await self._broker_position(symbol)
+            if left <= 0:
+                return 'closed'
+            await asyncio.sleep(0.15)
+        return 'unverified'
+
+    def _load_margins(self) -> None:
+        """Push the broker margin-per-lot figures learned on earlier fills into the client."""
+        setter = getattr(self._client, 'set_learned_margin', None)
+        if not callable(setter):
+            return
+        try:
+            for sym, val in (self.brain._settings_cached(self.uid).get('margin_per_lot') or {}).items():
+                setter(sym, val)
+        except Exception:
+            pass
+
+    async def _learn_margin(self, symbol: str, qty: float) -> None:
+        """After a fill on an otherwise flat account, margin used / qty = the broker's real $ per lot."""
+        getter = getattr(self._client, 'observed_margin_used', None)
+        setter = getattr(self._client, 'set_learned_margin', None)
+        if not (callable(getter) and callable(setter)) or self.positions or qty <= 0:
+            return          # other positions share the margin figure: cannot split it
+        try:
+            used = None
+            for _ in range(3):
+                used = await asyncio.to_thread(getter, account_id=self.config.account_id,
+                                               account_spec=self.config.account_spec)
+                if used and used > 0:
+                    break
+                await asyncio.sleep(0.4)
+            if not used or used <= 0:
+                return
+            per_lot = used / qty
+            setter(symbol, per_lot)
+            self.brain.update_settings(self.uid, {'margin_per_lot': {symbol.upper(): round(per_lot, 4)}})
+        except Exception:
+            pass
+
+    async def _open_real(self, trade: PaperTrade, price: float, now: float) -> PaperTrade | None:
+        """Send the entry to the active account. Returns the trade as actually filled, or None."""
+        symbol = trade.symbol
+        try:
+            _known, held, _s, _e = await self._broker_position(symbol)
+        except Exception as exc:
+            self.skip = f'{symbol}: could not read the account position ({self._why(exc)}); entry skipped.'
+            self._failed_until[symbol] = time.time() + 10
+            return None
+        if held > 0:
+            self.skip = f'{symbol}: a position AllOut did not open is already on this account; leaving it alone.'
+            self._failed_until[symbol] = time.time() + 60
+            return None
+        qty = trade.qty
+        self._load_margins()
+        cap = getattr(self._client, 'quantity_for_risk', None)
+        if callable(cap):      # margin-aware brokers: never ask for more than the account can carry
+            try:
+                import inspect
+                params = inspect.signature(cap).parameters
+                extra = {k: getattr(self.config, k) for k in ('account_id', 'account_spec') if k in params}
+                allowed = float(await asyncio.to_thread(
+                    lambda: cap(symbol, float(price), float(trade.stop), float(trade.risk_money), float(qty), **extra)))
+            except Exception as exc:  # no broker specs = no order
+                self.skip = f'{symbol}: could not size to risk ({self._why(exc)}).'
+                self._failed_until[symbol] = time.time() + 60
+                return None
+            if not math.isfinite(allowed) or allowed <= 0:
+                self.skip = f'{symbol}: free margin cannot cover the minimum size.'
+                self._failed_until[symbol] = time.time() + 60
+                return None
+            if allowed < qty * 0.999:
+                self.risk_note = (f'{symbol}: margin-limited to {allowed:g} lot(s) (wanted {qty:g}). '
+                                  f'Risk on this trade is below your setting because free margin cannot carry more.')
+            qty = min(qty, allowed)
+        own_margin = getattr(self._client, 'handles_margin', False)
+        try:     # final margin guard off a live free-margin read
+            from bot.engine import _symbol_meta, _asset_class_for
+            from bot.margin import cap_qty_by_margin, margin_per_unit
+            self._balance_ts = 0.0
+            await self._refresh_balance(time.time())
+            ts, tv = _symbol_meta(symbol)
+            mpu = await asyncio.to_thread(
+                margin_per_unit, symbol, float(price), tv / ts if ts > 0 else 1.0,
+                _asset_class_for(symbol), self._client,
+                float(getattr(self.config.strategy, 'margin_per_contract_override', 0.0)))
+            qty = qty if own_margin else cap_qty_by_margin(qty, self._balance, mpu,
+                                    float(getattr(self.config.strategy, 'margin_buffer', 1.0)),
+                                    whole=self.markets[symbol] == 'futures')
+            if qty <= 0:
+                self.skip = f'{symbol}: free margin cannot cover the minimum size.'
+                self._failed_until[symbol] = time.time() + 30
+                return None
+        except Exception:
+            pass
+        whole = self.markets[symbol] == 'futures' and not own_margin  # CFD lots are fractional
+        qty = float(math.floor(qty)) if whole else math.floor(qty * 100 + 1e-9) / 100
+        if qty <= 0:
+            self.skip = f'{symbol}: risk budget cannot cover the minimum size.'
+            return None
+        try:
+            await asyncio.to_thread(self._place_order, symbol, 'buy' if trade.side > 0 else 'sell',
+                                    qty, trade.stop, trade.target)
+        except Exception as exc:
+            self.last_error = f'{symbol}: order rejected ({self._why(exc)}).'
+            self.skip = f'{symbol} {trade.mode}: order rejected by the broker.'
+            self._failed_until[symbol] = time.time() + 300
+            return None
+        entry, filled = price, qty
+        if callable(getattr(self._client, 'get_open_position', None)):
+            confirmed: tuple[float, float] | None = None
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline and confirmed is None:
+                try:
+                    _k, got, got_side, got_entry = await self._broker_position(symbol)
+                except Exception:
+                    got = 0.0
+                if got > 0 and got_side == trade.side:
+                    confirmed = (got, got_entry)
+                else:
+                    await asyncio.sleep(0.15)
+            if confirmed is None:
+                # Order state unknown: never leave an untracked position behind.
+                try:
+                    await self._broker_flatten(symbol, trade.side, qty)
+                except Exception:
+                    pass
+                self.last_error = f'{symbol}: order sent but no fill was confirmed; flattened to be safe. Check the account.'
+                self._failed_until[symbol] = time.time() + 300
+                return None
+            filled, fill_price = confirmed
+            entry = fill_price if fill_price > 0 else price
+            await self._learn_margin(symbol, filled)
+        scale = filled / trade.qty if trade.qty > 0 else 1.0
+        return replace(trade, entry=entry, qty=filled, cost=trade.cost * scale, risk_money=trade.risk_money * scale)
+
+    async def _sync_position(self, p: PaperTrade, price: float, now: float) -> None:
+        """Reconcile with the account: native stop/target, a manual close or a margin call can end the trade."""
+        self._last_sync[p.symbol] = now
+        if p is None:
+            return
+        try:
+            known, qty, side, _entry = await self._broker_position(p.symbol)
+        except Exception as exc:
+            self.last_error = f'{p.symbol}: could not verify the position ({self._why(exc)}).'
+            return
+        if not known:
+            return
+        if qty > 0 and side == p.side:
+            p.qty = qty
+            return
+        if qty > 0:     # flipped by someone else: stop trading rather than fight the account owner
+            self.last_error = f'{p.symbol}: position on the account no longer matches AllOut. Scanner stopped; check the account.'
+            self._stop.set()
+        crossed_target = p.target is not None and p.side * (price - p.target) >= 0
+        crossed_stop = p.side * (price - p.stop) <= 0
+        level = p.target if crossed_target else (p.stop if crossed_stop else None)
+        reason = 'broker_target' if crossed_target else ('broker_stop' if crossed_stop else 'broker_exit')
+        await self._book(p, level if level is not None else price, now, reason)
+
+    async def _book(self, p: PaperTrade, price: float, now: float, reason: str) -> None:
+        if p is None or self.positions.get(p.symbol) is not p:
+            return
+        gross = (price - p.entry) * p.side * p.qty * p.point_value
+        self.positions.pop(p.symbol, None)  # Never book the same close twice.
+        self.net += gross - p.cost
+        self.fees += p.cost
+        self.total_realized += gross - p.cost
+        self.last_exit, self.last_exit_time = reason, now
+        try:
+            await asyncio.to_thread(self.brain.record_trade, user_id=self.uid, allout=True,
+                is_paper=self.plan.is_paper, executed=self.plan.real, broker=self.broker,
+                opened_at=p.opened_at, closed_at=now,
+                symbol=p.symbol, mode=p.mode, tf=p.tf, side=p.side, qty=p.qty, entry=p.entry,
+                exit=price, gross=gross, fees=p.cost, risk_money=p.risk_money, exit_reason=reason,
+                quality=p.quality, risk_mult=p.multiplier, note=p.note, levels_set=p.levels_set)
+        except Exception:
+            self.last_error = 'Trade could not be saved; new entries paused.'
+            self._stop.set()
+
+    async def _close(self, p: PaperTrade, price: float, now: float, reason: str,
+                    level: float | None = None) -> bool:
+        """Exit one trade. Real mode closes it on the account first; booking
+        follows only once flat. Returns True when the position is gone."""
+        if p is None or self.positions.get(p.symbol) is not p:
+            return False
+        if not self.plan.real:
+            await self._book(p, level if level is not None else price, now, reason)
+            return self.positions.get(p.symbol) is not p
+        if now < self._close_retry_at:
+            return False
+        try:
+            result = await self._broker_flatten(p.symbol, p.side, p.qty)
+        except Exception as exc:
+            self.last_error = f'{p.symbol}: exit failed ({self._why(exc)}); retrying.'
+            self._close_retry_at = now + 1.5
+            return False
+        if result == 'unverified':
+            self.last_error = f'{p.symbol}: exit sent but the position is still open; retrying.'
+            self._close_retry_at = now + 1.5
+            return False
+        if result == 'already_flat':     # the broker-side stop/target got there first
+            await self._book(p, level if level is not None else price, now, f'broker_{reason}')
+        else:
+            await self._book(p, price, now, reason)
+        return self.positions.get(p.symbol) is not p
+
+    def _size(self, symbol: str, price: float, stop: float, cost: float, value: float,
+              risk_pct: float, fixed_qty: float = 0.0) -> tuple[float, str]:
+        """Position size, adaptive on every entry and every flip.
+
+        size = (account balance x risk %) / (stop distance + round-trip cost)
+
+        So a wide stop means a smaller position and a tight stop a bigger one,
+        and the risk per trade stays the same in dollars as the account grows
+        or shrinks. There is deliberately no fixed-lot default: the old code
+        capped every entry at `quantity` contracts, which made "risk sizing"
+        behave like a constant 1 lot however big the balance was.
+        """
+        base = self.config.strategy
+        step_futures = self.markets.get(symbol) == 'futures'
+        if not math.isfinite(risk_pct) or risk_pct <= 0:
+            return 0.0, 'Configured risk percent is not usable.'
+        if not math.isfinite(value) or value <= 0:
+            return 0.0, 'Missing contract value.'
+        per_unit = (abs(price - stop) + max(0.0, cost)) * value
+        if not math.isfinite(per_unit) or per_unit <= 0:
+            return 0.0, 'Risk budget cannot cover minimum size.'
+        if fixed_qty > 0:                       # explicit fixed-lot override only
+            qty = fixed_qty
+            reason = ''
+        else:
+            equity = self._equity()
+            if equity is not None and not (math.isfinite(equity) and equity > 0):
+                return 0.0, 'Account balance is not readable.'
+            from bot.margin import resolve_risk_usd, resolve_daily_limit
+            budget = resolve_risk_usd(equity, base, self.net, risk_pct) if equity is not None else None
+            lim = resolve_daily_limit(equity, base)
+            room = max(0.0, lim + self.net) if lim > 0 else None
+            if budget is None:                  # balance feed down: fall back to the daily-loss budget
+                if not room:
+                    return 0.0, 'Account balance is not readable, so size cannot be risked safely.'
+                budget = room
+                # No trustworthy balance: stay at the base size, never scale up.
+                qty = min(budget / per_unit, max(1.0, float(base.quantity)))
+            else:
+                # Daily loss is a stop-trading gate (checked in _tick), never a size cap:
+                # a $10 risk setting always risks $10, whatever the daily limit is.
+                # What is left after costs and the loss budget IS the ceiling -
+                # no arbitrary contract cap, so a tight stop on a bigger balance
+                # really does buy more size. Margin is capped by the broker
+                # helper in _open_real before the order goes out.
+                spec = self.__dict__.get('_specs', {}).get(symbol) or {}
+                step = spec.get('step') or (1.0 if step_futures else 0.01)
+                qty = size_for_risk(budget, per_unit, 0.0, {
+                    'value_per_point': 1.0, 'step': step,
+                    'min': spec.get('min') or step, 'max': spec.get('max', 0.0)})
+            reason = ''
+        if step_futures and symbol not in self.__dict__.get('_specs', {}):
+            qty = float(math.floor(qty + 1e-9))
+        else:
+            qty = math.floor(qty * 100 + 1e-9) / 100
+        if not math.isfinite(qty) or qty <= 0:
+            return 0.0, 'Risk budget cannot cover minimum size.'
+        return qty, reason
+
+    def _trail(self, p: PaperTrade, price: float) -> None:
+        """Ratchet the stop behind the best price seen (the video's trailing SL)."""
+        if p.trail <= 0:
+            return
+        if p.side > 0:
+            p.best = max(p.best or p.entry, price)
+            if p.activate > 0 and p.best < p.entry + p.activate:
+                return                      # not armed yet: original stop stands
+            candidate = p.best - p.trail
+            if p.lock > 0 and p.best >= p.entry + p.lock:
+                candidate = max(candidate, p.entry + p.lock)
+            if candidate > p.stop + 1e-12:
+                p.stop = candidate
+        else:
+            p.best = min(p.best or p.entry, price) if p.best else price
+            if p.activate > 0 and p.best > p.entry - p.activate:
+                return
+            candidate = p.best + p.trail
+            if p.lock > 0 and p.best <= p.entry - p.lock:
+                candidate = min(candidate, p.entry - p.lock)
+            if candidate < p.stop - 1e-12:
+                p.stop = candidate
+
+    async def _push_stop(self, p: PaperTrade, now: float) -> None:
+        """Keep the broker's stop in step with our trailing stop (real accounts)."""
+        if not (self.plan.real and p.trail > 0):
+            return
+        if now - self._stop_sync_ts < TRAIL_SYNC_SECONDS or abs(p.stop - p.sent_stop) < 1e-12:
+            return
+        pusher = getattr(self._client, 'update_stop', None) or getattr(self._client, 'modify_position_stop', None)
+        if not callable(pusher):
+            return          # broker cannot modify a stop: the scanner still exits on its own
+        try:
+            await asyncio.to_thread(
+                pusher, account_id=self.config.account_id, account_spec=self.config.account_spec,
+                symbol=p.symbol, side='buy' if p.side > 0 else 'sell',
+                quantity=p.qty, stop_loss_price=p.stop)
+            p.sent_stop = p.stop
+            self._stop_sync_ts = now
+        except Exception as exc:      # the local stop still protects the position
+            self.last_error = f'{p.symbol}: trailing stop not pushed ({self._why(exc)}).'
+
+    async def _tick(self, symbol: str, price: float, now: float) -> None:
+        from bot.engine import _symbol_meta
+        self._refresh_config(now)
+        base = self.config.strategy
+        self._reset_day(now)
+        self._quote_ts[symbol] = now
+        self.last_symbol, self.last_price = symbol, price
+        self._marks[symbol] = price
+        p = self.positions.get(symbol)
+        holding = p is not None
+        if holding:
+            self.position_price = price
+            self._trail(p, price)
+            stop_hit = p.side * (price - p.stop) <= 0
+            target_hit = p.target is not None and p.side * (price - p.target) >= 0
+            if stop_hit or target_hit:
+                reason = 'target' if target_hit else 'stop'
+                level = p.target if target_hit else None
+                closed = await self._close(p, price, now, reason, level)
+                if closed and p.flip and reason == 'stop' and not self._stop.is_set():
+                    # Stop-and-reverse: the same tick that took the stop opens
+                    # the opposite side, exactly like the paired pending order.
+                    await self._reverse(p, price, now)
+            else:
+                await self._push_stop(p, now)
+                if self.plan.real and now - self._last_sync.get(symbol, 0.0) >= 2.0:
+                    await self._sync_position(p, price, now)
+            # Falls through on purpose: the market we are in keeps building its
+            # bar series, so the indicators are current the moment we are flat.
+        if self._stop.is_set():
+            return          # a stop request ends the scan
+        brain_settings = self.brain._settings_cached(self.uid)
+        if brain_settings.get('auto_levels') and now >= self._level_due.get(symbol, 0.0):
+            if (self._level_task is None or self._level_task.done()) and resolve_source(symbol):
+                self._level_task = asyncio.create_task(self._refresh_levels(symbol, price, now))
+        found: list[tuple[int, str, StrategySignal, bool]] = []
+        arming = ''
+        for tf in self.tfs:
+            key = (symbol, tf)
+            st = self._strategy_settings(symbol, tf, now)
+            engine = self._engines.get(key)
+            if engine is None:
+                engine = self._engines[key] = ScalpStrategy(st)
+            else:
+                engine.update_settings(st)
+            signals = engine.update_modes(price, self.modes, event_timestamp=now, once_per_bucket=True)
+            has_levels = any(getattr(st, k) > 0 for k in LEVEL_MAP)
+            if holding:
+                continue        # bar recorded; nothing can be entered on this market
+            hit = [(tf, m, s, has_levels) for m, s in signals.items() if s.entry_signal]
+            if hit:
+                found.extend(hit)
+            elif not arming and engine.bars_ready() < 4 * len(self.tfs) + 12:
+                arming = f'{symbol} {tf}s: arming {engine.bars_ready()} bars'
+        if holding:
+            return
+        # These gates decide whether a setup may be TAKEN. They must not stop
+        # the scan: every market is evaluated on every pass, whether or not a
+        # trade is already running.
+        if not self.positions:
+            if now - self.last_exit_time < max(0, base.cooldown_seconds):
+                return
+            if base.max_trades_per_session > 0 and self.count >= base.max_trades_per_session:
+                self.skip = 'Session trade limit reached (resets at 00:00 UTC).'
+                return
+            from bot.margin import resolve_daily_limit
+            _lim = resolve_daily_limit(self._equity(), base)
+            if _lim > 0 and self.net <= -abs(_lim):
+                self.skip = 'Daily loss limit reached (resets at 00:00 UTC).'
+                return
+        if not found:
+            if arming and not self.positions:
+                self.skip = arming
+            return
+        tick, tick_value = _symbol_meta(symbol)
+        if not all(math.isfinite(x) and x > 0 for x in (tick, tick_value)):
+            self.skip = 'Missing tick size or contract value.'
+            return
+        value = await self._point_value(symbol, tick, tick_value)
+        if value is None:
+            return
+        overrides = brain_settings.get('fees') or {}
+        cost = round_trip_cost_price(symbol, price, overrides)
+        fee_gate = float(brain_settings.get('fee_gate_x', 1.5))
+        eligible: list[tuple[float, PaperTrade]] = []
+        blocked = 0
+        for tf, mode, s, has_levels in found:
+            always_in = mode in ALWAYS_IN_MODES
+            trail = act = lock = 0.0
+            if always_in:
+                built = flip_levels(price, s.entry_signal, s, tick, cost, base, fee_gate)
+                if built is None:
+                    blocked += 1
+                    continue
+                stop, trail = built
+                if not self.trail_enabled:
+                    trail = 0.0        # fixed stop at entry: no ratchet, flips still fire
+                else:
+                    rules = self._trail_rules(symbol, price)
+                    if rules:          # /settrailing rules replace the ATR trail
+                        trail, act, lock = rules
+                        stop = (math.floor if s.entry_signal > 0 else math.ceil)(
+                            (price - s.entry_signal * trail) / tick) * tick
+                        if stop <= 0 or abs(price - stop) < tick * 0.5:
+                            blocked += 1
+                            continue
+                target = None
+            else:
+                levels = bracket(price, s.entry_signal, s, tick, cost, self.rr, fee_gate)
+                if levels is None:
+                    blocked += 1
+                    continue
+                stop, target = levels
+                rules = self._trail_rules(symbol, price) if self.trail_enabled else None
+                if rules:      # setup's own SL/TP stay; trailing follows YOUR /settrailing rules
+                    trail, act, lock = rules
+            score, mult, reason = self.brain.paper_rank(self.uid, symbol, mode, tf, time.gmtime(now).tm_hour,
+                                                        'real' if self.plan.real else True)
+            if score is None:  # learned stats never block a trade; rank it last
+                score, mult = -1.0, 0.5
+            risk_pct = min(base.max_risk_percent, base.min_risk_percent * mult)
+            if not math.isfinite(risk_pct) or risk_pct <= 0:
+                self.skip = 'Configured risk percent is not usable.'
+                continue
+            fixed_qty = float(getattr(base, 'flip_fixed_qty', 0.0) or 0.0) if always_in else 0.0
+            qty, sizing_why = self._size(symbol, price, stop, cost, value, risk_pct, fixed_qty)
+            if qty <= 0:
+                self.skip = sizing_why
+                continue
+            per_unit_risk = (abs(price - stop) + cost) * value
+            trade = PaperTrade(symbol, mode, tf, s.entry_signal, price, stop, target, qty,
+                               cost * value * qty, value, qty * per_unit_risk, risk_pct, mult,
+                               now, s.quality_score, s.note, has_levels,
+                               trail=trail, flip=always_in, best=price, activate=act, lock=lock)
+            eligible.append((score + 0.2 * s.quality_score, trade))
+        self.setups += len(eligible)
+        if not eligible:
+            if blocked:
+                # Count once per symbol per minute, not once per scan pass.
+                if now - self._fee_blocked_at.get(symbol, 0.0) >= 60:
+                    self._fee_blocked_at[symbol] = now
+                    self.fee_blocked += 1
+                self.skip = f'{symbol}: {blocked} setup(s) had no usable stop.'
+            return
+        best = max(eligible, key=lambda item: item[0])[1]
+        async with self._entry_lock:      # several markets finish a pass at once
+            if symbol in self.positions or len(self.positions) >= self.max_open:
+                return
+            if self.plan.real:
+                best = await self._open_real(best, price, now)
+                if best is None:
+                    return
+            if best.trail > 0:
+                best.best = best.entry
+            self.positions[best.symbol] = best
+            self.position_price = price
+            self.count += 1
+            self.skip = ''
+
+    async def _reverse(self, closed: PaperTrade, price: float, now: float) -> None:
+        """Open the opposite side after a stop-out, using the distance that just
+        stopped us out. This is the pending opposite stop order in the videos."""
+        from bot.engine import _symbol_meta
+        side = -closed.side
+        tick, tick_value = _symbol_meta(closed.symbol)
+        if not all(math.isfinite(x) and x > 0 for x in (tick, tick_value)):
+            return
+        # Use the distance the trade was opened with. A trailed stop has
+        # already run far from the entry, and reusing that gap would hand the
+        # reversal a much wider stop than the one that just stopped it out.
+        trail = closed.trail if closed.trail > 0 else abs(closed.entry - closed.stop)
+        if trail <= 0 or not math.isfinite(trail):
+            return
+        stop = (math.floor if side > 0 else math.ceil)((price - side * trail) / tick) * tick
+        if stop <= 0 or abs(price - stop) < tick * 0.5:
+            return
+        value = await self._point_value(closed.symbol, tick, tick_value)
+        if value is None:
+            return
+        overrides = self.brain._settings_cached(self.uid).get('fees') or {}
+        cost = round_trip_cost_price(closed.symbol, price, overrides)
+        # Re-size on the reversal: the stop distance changed, so a fixed lot
+        # would change the dollars at risk on every flip.
+        fixed = float(getattr(self.config.strategy, 'flip_fixed_qty', 0.0) or 0.0)
+        qty, why = self._size(closed.symbol, price, stop, cost, value,
+                              max(1e-9, closed.risk_percent), fixed)
+        if qty <= 0:
+            self.skip = why or 'Reversal skipped: size cannot be risked safely.'
+            return
+        trade = PaperTrade(
+            closed.symbol, closed.mode, closed.tf, side, price, stop, None, qty,
+            cost * value * qty, value, qty * (abs(price - stop) + cost) * value,
+            closed.risk_percent, closed.multiplier, now, closed.quality,
+            f'reverse of {closed.note}'.strip(), closed.levels_set,
+            trail=trail if self.trail_enabled else 0.0, flip=True, best=price,
+            activate=closed.activate if self.trail_enabled else 0.0,
+            lock=closed.lock if self.trail_enabled else 0.0)
+        async with self._entry_lock:
+            if len(self.positions) > self.max_open:
+                return
+            if self.plan.real:
+                trade = await self._open_real(trade, price, now)
+                if trade is None:
+                    return
+            self.positions[trade.symbol] = trade
+            self.position_price = price
+            self.count += 1
+            self.skip = ''
+
+    async def _quote(self, client: Any, symbol: str) -> float:
+        last: Exception | None = None
+        for attempt in range(3):
+            try:
+                price = float(await asyncio.to_thread(client.get_last_price, symbol))
+                if not math.isfinite(price) or price <= 0:
+                    raise ValueError('Invalid quote')
+                return price
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                code = getattr(getattr(exc, 'response', None), 'status_code', None)
+                transient = code in {401, 429, 500, 502, 503, 504} or 'Timeout' in type(exc).__name__ \
+                    or 'Connection' in type(exc).__name__
+                if not transient or attempt == 2:
+                    break
+                await asyncio.sleep(0.6 * (attempt + 1))
+        assert last is not None
+        raise last
+
+    async def _shutdown(self) -> None:
+        """Flatten whatever AllOut still holds. Real positions are verified closed, never assumed."""
+        client = self._client
+        if not self.positions or client is None:
+            return
+        now = time.time()
+        self._reset_day(now)
+        for p in list(self.positions.values()):
+            if not self.plan.real:
+                try:
+                    price = await self._quote(client, p.symbol)
+                    await self._book(p, price, now, 'scanner_stopped')
+                except Exception:
+                    self.last_error = 'Stopped; simulated position discarded without a fresh exit quote.'
+                    self.positions.pop(p.symbol, None)
+                continue
+            try:
+                price = await self._quote(client, p.symbol)
+            except Exception:
+                price = self._marks.get(p.symbol) or p.entry
+            for _ in range(3):
+                self._close_retry_at = 0.0
+                await self._close(p, price, time.time(), 'scanner_stopped')
+                if self.positions.get(p.symbol) is not p:
+                    break
+                await asyncio.sleep(0.5)
+            else:
+                self.orphans.append(p)
+                self.last_error = (f'{p.symbol} is still OPEN on account '
+                                   f'{self.plan.account_label}. Close it manually.')
+
+    async def _seed(self, client: Any, symbol: str) -> None:
+        """Load real bar history into every strategy for this symbol, once.
+
+        Without this the scanner had to sample one price per loop pass, so a
+        wide market list could take hours to warm up and nothing ever fired.
+        Brokers that cannot serve candles are simply skipped - the live sampler
+        still fills the bars.
+        """
+        if symbol in self._seeded or self._seed_tries.get(symbol, 0) >= HISTORY_ATTEMPTS:
+            return
+        self._seed_tries[symbol] = self._seed_tries.get(symbol, 0) + 1
+        getter = None
+        for name in ('get_candles', 'get_bars', 'get_ohlc', 'fetch_candles', 'get_historical_bars'):
+            candidate = getattr(client, name, None)
+            if callable(candidate):
+                getter = candidate
+                break
+        if getter is None:
+            self._seeded.add(symbol)
+            return
+        want = max(200, self._max_mode_bars())
+        series = None
+        for call in ((symbol, max(self.tfs), want), (symbol, want), (symbol,)):
+            try:
+                series = await asyncio.to_thread(getter, *call)
+                break
+            except TypeError:
+                continue
+            except Exception:
+                return
+        if series is None:
+            return
+        closes: list[float] = []
+        for row in series or []:
+            value = row.get('close') if isinstance(row, dict) else None
+            if value is None and isinstance(row, (list, tuple)) and len(row) >= 5:
+                value = row[4]
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(value) and value > 0:
+                closes.append(value)
+        if len(closes) < 2:
+            return
+        window = closes[-max(200, self._max_mode_bars()):]
+        for tf in self.tfs:
+            key = (symbol, tf)
+            engine = self._engines.get(key)
+            if engine is None:
+                engine = self._engines[key] = ScalpStrategy(self._strategy_settings(symbol, tf, time.time()))
+            if engine.bars_ready() < 2:
+                engine.seed(window)
+        self._seeded.add(symbol)
+
+    def _max_mode_bars(self) -> int:
+        st = self._strategy_settings(next(iter(self.markets)), self.tfs[0], time.time())
+        try:
+            from bot.strategy import ScalpStrategy
+            return max(ScalpStrategy._required_history(st), 600)
+        except Exception:
+            return 600
+
+    def _adopt(self, old: str, new: str) -> None:
+        """Relist a market under the ticker this broker actually answers to."""
+        category = self.markets.pop(old, None)
+        if category is None:
+            return
+        self.markets[new] = category
+        for tf in self.tfs:
+            engine = self._engines.pop((old, tf), None)
+            if engine is not None:
+                self._engines[(new, tf)] = engine     # keeps the bars already built
+        self._quote_ts.pop(old, None)
+        self._failed_until.pop(old, None)
+
+    async def _symbol_failed(self, client: Any, symbol: str, exc: Exception, now: float) -> None:
+        """A quote failed: try the same instrument under another ticker, then drop it."""
+        if symbol not in self.markets:
+            return          # already dropped or renamed: nothing to retry
+        for candidate in symbol_candidates(symbol):
+            if candidate in self.markets or candidate in self.dropped:
+                continue
+            try:
+                price = await self._quote(client, candidate)
+            except Exception:  # noqa: BLE001 - try the next spelling
+                continue
+            self._adopt(symbol, candidate)
+            self._misses.pop(symbol, None)
+            self.last_error = f'{symbol}: the broker answers to {candidate}; switched to it.'
+            await self._tick(candidate, price, now)
+            return
+        misses = self._misses.get(symbol, 0) + 1
+        self._misses[symbol] = misses
+        self._failed_until[symbol] = now + 10
+        if symbol in self.positions:
+            return          # never abandon a market we are holding; keep retrying it
+        if misses >= SYMBOL_DROP_AFTER:
+            self.markets.pop(symbol, None)
+            for tf in self.tfs:
+                self._engines.pop((symbol, tf), None)
+            self._quote_ts.pop(symbol, None)
+            self._misses.pop(symbol, None)
+            self.dropped[symbol] = self._why(exc)
+            self.last_error = (f'{symbol} dropped from the watchlist: the broker cannot quote it '
+                               f'({self._why(exc)}). Scanning the markets it can.')
+
+    # ------------------------------------------------------------------ chart setups --
+    def _family(self, symbol: str) -> str:
+        """Yahoo ticker for a market: the broker-independent key (MGC, GC, XAUUSD, GOLD -> GC=F)."""
+        from bot.specialists import yahoo_symbol
+        inst = find_instrument(symbol)       # same ticker the chart fetch uses, so charts and markets agree
+        return str(yahoo_symbol(symbol) or (inst.aliases.get('yahoo') if inst else '') or '')
+
+    def resolve_market(self, name: str) -> str | None:
+        """Map ANY spelling of an instrument onto the symbol the ACTIVE broker lists it under.
+
+        TradeLocker: MGC/GC/GOLD -> XAUUSD.  Tradovate: XAUUSD/GOLD -> MGC (micro first) or GC.
+        Vest and the rest: whatever that broker calls it. None if AllOut has no such market.
+        """
+        raw = (name or '').strip().upper()
+        if not raw:
+            return None
+        have = {self._squash(m): m for m in self.markets if m not in self.dropped}
+        inst = find_instrument(raw)
+        cands: list[str] = []
+        if inst is not None:                    # the broker's own name for it comes first
+            cands.append(str(symbol_for_broker(inst, self.broker)).upper())
+        cands.append(raw)
+        for c in list(cands):
+            cands += symbol_candidates(c)
+        for c in cands:
+            hit = have.get(self._squash(c))
+            if hit:
+                return hit
+        # Same underlying market listed under a different name at this broker
+        # (XAUUSD on a futures broker, MGC on a CFD broker): match by chart ticker.
+        fam = self._family(raw)
+        if not fam:
+            return None
+        same = [m for m in have.values() if self._family(m) == fam]
+        if not same:
+            return None
+        root = (futures_root(raw) or '').lower()
+
+        def rank(m: str):
+            mi = find_instrument(m)
+            return (0 if root and mi and mi.key == root else 1, mi.tick_value if mi else 1e9)
+        return min(same, key=rank)
+
+    def request_chart_entry(self, name: str, side: int, risk: float, rr: float = 2.0, label: str = '') -> str:
+        """Queue a chart setup for the scanner. Returns why not, or '' if queued. Thread-safe."""
+        if not self.running or self._stop.is_set():
+            return 'AllOut is not scanning right now.'
+        symbol = self.resolve_market(name)
+        if symbol is None:
+            return f'{name} is not on the AllOut market list (/allout symbols).'
+        if not (math.isfinite(risk) and risk > 0):
+            return 'The setup has no usable stop distance.'
+        if symbol in self.positions:
+            return f'{symbol}: AllOut is already in a trade on it.'
+        if len(self.positions) >= self.max_open:
+            return f'All {self.max_open} AllOut slot(s) are in use.'
+        self.chart_queue.append((symbol, 1 if side > 0 else -1, float(risk), float(rr), label or name, time.time()))
+        return ''
+
+    def _say(self, text: str) -> None:
+        cb = self.notify
+        if callable(cb):
+            try:
+                cb(text)
+            except Exception:
+                pass
+
+    async def _drain_chart_queue(self, client: Any) -> None:
+        while self.chart_queue:
+            symbol, side, risk, rr, label, queued = self.chart_queue.popleft()
+            if time.time() - queued > 180:
+                continue                      # stale: the bar it fired on is long gone
+            try:
+                why = await self._take_chart(client, symbol, side, risk, rr, label)
+            except Exception as exc:
+                why = f'failed ({self._why(exc)})'
+            word = 'LONG' if side > 0 else 'SHORT'
+            if why:
+                self._say(f'❌ AllOut skipped {label} {word} ({symbol}): {why}')
+            else:
+                p = self.positions.get(symbol)
+                if p is not None:
+                    tgt = f'{p.target:.6g}' if p.target is not None else 'trail'
+                    from bot.margin import resolve_risk_usd
+                    try:
+                        want = resolve_risk_usd(self._equity() or 0.0, self.config.strategy, self.net,
+                                                self.config.strategy.min_risk_percent)
+                    except Exception:
+                        want = 0.0
+                    real = abs(p.entry - p.stop) * p.point_value * p.qty
+                    self._say(f'🤖 AllOut took {label} {word} as {symbol} on {self.plan.account_label}\n'
+                              f'Entry {p.entry:.6g} | Stop {p.stop:.6g} | Target {tgt} | Qty {p.qty:g}\n'
+                              f'Risk at stop ${real:,.2f}' + (f' of ${want:,.2f} set' if want > 0 else '')
+                              + (f'\n⚠ {self.risk_note}' if 'margin-limited' in self.risk_note else ''))
+
+    async def _take_chart(self, client: Any, symbol: str, side: int, risk: float, rr: float, label: str) -> str:
+        from bot.engine import _symbol_meta, _points_to_price_distance as _p2d
+        from bot.margin import resolve_daily_limit
+        now = time.time()
+        base = self.config.strategy
+        if symbol in self.positions:
+            return 'already in a trade on it.'
+        if len(self.positions) >= self.max_open:
+            return f'all {self.max_open} slot(s) are in use.'
+        lim = resolve_daily_limit(self._equity(), base)
+        if lim > 0 and self.net <= -abs(lim):
+            return 'daily loss limit reached.'
+        if base.max_trades_per_session > 0 and self.count >= base.max_trades_per_session:
+            return 'session trade limit reached.'
+        price = await self._quote(client, symbol)
+        tick, tick_value = _symbol_meta(symbol)
+        if not all(math.isfinite(x) and x > 0 for x in (tick, tick_value)):
+            return 'missing tick size or contract value.'
+        value = await self._point_value(symbol, tick, tick_value)
+        if value is None:
+            return 'no contract value yet.'
+        # Take the setup's stop DISTANCE and R:R, applied to the broker's own live price.
+        # Yahoo's gold futures and the broker's XAUUSD never quote exactly the same number.
+        rnd_stop, rnd_tgt = (math.floor, math.ceil) if side > 0 else (math.ceil, math.floor)
+        stop = rnd_stop((price - side * risk) / tick) * tick
+        target = rnd_tgt((price + side * abs(price - stop) * max(1.0, rr)) / tick) * tick
+        if stop <= 0 or target <= 0 or abs(price - stop) < tick * 0.5:
+            return 'stop distance is smaller than one tick.'
+        overrides = (self.brain._settings_cached(self.uid).get('fees') or {})
+        cost = round_trip_cost_price(symbol, price, overrides)
+        risk_pct = min(base.max_risk_percent, base.min_risk_percent)
+        qty, sizing_why = self._size(symbol, price, stop, cost, value, risk_pct)
+        if qty <= 0:
+            return sizing_why or 'risk budget cannot cover the minimum size.'
+        trail = act = lock = 0.0
+        rules = self._trail_rules(symbol, price) if self.trail_enabled else None
+        if rules:
+            trail, act, lock = rules
+        per_unit_risk = (abs(price - stop) + cost) * value
+        trade = PaperTrade(symbol, 'chart_setup', 900, side, price, stop, target, qty, cost * value * qty, value,
+                           qty * per_unit_risk, risk_pct, 1.0, now, 0.0, f'chart setup {label}', False,
+                           trail=trail, flip=False, best=price, activate=act, lock=lock)
+        async with self._entry_lock:
+            if symbol in self.positions or len(self.positions) >= self.max_open:
+                return 'a slot was taken first.'
+            if self.plan.real:
+                trade = await self._open_real(trade, price, now)
+                if trade is None:
+                    return self.skip or self.last_error or 'the broker did not fill it.'
+            if trade.trail > 0:
+                trade.best = trade.entry
+            self.positions[symbol] = trade
+            self.position_price = price
+            self.count += 1
+            self.skip = ''
+        return ''
+
+    async def _scan(self, client: Any) -> None:
+        """Watch the open trade first, then quote every other market in parallel.
+
+        The old loop quoted exactly one symbol per pass, so a wide market list
+        got a price once every few tens of seconds and its bars - and therefore
+        its signals - arrived far too slowly to ever trade.
+        """
+        await self._drain_chart_queue(client)
+        now = time.time()
+        self.setups = 0
+        held = [s for s in self.positions if now >= self._failed_until.get(s, 0.0)]
+        for symbol in held:                       # open trades are never queued behind the scan
+            try:
+                price = await self._quote(client, symbol)
+                await self._tick(symbol, price, time.time())
+            except Exception as exc:
+                self.last_error = f'{symbol}: quote failed ({self._why(exc)}).'
+                self._failed_until[symbol] = time.time() + 2
+        symbols = [s for s in list(self.markets)
+                   if s not in self.positions and now >= self._failed_until.get(s, 0.0)]
+        limit = asyncio.Semaphore(QUOTE_CONCURRENCY)
+
+        async def one(symbol: str) -> None:
+            async with limit:
+                try:
+                    price = await self._quote(client, symbol)
+                except Exception as exc:
+                    await self._symbol_failed(client, symbol, exc, time.time())
+                    return
+                self._misses.pop(symbol, None)
+                try:
+                    await self._seed(client, symbol)
+                    await self._tick(symbol, price, time.time())
+                except Exception as exc:
+                    self.last_error = f'{symbol}: scan failed ({self._why(exc)}).'
+                    self._failed_until[symbol] = time.time() + 10
+
+        await asyncio.gather(*(one(s) for s in symbols))
+        if not self.positions and (not self.skip or self.skip.startswith('Scanning ')):
+            self.skip = (f'Scanning {len(self.markets)} market(s) · '
+                         f'{self.setups} setup(s) live · nothing to take yet')
+
+    async def run(self) -> None:
+        self.running = True
+        try:
+            self._client = await asyncio.to_thread(create_broker_client, self.broker, self.config.credentials or {})
+            client = self._client
+            await self._refresh_balance(time.time())
+            while not self._stop.is_set():
+                await self._refresh_balance(time.time())
+                await self._scan(client)
+                try:
+                    await asyncio.wait_for(self._stop.wait(), timeout=QUOTE_INTERVAL)
+                except asyncio.TimeoutError:
+                    pass
+        except Exception as exc:
+            self.last_error = f'AllOut scanner stopped ({self._why(exc)}).'
+        finally:
+            try:
+                await self._shutdown()
+            except Exception:
+                if self.plan.real and self.positions:
+                    self.orphans.extend(self.positions.values())
+                    names = ', '.join(self.positions)
+                    self.last_error = f'{names} may still be OPEN on account {self.plan.account_label}. Check it manually.'
+            self.running = False
+            if self._level_task and not self._level_task.done():
+                self._level_task.cancel()
+                await asyncio.gather(self._level_task, return_exceptions=True)
+            if self._client is not None and callable(getattr(self._client, 'close', None)):
+                try:
+                    await asyncio.to_thread(self._client.close)
+                except Exception:
+                    pass
