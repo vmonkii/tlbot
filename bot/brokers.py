@@ -10,6 +10,8 @@ from typing import Any, Protocol
 import requests
 
 from bot.models import TradovateCredentials
+from bot.instruments import tradelocker_names
+from bot.sizing import floor_to_step, size_for_risk
 from bot.tradovate import TradovateApiError, TradovateClient
 
 
@@ -160,24 +162,6 @@ _TRADOVATE_DAY_MARGIN_TABLE: dict[str, float] = {
 
 _FALLBACK_DAY_MARGIN = 1000.0  # used when symbol root is unknown
 
-from bot.instruments import TRADELOCKER_SYMBOL_ALIASES, find_instrument, symbol_for_broker
-
-
-def normalize_tradelocker_symbol(symbol: str) -> str:
-    s = str(symbol or "").strip().upper()
-    inst = find_instrument(s)
-    if inst is not None:
-        return symbol_for_broker(inst, "tradelocker")
-    root = _futures_root(s)
-    inst_root = find_instrument(root)
-    if inst_root is not None:
-        return symbol_for_broker(inst_root, "tradelocker")
-    if s in TRADELOCKER_SYMBOL_ALIASES:
-        return TRADELOCKER_SYMBOL_ALIASES[s]
-    if root in TRADELOCKER_SYMBOL_ALIASES:
-        return TRADELOCKER_SYMBOL_ALIASES[root]
-    return s
-
 
 def _futures_root(symbol: str) -> str:
     """Strip the month/year suffix from a futures symbol.
@@ -199,6 +183,20 @@ def _futures_root(symbol: str) -> str:
 def _initial_margin_for_symbol(symbol: str) -> float:
     root = _futures_root(symbol)
     return _TRADOVATE_DAY_MARGIN_TABLE.get(root, _FALLBACK_DAY_MARGIN)
+
+
+_CME_VALUE_PER_POINT = {
+    "MES": 5.0, "ES": 50.0, "MNQ": 2.0, "NQ": 20.0, "M2K": 5.0, "RTY": 50.0,
+    "MYM": 0.5, "YM": 5.0, "MGC": 10.0, "GC": 100.0, "MCL": 100.0, "CL": 1000.0,
+    "SI": 5000.0,
+}
+
+
+def _cme_spec(symbol: str) -> dict[str, float]:
+    root = _futures_root(str(symbol).split(" ")[0])  # "MES 12-26" -> MES
+    if root not in _CME_VALUE_PER_POINT:
+        raise BrokerApiError(f"No contract value for {symbol}; refusing to size it.")
+    return {"value_per_point": _CME_VALUE_PER_POINT[root], "step": 1.0, "min": 1.0, "max": 0.0}
 
 
 class TradovateBrokerClient:
@@ -429,7 +427,9 @@ class TradovateBrokerClient:
         if account_id is None:
             raise BrokerApiError("Tradovate account_id is required.")
         action = "Buy" if side.lower() == "buy" else "Sell"
-        qty = max(1, int(round(quantity)))
+        qty = int(quantity + 1e-9)  # round DOWN: never exceed the sized risk
+        if qty < 1:
+            raise BrokerApiError(f"Size {quantity} is below 1 contract of {symbol}.")
 
         # ------------------------------------------------------------- safety
         # Hard cap qty by what available margin can actually carry. This is
@@ -467,48 +467,35 @@ class TradovateBrokerClient:
         except (ValueError, TradovateApiError) as exc:
             raise BrokerApiError(str(exc)) from exc
 
+    def contract_spec(self, symbol: str, price: float = 0.0) -> dict[str, float]:
+        return _cme_spec(symbol)
+
     def quantity_for_risk(
         self,
         symbol: str,
-        entry_price: float,           # noqa: ARG002
-        stop_price: float,            # noqa: ARG002
-        risk_amount: float,           # noqa: ARG002
-        fallback_quantity: float,
+        entry_price: float,
+        stop_price: float,
+        risk_amount: float,
+        fallback_quantity: float,  # noqa: ARG002
         *,
         account_id: str | int | None = None,
     ) -> float:
-        """Margin-aware quantity sizing for Tradovate futures.
-
-        Strategy: size by *available margin*, not total balance. Caps the
-        contract count at 80% of (available_margin / initial_margin) so we
-        stop getting rejected for insufficient margin.
-        """
-        base = max(1, int(round(max(1.0, float(fallback_quantity)))))
-
-        if account_id is None:
-            return float(base)
-        try:
-            acc_id = int(account_id)
-        except (TypeError, ValueError):
-            return float(base)
-
-        available_margin = self.get_account_balance(account_id=str(acc_id))
-        if available_margin is None or available_margin <= 0:
-            return float(base)
-
-        margin_per_contract = _initial_margin_for_symbol(symbol)
-        max_contracts = int((available_margin * 0.80) / max(margin_per_contract, 1.0))
-        if max_contracts < 1:
-            # Not enough margin for even 1 contract — let the order layer
-            # surface the rejection cleanly.
-            return 0.0
-        return float(min(max_contracts, max(base, max_contracts)))
+        """Whole contracts that fit the risk budget, capped by free margin."""
+        qty = size_for_risk(risk_amount, entry_price, stop_price, _cme_spec(symbol))
+        margin = None
+        if account_id is not None:
+            margin = self.get_account_balance(account_id=str(account_id))
+        if margin is not None and margin > 0:
+            qty = min(qty, float(int(margin * 0.80 / _initial_margin_for_symbol(symbol))))
+        return float(qty)
 
     def close(self) -> None:
         self._client.close()
 
 
 class TradeLockerBrokerClient:
+    handles_margin = True  # margin is checked here with the broker's lot size
+
     def __init__(self, credentials: dict[str, Any]) -> None:
         try:
             from tradelocker import TLAPI  # type: ignore
@@ -1138,6 +1125,55 @@ class TradeLockerBrokerClient:
         return ""
 
     def _resolve_symbol_spec(self, symbol: str) -> dict[str, Any]:
+        """Instrument row merged with the broker's details (lotSize, lotStep...).
+
+        The instrument LIST has no lot size; only the details endpoint does.
+        """
+        row = dict(self._lookup_symbol_row(symbol))
+        fetch = getattr(self._tl, "get_instrument_details", None)
+        if callable(fetch):
+            instrument_id = self._resolve_instrument_id(symbol)
+            cache = self.__dict__.setdefault("_details_cache", {})
+            if instrument_id not in cache:
+                payload = self._call_with_retry(fetch, instrument_id)
+                if isinstance(payload, dict) and payload:
+                    cache[instrument_id] = payload
+            row.update(cache.get(instrument_id, {}))
+        bands = row.get("tickSize")
+        if isinstance(bands, list) and bands:
+            row["tickSize"] = bands[0].get("tickSize")
+        return row
+
+    def contract_spec(self, symbol: str, price: float = 0.0) -> dict[str, float]:
+        """USD value and allowed sizes of 1 lot, as the broker reports them."""
+        spec = self._resolve_symbol_spec(symbol)
+        lot = _first_float(spec, ("lotSize", "contractSize"))
+        step = _first_float(spec, ("lotStep", "qtyStep"))
+        if not lot or lot <= 0 or not step or step <= 0:
+            raise BrokerApiError(
+                f"Broker did not report lot size / lot step for {symbol}; refusing to size it."
+            )
+        name = str((tradelocker_names(symbol) or (symbol,))[0]).upper().split(".")[0]
+        quote = str(spec.get("quotingCurrency") or "").upper()
+        if not quote and (tradelocker_names(symbol) or name.endswith("USD")):
+            quote = "USD"
+        if quote == "USD":
+            value = lot
+        elif len(name) == 6 and name == "USD" + quote and price > 0:
+            value = lot / price  # USDJPY, USDCAD...
+        else:
+            raise BrokerApiError(
+                f"{symbol} is priced in {quote or 'an unknown currency'}; "
+                f"USD risk cannot be calculated, so no order."
+            )
+        return {
+            "value_per_point": value,
+            "step": step,
+            "min": _first_float(spec, ("minLot", "minOrderSize", "minQty")) or step,
+            "max": _first_float(spec, ("maxLot", "maxQty")) or 0.0,
+        }
+
+    def _lookup_symbol_row(self, symbol: str) -> dict[str, Any]:
         normalized = symbol.upper()
         if normalized in self._symbol_specs_cache:
             return self._symbol_specs_cache[normalized]
@@ -1149,7 +1185,7 @@ class TradeLockerBrokerClient:
         # US500, US500.pro, SPX500.x). The broker only exposes ONE canonical
         # tradable symbol per market and we don't know which one until we
         # probe. This same variant list drives _resolve_instrument_id below.
-        candidate_symbols = [normalized]
+        candidate_symbols = [] if tradelocker_names(symbol) else [normalized]
         for v in self._symbol_variants(symbol):
             v_up = v.upper()
             if v_up not in candidate_symbols:
@@ -1212,103 +1248,24 @@ class TradeLockerBrokerClient:
         entry_price: float,
         stop_price: float,
         risk_amount: float,
-        fallback_quantity: float,
+        fallback_quantity: float,  # noqa: ARG002
         *,
         account_id: str | int | None = None,
         account_spec: str | None = None,
     ) -> float:
-        """Margin-aware risk sizing for TradeLocker.
-
-        Steps:
-          1. Compute risk-based qty (classical R/stop sizing).
-          2. Compute *margin-affordable* qty from free margin & leverage.
-          3. Take the minimum -> never request more than the account
-             can collateralise. This is what stops repeated
-             "order rejected: insufficient margin" loops.
-          4. Normalize to the broker's qtyStep / minQty so the venue
-             accepts it.
-        """
-        spec = self._resolve_symbol_spec(symbol)
-        contract_size = _first_float(
-            spec,
-            (
-                "contractSize",
-                "tradeContractSize",
-                "lotSize",
-                "qtyMultiplier",
-                "pointValue",
-            ),
-        )
-        if contract_size is None or contract_size <= 0:
-            contract_size = 1.0
-
-        min_qty = _first_float(
-            spec,
-            (
-                "minQty",
-                "minQuantity",
-                "minVolume",
-                "qtyMin",
-                "orderMinQuantity",
-                "volumeMin",
-            ),
-        )
-        step_qty = _first_float(
-            spec,
-            (
-                "qtyStep",
-                "quantityStep",
-                "lotStep",
-                "volumeStep",
-                "stepVolume",
-            ),
-        )
-        fallback = max(0.01, float(fallback_quantity))
-        if min_qty is None or min_qty <= 0:
-            min_qty = min(0.01, fallback)
-        if step_qty is None or step_qty <= 0:
-            step_qty = min_qty
-
-        # --- (1) Risk-based qty -------------------------------------
-        price_distance = abs(float(entry_price) - float(stop_price))
-        if price_distance <= 0:
-            price_distance = max(abs(float(entry_price)) * 0.001, 1e-6)
-
-        risk_per_qty = price_distance * contract_size
-        if risk_per_qty > 0 and risk_amount > 0:
-            raw_qty = float(risk_amount) / risk_per_qty
-        else:
-            raw_qty = fallback
-        if raw_qty <= 0:
-            raw_qty = fallback
-
-        # --- (2) Margin-affordable qty ------------------------------
-        try:
-            affordable_qty, _ = self._affordable_qty(
-                symbol=symbol,
-                price=float(entry_price),
-                account_id=str(account_id) if account_id is not None else None,
-                account_spec=account_spec,
-            )
-        except Exception:  # noqa: BLE001
-            affordable_qty = float("inf")
-
-        # --- (3) Min(risk, margin) ----------------------------------
-        target_qty = min(raw_qty, affordable_qty)
-        if target_qty <= 0:
+        """Lots that fit the risk budget AND free margin; 0.0 if the minimum does not."""
+        spec = self.contract_spec(symbol, float(entry_price))
+        qty = size_for_risk(risk_amount, entry_price, stop_price, spec)
+        if qty <= 0:
             return 0.0
-
-        # --- (4) Snap to broker step --------------------------------
-        steps = math.floor(target_qty / step_qty)
-        normalized_qty = steps * step_qty
-        if normalized_qty < min_qty:
-            # If we cannot even afford the minimum lot, return 0 so the
-            # order layer reports a clean "insufficient margin" error
-            # instead of submitting a doomed order.
-            if affordable_qty < min_qty:
-                return 0.0
-            normalized_qty = min_qty
-        return float(round(normalized_qty, 8))
+        affordable, _ = self._affordable_qty(
+            symbol=symbol,
+            price=float(entry_price),
+            account_id=str(account_id) if account_id is not None else None,
+            account_spec=account_spec,
+        )
+        qty = floor_to_step(min(qty, affordable), spec["step"])
+        return float(qty) if qty + 1e-9 >= spec["min"] else 0.0
 
     @staticmethod
     def _symbol_variants(symbol: str) -> list[str]:
@@ -1324,7 +1281,10 @@ class TradeLockerBrokerClient:
         """
         if not symbol:
             return []
-        base = symbol.strip().upper()
+        mapped = tradelocker_names(symbol)
+        # Mapped markets search ONLY the CFD names. A raw root like "ES"
+        # could otherwise match an unrelated stock or index.
+        bases = mapped or (symbol.strip().upper(),)
         variants: list[str] = []
         seen: set[str] = set()
 
@@ -1334,26 +1294,28 @@ class TradeLockerBrokerClient:
                 seen.add(cand)
                 variants.append(cand)
 
-        # 1. Exact user-supplied symbol
-        _add(base)
+        # 1. Exact names, in preference order
+        for base in bases:
+            _add(base)
 
-        # 2. Common quote-currency swaps (USDT <-> USD)
-        if base.endswith("USDT"):
-            _add(base[:-1])          # BTCUSDT -> BTCUSD
-        elif base.endswith("USD"):
-            _add(base + "T")         # BTCUSD  -> BTCUSDT
+        for base in bases:
+            # 2. Common quote-currency swaps (USDT <-> USD)
+            if base.endswith("USDT"):
+                _add(base[:-1])          # BTCUSDT -> BTCUSD
+            elif base.endswith("USD"):
+                _add(base + "T")         # BTCUSD  -> BTCUSDT
 
-        # 3. Separator-inserted variants
-        for sep in ("/", "-", ".", "_"):
-            if base.endswith("USDT") and len(base) > 4:
-                _add(base[:-4] + sep + "USDT")
-                _add(base[:-4] + sep + "USD")
-            elif base.endswith("USD") and len(base) > 3:
-                _add(base[:-3] + sep + "USD")
-                _add(base[:-3] + sep + "USDT")
-            elif len(base) == 6 and base.isalpha():
-                # FX-style 6-letter pair (EURUSD -> EUR/USD)
-                _add(base[:3] + sep + base[3:])
+            # 3. Separator-inserted variants
+            for sep in ("/", "-", ".", "_"):
+                if base.endswith("USDT") and len(base) > 4:
+                    _add(base[:-4] + sep + "USDT")
+                    _add(base[:-4] + sep + "USD")
+                elif base.endswith("USD") and len(base) > 3:
+                    _add(base[:-3] + sep + "USD")
+                    _add(base[:-3] + sep + "USDT")
+                elif len(base) == 6 and base.isalpha():
+                    # FX-style 6-letter pair (EURUSD -> EUR/USD)
+                    _add(base[:3] + sep + base[3:])
 
         # 4. Common prop-firm suffixes (raw, pro, ecn, std, micro, cent)
         suffixes = [".P", ".p", ".x", ".r", ".raw", ".std", ".pro", "-ECN",
@@ -1708,22 +1670,11 @@ class TradeLockerBrokerClient:
                 normalized = self._normalize_qty(symbol=symbol, qty=requested_qty)
                 if normalized > 0:
                     quantity = normalized
-                elif requested_qty > 0:
-                    # Requested qty is below min lot. Bump up to min lot if
-                    # margin permits, otherwise refuse.
-                    spec = self._resolve_symbol_spec(symbol)
-                    min_qty = self._spec_float(
-                        spec,
-                        ("minQty", "minQuantity", "minVolume", "qtyMin",
-                         "orderMinQuantity", "volumeMin"),
-                    ) or 0.01
-                    if affordable_qty >= min_qty:
-                        quantity = float(min_qty)
-                    else:
-                        raise BrokerApiError(
-                            f"TradeLocker insufficient margin for {symbol}: "
-                            f"cannot open even the minimum lot ({min_qty})."
-                        )
+                else:
+                    raise BrokerApiError(
+                        f"TradeLocker: {requested_qty} lot of {symbol} is below the "
+                        f"broker minimum; not rounding up past your risk."
+                    )
 
         # Snap SL/TP to broker tick size so the venue accepts them.
         sl_for_order = self._normalize_price(symbol, stop_loss_price) if stop_loss_price else None
@@ -1733,12 +1684,12 @@ class TradeLockerBrokerClient:
         if current_price > 0:
             if side.lower() == "buy":
                 if sl_for_order is not None and sl_for_order >= current_price:
-                    sl_for_order = None
+                    raise BrokerApiError(f"{symbol}: price is already past the stop; no trade.")
                 if tp_for_order is not None and tp_for_order <= current_price:
                     tp_for_order = None
             else:
                 if sl_for_order is not None and sl_for_order <= current_price:
-                    sl_for_order = None
+                    raise BrokerApiError(f"{symbol}: price is already past the stop; no trade.")
                 if tp_for_order is not None and tp_for_order >= current_price:
                     tp_for_order = None
 
@@ -1770,7 +1721,10 @@ class TradeLockerBrokerClient:
         attempts: list[dict[str, Any]] = []
         if sl_tp_kwargs:
             attempts.append(dict(sl_tp_kwargs))
-        attempts.append({})
+        # If the target is rejected, retry with the stop only - never without it.
+        stop_only = {k: v for k, v in sl_tp_kwargs.items() if k.startswith("stop_loss")}
+        if stop_only != sl_tp_kwargs or not stop_only:
+            attempts.append(stop_only)
 
         first_error: Exception | None = None     # the REAL broker/API failure
         type_error: Exception | None = None      # signature problems only
@@ -1995,6 +1949,13 @@ class NinjaTraderOIFBrokerClient:
     def list_accounts(self) -> list[dict[str, Any]]:
         return [{"id": self._account_name, "name": self._account_name, "active": True}]
 
+    def contract_spec(self, symbol: str, price: float = 0.0) -> dict[str, float]:
+        return _cme_spec(symbol)
+
+    def quantity_for_risk(self, symbol: str, entry_price: float, stop_price: float,
+                          risk_amount: float, fallback_quantity: float) -> float:
+        return size_for_risk(risk_amount, entry_price, stop_price, _cme_spec(symbol))
+
     def _yahoo_symbol_for_instrument(self, instrument: str) -> str:
         if self._symbol_override:
             return self._symbol_override
@@ -2035,7 +1996,9 @@ class NinjaTraderOIFBrokerClient:
         del stop_loss_price, take_profit_price  # OIF doesn't carry SL/TP; engine emulates.
         account = str(account_spec or account_id or self._account_name).strip()
         action = "BUY" if side.lower() == "buy" else "SELL"
-        qty = max(1, int(round(quantity)))
+        qty = int(quantity + 1e-9)
+        if qty < 1:
+            raise BrokerApiError(f"Size {quantity} is below 1 contract of {symbol}.")
         order_id = f"OIF_{uuid.uuid4().hex[:12].upper()}"
         oif_line = f"PLACE;{account};{symbol};{action};{qty};MARKET;0;0;DAY;;{order_id};;"
         filename = f"oif_{datetime.utcnow().strftime('%Y%m%d_%H%M%S_%f')}.txt"
@@ -2144,21 +2107,18 @@ class CryptoPaperBrokerClient:
     def get_last_price(self, symbol: str) -> float:
         return _binance_last_price(symbol)
 
+    def contract_spec(self, symbol: str, price: float = 0.0) -> dict[str, float]:
+        return {"value_per_point": 1.0, "step": 0.00001, "min": 0.00001, "max": 0.0}
+
     def quantity_for_risk(
         self,
         symbol: str,
         last_price: float,
         stop_price: float,
         risk_amount: float,
-        base_quantity: float,
+        base_quantity: float,  # noqa: ARG002
     ) -> float:
-        distance = abs(last_price - stop_price)
-        if distance <= 0:
-            distance = last_price * 0.002
-        if distance <= 0:
-            return base_quantity
-        candidate = risk_amount / distance
-        return max(base_quantity * 0.25, min(candidate, base_quantity * 10.0))
+        return size_for_risk(risk_amount, last_price, stop_price, self.contract_spec(symbol))
 
     # ---- positions -----------------------------------------------------
     def _position_key(self, symbol: str) -> tuple[str, str]:

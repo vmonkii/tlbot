@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
+from bot.sizing import size_for_risk
 from bot.brain import Brain
 from bot.brokers import BrokerApiError, create_broker_client, normalize_broker_name
 from bot.costs import round_trip_cost_price
@@ -198,13 +199,8 @@ def flip_levels(price: float, side: int, signal: StrategySignal, tick: float,
     if not math.isfinite(atr) or atr <= 0:
         return None
     atr_mult = max(0.05, float(getattr(cfg, 'flip_trail_atr', 1.0) or 1.0))
-    min_ticks = max(1.0, float(getattr(cfg, 'flip_min_trail_ticks', 3.0) or 1.0))
-    max_ticks = max(min_ticks, float(getattr(cfg, 'flip_max_trail_ticks', 40.0) or min_ticks))
-    gate = max(1.0, float(gate or 1.0))
-    trail = max(atr * atr_mult, min_ticks * tick)
-    trail = min(trail, max_ticks * tick)
-    # Never trade a stop that the commissions can eat.
-    trail = min(max(trail, gate * cost), max_ticks * tick)
+    max_ticks = max(1.0, float(getattr(cfg, 'flip_max_trail_ticks', 40.0) or 40.0))
+    trail = min(atr * atr_mult, max_ticks * tick)
     if not math.isfinite(trail) or trail <= 0:
         return None
     raw_stop = price - side * trail
@@ -222,29 +218,20 @@ def bracket(price: float, side: int, signal: StrategySignal, tick: float,
     if min(price, tick, min_rr) <= 0 or min(cost, fee_gate_x) < 0:
         return None
     atr = float(signal.atr or 0)
-    if not math.isfinite(atr) or atr <= 0:
-        return None
     if any(x is not None and not math.isfinite(x) for x in (signal.estimated_stop_price, signal.target_price)):
         return None
-    structure = side * (price - (signal.estimated_stop_price or price))
-    risk = max(3 * tick, 1.25 * atr, structure)
-    # Never move a valid structural stop closer simply to manufacture R:R.
-    if not math.isfinite(risk) or risk > max(5 * atr, 3 * tick):
+    risk = side * (price - (signal.estimated_stop_price or price))  # the setup's own stop
+    if risk <= 0:  # setup gave none: place it off recent movement
+        risk = 1.25 * atr
+    if not math.isfinite(risk) or risk <= 0:
         return None
     stop = (math.floor if side > 0 else math.ceil)((price - side * risk) / tick) * tick
     risk = abs(price - stop)
-    # Solve (reward - cost) / (risk + cost) >= min_rr.
-    minimum_reward = min_rr * (risk + cost) + cost
-    if signal.target_price is not None:
-        target = (math.floor if side > 0 else math.ceil)(signal.target_price / tick) * tick
-    else:
-        # Do not extend an ATR target solely to pass a commission screen.
-        natural_reward = risk * max(2.0, min_rr)
-        if natural_reward < fee_gate_x * cost:
-            return None
-        target = (math.ceil if side > 0 else math.floor)(
-            (price + side * max(natural_reward, minimum_reward)) / tick) * tick
-    if min(stop, target) <= 0 or side * (target - price) + tick * 1e-8 < max(minimum_reward, fee_gate_x * cost):
+    target = signal.target_price
+    if target is None or side * (target - price) <= 0:
+        target = price + side * risk * max(2.0, min_rr)
+    target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
+    if min(stop, target) <= 0 or risk < tick * 0.5:
         return None
     return stop, target
 
@@ -511,6 +498,14 @@ class AllOutScanner:
             v = 0.0
         if v > 0:
             return v
+        spec_fn = getattr(self._client, 'contract_spec', None)
+        if callable(spec_fn):
+            try:
+                spec = await asyncio.to_thread(spec_fn, symbol)
+                self.__dict__.setdefault('_specs', {})[symbol] = spec
+                return float(spec['value_per_point'])
+            except Exception:
+                pass  # e.g. USDJPY needs a price: use the conversion path below
         if self._client is None or not callable(getattr(self._client, '_call_first', None)):
             return catalog
         strict = bool(self.plan.real)
@@ -798,13 +793,16 @@ class AllOutScanner:
                 extra = {k: getattr(self.config, k) for k in ('account_id', 'account_spec') if k in params}
                 allowed = float(await asyncio.to_thread(
                     lambda: cap(symbol, float(price), float(trade.stop), float(trade.risk_money), float(qty), **extra)))
-            except Exception:
-                allowed = qty      # sizing helper unavailable: the broker still enforces margin on the order
+            except Exception as exc:  # no broker specs = no order
+                self.skip = f'{symbol}: could not size to risk ({self._why(exc)}).'
+                self._failed_until[symbol] = time.time() + 60
+                return None
             if not math.isfinite(allowed) or allowed <= 0:
                 self.skip = f'{symbol}: free margin cannot cover the minimum size.'
                 self._failed_until[symbol] = time.time() + 60
                 return None
             qty = min(qty, allowed)
+        own_margin = getattr(self._client, 'handles_margin', False)
         try:     # final margin guard off a live free-margin read
             from bot.engine import _symbol_meta, _asset_class_for
             from bot.margin import cap_qty_by_margin, margin_per_unit
@@ -815,7 +813,7 @@ class AllOutScanner:
                 margin_per_unit, symbol, float(price), tv / ts if ts > 0 else 1.0,
                 _asset_class_for(symbol), self._client,
                 float(getattr(self.config.strategy, 'margin_per_contract_override', 0.0)))
-            qty = cap_qty_by_margin(qty, self._balance, mpu,
+            qty = qty if own_margin else cap_qty_by_margin(qty, self._balance, mpu,
                                     float(getattr(self.config.strategy, 'margin_buffer', 0.95)),
                                     whole=self.markets[symbol] == 'futures')
             if qty <= 0:
@@ -824,7 +822,8 @@ class AllOutScanner:
                 return None
         except Exception:
             pass
-        qty = float(math.floor(qty)) if self.markets[symbol] == 'futures' else math.floor(qty * 100 + 1e-9) / 100
+        whole = self.markets[symbol] == 'futures' and not own_margin  # CFD lots are fractional
+        qty = float(math.floor(qty)) if whole else math.floor(qty * 100 + 1e-9) / 100
         if qty <= 0:
             self.skip = f'{symbol}: risk budget cannot cover the minimum size.'
             return None
@@ -979,9 +978,13 @@ class AllOutScanner:
                 # no arbitrary contract cap, so a tight stop on a bigger balance
                 # really does buy more size. Margin is capped by the broker
                 # helper in _open_real before the order goes out.
-                qty = budget / per_unit
+                spec = self.__dict__.get('_specs', {}).get(symbol) or {}
+                step = spec.get('step') or (1.0 if step_futures else 0.01)
+                qty = size_for_risk(budget, per_unit, 0.0, {
+                    'value_per_point': 1.0, 'step': step,
+                    'min': spec.get('min') or step, 'max': spec.get('max', 0.0)})
             reason = ''
-        if step_futures:
+        if step_futures and symbol not in self.__dict__.get('_specs', {}):
             qty = float(math.floor(qty + 1e-9))
         else:
             qty = math.floor(qty * 100 + 1e-9) / 100
@@ -1146,9 +1149,8 @@ class AllOutScanner:
                                 symbol=symbol, reference_price=price)
             score, mult, reason = self.brain.paper_rank(self.uid, symbol, mode, tf, time.gmtime(now).tm_hour,
                                                         'real' if self.plan.real else True)
-            if score is None:
-                self.skip = reason
-                continue
+            if score is None:  # learned stats never block a trade; rank it last
+                score, mult = -1.0, 0.5
             risk_pct = min(base.max_risk_percent, base.min_risk_percent * mult)
             if not math.isfinite(risk_pct) or risk_pct <= 0:
                 self.skip = 'Configured risk percent is not usable.'
@@ -1171,7 +1173,7 @@ class AllOutScanner:
                 if now - self._fee_blocked_at.get(symbol, 0.0) >= 60:
                     self._fee_blocked_at[symbol] = now
                     self.fee_blocked += 1
-                self.skip = f'{symbol}: {blocked} setup(s) rejected by the cost gate.'
+                self.skip = f'{symbol}: {blocked} setup(s) had no usable stop.'
             return
         best = max(eligible, key=lambda item: item[0])[1]
         async with self._entry_lock:      # several markets finish a pass at once

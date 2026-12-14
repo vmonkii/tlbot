@@ -23,6 +23,7 @@ Each instrument carries:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Iterable
 
@@ -194,7 +195,7 @@ INDICES_INSTRUMENTS: list[Instrument] = [
     Instrument(key="nas100", label="NAS100 (US100)", category="indices",
                default_qty=0.10, tick_size=0.25, tick_value=0.25,
                open_24_7=False,
-               aliases={"default": "NAS100", "tradelocker": "US100",
+               aliases={"default": "NAS100", "tradelocker": "NAS100",
                         "yahoo": "^NDX"}),
     Instrument(key="us30", label="US30 (Dow)", category="indices",
                default_qty=0.10, tick_size=1.0, tick_value=1.0,
@@ -204,7 +205,7 @@ INDICES_INSTRUMENTS: list[Instrument] = [
     Instrument(key="spx500", label="SPX500 (US500)", category="indices",
                default_qty=0.10, tick_size=0.25, tick_value=0.25,
                open_24_7=False,
-               aliases={"default": "SPX500", "tradelocker": "US500",
+               aliases={"default": "SPX500", "tradelocker": "SPX500",
                         "yahoo": "^GSPC"}),
     Instrument(key="ger40", label="GER40 (DAX)", category="indices",
                default_qty=0.10, tick_size=0.5, tick_value=0.5,
@@ -265,42 +266,48 @@ FUTURES_INSTRUMENTS: list[Instrument] = [
                default_qty=1.0, tick_size=0.25, tick_value=1.25,
                open_24_7=False,
                aliases={"default": "MESM6", "tradovate": "MESM6",
-                        "tradelocker": "SPX500", "yahoo": "ES=F"}),
+                        "tradelocker": "SPX500",
+                        "yahoo": "ES=F"}),
     Instrument(key="es", label="ES (S&P 500)", category="futures",
                default_qty=1.0, tick_size=0.25, tick_value=12.50,
                open_24_7=False,
                aliases={"default": "ESM6", "tradovate": "ESM6",
-                        "tradelocker": "SPX500", "yahoo": "ES=F"}),
+                        "tradelocker": "SPX500",
+                        "yahoo": "ES=F"}),
     Instrument(key="mnq", label="MNQ (Micro Nasdaq)", category="futures",
                default_qty=1.0, tick_size=0.25, tick_value=0.50,
                open_24_7=False,
                aliases={"default": "MNQM6", "tradovate": "MNQM6",
-                        "tradelocker": "NAS100", "yahoo": "NQ=F"}),
+                        "tradelocker": "NAS100",
+                        "yahoo": "NQ=F"}),
     Instrument(key="nq", label="NQ (Nasdaq)", category="futures",
                default_qty=1.0, tick_size=0.25, tick_value=5.0,
                open_24_7=False,
                aliases={"default": "NQM6", "tradovate": "NQM6",
-                        "tradelocker": "NAS100", "yahoo": "NQ=F"}),
+                        "tradelocker": "NAS100",
+                        "yahoo": "NQ=F"}),
     Instrument(key="mgc", label="MGC (Micro Gold)", category="futures",
                default_qty=1.0, tick_size=0.1, tick_value=1.0,
                open_24_7=False,
                aliases={"default": "MGCM6", "tradovate": "MGCM6",
-                        "tradelocker": "XAUUSD", "yahoo": "GC=F"}),
+                        "tradelocker": "XAUUSD",
+                        "yahoo": "GC=F"}),
     Instrument(key="gc", label="GC (Gold)", category="futures",
                default_qty=1.0, tick_size=0.1, tick_value=10.0,
                open_24_7=False,
                aliases={"default": "GCM6", "tradovate": "GCM6",
-                        "tradelocker": "XAUUSD", "yahoo": "GC=F"}),
+                        "tradelocker": "XAUUSD",
+                        "yahoo": "GC=F"}),
     Instrument(key="cl", label="CL (Crude Oil)", category="futures",
                default_qty=1.0, tick_size=0.01, tick_value=10.0,
                open_24_7=False,
                aliases={"default": "CLM6", "tradovate": "CLM6",
-                        "tradelocker": "USOIL", "yahoo": "CL=F"}),
+                        "yahoo": "CL=F"}),
     Instrument(key="mcl", label="MCL (Micro Crude)", category="futures",
                default_qty=1.0, tick_size=0.01, tick_value=1.0,
                open_24_7=False,
                aliases={"default": "MCLM6", "tradovate": "MCLM6",
-                        "tradelocker": "USOIL", "yahoo": "CL=F"}),
+                        "yahoo": "CL=F"}),
 ]
 
 # ---------------------------------------------------------------- INDEX ---
@@ -330,6 +337,49 @@ CATEGORY_LABEL: dict[str, str] = {
 
 def instruments_by_category(category: str) -> list[Instrument]:
     return [i for i in ALL_INSTRUMENTS if i.category == category]
+
+
+# ---------------------------------------------------- TRADELOCKER ALIASES --
+# TradeLocker servers list CFDs, not CME contracts. This maps each futures
+# root to the CFD that tracks the same market. It maps the SYMBOL only:
+# one futures contract is NOT the same size as one CFD lot.
+TRADELOCKER_FUTURES_MAP: dict[str, str] = {
+    "MGC": "XAUUSD", "GC": "XAUUSD",
+    "MES": "SPX500", "ES": "SPX500",
+    "MNQ": "NAS100", "NQ": "NAS100",
+}
+
+# Names different brokers use for the same CFD, in preference order.
+TRADELOCKER_CFD_NAMES: dict[str, tuple[str, ...]] = {
+    "XAUUSD": ("XAUUSD", "GOLD"),
+    "SPX500": ("SPX500", "US500"),
+    "NAS100": ("NAS100", "US100", "USTEC"),
+}
+
+# Root, optionally followed by: MESZ6 / MESZ26, MES1!, ES=F, MES 12-26.
+_FUTURES_SYMBOL_RE = re.compile(
+    r"^(MGC|GC|MES|ES|MNQ|NQ)(?:[FGHJKMNQUVXZ]\d{1,2}|\d!|=F| \d{2}-\d{2})?$"
+)
+
+
+def futures_root(symbol: str) -> str | None:
+    """Return MGC/GC/MES/ES/MNQ/NQ for any spelling of those contracts."""
+    text = (symbol or "").strip().upper().split(":")[-1]  # drop "CME_MINI:"
+    match = _FUTURES_SYMBOL_RE.match(text)
+    return match.group(1) if match else None
+
+
+def tradelocker_names(symbol: str) -> tuple[str, ...]:
+    """CFD names to try on TradeLocker, or () if the symbol has no mapping."""
+    text = (symbol or "").strip().upper()
+    root = futures_root(text)
+    if root:
+        return TRADELOCKER_CFD_NAMES[TRADELOCKER_FUTURES_MAP[root]]
+    for names in TRADELOCKER_CFD_NAMES.values():
+        if text in names:
+            # Keep the caller's spelling first.
+            return (text, *(n for n in names if n != text))
+    return ()
 
 
 def find_instrument(symbol: str) -> Instrument | None:
@@ -365,6 +415,14 @@ def find_instrument(symbol: str) -> Instrument | None:
         for inst in CRYPTO_INSTRUMENTS:
             if inst.key.replace("usdt", "").upper() == coin:
                 return inst
+    # Other contract months / chart spellings: MESZ6, MNQ1!, CME:GC1!
+    root = futures_root(symbol)
+    if root:
+        return INSTRUMENTS_BY_KEY[root.lower()]
+    # Alternate CFD names: US500, US100, USTEC, GOLD
+    for canonical, names in TRADELOCKER_CFD_NAMES.items():
+        if upper in names:
+            return INSTRUMENTS_BY_KEY[canonical.lower()]
     return None
 
 
@@ -388,23 +446,6 @@ def binance_symbol_for(symbol: str) -> str | None:
     return None
 
 
-TRADELOCKER_SYMBOL_ALIASES: dict[str, str] = {
-    "MES": "SPX500",
-    "ES": "SPX500",
-    "MNQ": "NAS100",
-    "NQ": "NAS100",
-    "MGC": "XAUUSD",
-    "GC": "XAUUSD",
-    "CL": "USOIL",
-    "MCL": "USOIL",
-    "SI": "XAGUSD",
-    "SIL": "XAGUSD",
-    **{i.key.upper(): i.aliases.get("tradelocker", i.default_symbol) for i in ALL_INSTRUMENTS},
-    **{i.default_symbol.upper(): i.aliases.get("tradelocker", i.default_symbol) for i in ALL_INSTRUMENTS},
-    **{alias.upper(): i.aliases.get("tradelocker", i.default_symbol) for i in ALL_INSTRUMENTS for alias in i.aliases.values()},
-}
-
-
 __all__: Iterable[str] = (
     "Instrument",
     "ALL_INSTRUMENTS",
@@ -421,5 +462,7 @@ __all__: Iterable[str] = (
     "find_instrument",
     "symbol_for_broker",
     "binance_symbol_for",
-    "TRADELOCKER_SYMBOL_ALIASES",
+    "TRADELOCKER_FUTURES_MAP",
+    "futures_root",
+    "tradelocker_names",
 )

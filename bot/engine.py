@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from bot.indicators import structure_stop
+from bot.sizing import size_for_risk
 from bot.brain import Brain, is_paper_config
 from bot.brokers import BrokerApiError, BrokerClient, create_broker_client, normalize_broker_name
 from bot.costs import round_trip_cost_money, round_trip_cost_price
@@ -225,6 +227,21 @@ class UserTradingEngine:
         self._model_tp: float | None = None
         self._cached_account_balance_timestamp: float = 0.0
         self._just_exited: bool = False
+    def _meta(self, symbol: str) -> tuple[float, float]:
+        """Tick size/value, using the broker's own lot value when known."""
+        tick_size, tick_value = _symbol_meta(symbol)
+        known = getattr(self, "_broker_value", None)
+        if known and known[0] == symbol:
+            return tick_size, known[1] * tick_size
+        return tick_size, tick_value
+
+    async def _load_contract_value(self, client: BrokerClient) -> None:
+        fn = getattr(client, "contract_spec", None)
+        symbol = self._config.strategy.symbol
+        if callable(fn) and self._last_price:
+            spec = await asyncio.to_thread(fn, symbol, float(self._last_price))
+            self._broker_value = (symbol, float(spec["value_per_point"]))
+
     def _estimated_unrealized_pnl(self) -> float:
         if (
             self._state.position_side == 0
@@ -233,7 +250,7 @@ class UserTradingEngine:
             or self._last_price is None
         ):
             return 0.0
-        tick_size, tick_value = _symbol_meta(self._config.strategy.symbol)
+        tick_size, tick_value = self._meta(self._config.strategy.symbol)
         if tick_size <= 0:
             return 0.0
         ticks_moved = (
@@ -590,16 +607,6 @@ class UserTradingEngine:
         elif sig_dist > 0:
             tp_dist = sl_dist * 2.0       # model stop, no model target: 2R
 
-        # ---------- Enforce a minimum SL distance (broker spread + slippage) ----------
-        # 5 ticks or 0.05% of price, whichever is greater. Stops the
-        # "SL inside spread" rejection and the immediate-stop-out problem.
-        tick_size, _ = _symbol_meta(symbol)
-        min_sl_dist = max(tick_size * 5.0 if tick_size > 0 else 0.0, entry * 0.0005)
-        if sl_dist > 0 and sl_dist < min_sl_dist:
-            sl_dist = min_sl_dist
-        if tp_dist > 0 and tp_dist < min_sl_dist * 1.2:
-            tp_dist = min_sl_dist * 1.2
-
         if side > 0:
             sl_price = entry - sl_dist if sl_dist > 0 else None
             tp_price = entry + tp_dist if tp_dist > 0 else None
@@ -645,9 +652,9 @@ class UserTradingEngine:
         qty = await self._risk_quantity(client, signal)
         strategy = self._config.strategy
         free = self._cached_account_balance
-        if qty <= 0 or free is None or self._last_price is None:
+        if qty <= 0 or free is None or self._last_price is None or getattr(client, "handles_margin", False):
             return qty
-        tick_size, tick_value = _symbol_meta(strategy.symbol)
+        tick_size, tick_value = self._meta(strategy.symbol)
         per_unit = tick_value / tick_size if tick_size > 0 else 1.0
         asset = _asset_class_for(strategy.symbol)
         mpu = await asyncio.to_thread(
@@ -685,27 +692,35 @@ class UserTradingEngine:
         self._last_risk_percent = risk_percent
 
         if self._last_price is None:
-            return base_quantity
+            return 0.0
 
         account_balance = self._cached_account_balance
+        from bot.margin import resolve_risk_usd
+        quantity_for_risk = getattr(client, "quantity_for_risk", None)
         if account_balance is None or account_balance <= 0:
-            scaled_quantity = base_quantity * (risk_percent / max(1.0, min_risk))
-            return self._clamp_quantity(
-                candidate_quantity=scaled_quantity,
-                base_quantity=base_quantity,
-                max_multiplier=strategy.max_position_size_multiplier,
-            )
-
-        from bot.margin import resolve_risk_usd, resolve_daily_limit
-        equity = self._cached_equity if self._cached_equity else account_balance
-        risk_amount = resolve_risk_usd(
-            equity, strategy, self._state.daily_realized_pnl,
-            risk_percent if getattr(strategy, "risk_mode", "auto") == "legacy" else 1.0)
-        stop_price = signal.estimated_stop_price
-        if stop_price is None:
-            stop_distance = self._last_price * 0.001
+            fixed_usd = float(getattr(strategy, "risk_value", 0.0) or 0.0)
+            if getattr(strategy, "risk_mode", "auto") != "usd" or fixed_usd <= 0:
+                self._last_skip_reason = "No account balance, so % risk cannot be calculated. No trade."
+                return 0.0
+            risk_amount = fixed_usd
         else:
-            stop_distance = abs(self._last_price - stop_price)
+            equity = self._cached_equity if self._cached_equity else account_balance
+            risk_amount = resolve_risk_usd(
+                equity, strategy, self._state.daily_realized_pnl,
+                risk_percent if getattr(strategy, "risk_mode", "auto") == "legacy" else 1.0)
+        stop_price, _ = self._compute_entry_bracket(
+            signal=signal,
+            side=1 if signal.entry_signal > 0 else -1,
+            entry_price_estimate=self._last_price,
+        )
+        if stop_price is None:
+            self._last_skip_reason = "No stop price, so risk cannot be sized. No trade."
+            return 0.0
+        stop_distance = abs(self._last_price - stop_price)
+        if stop_distance < _symbol_meta(strategy.symbol)[0] * 0.999:
+            self._last_skip_reason = "Stop is on the entry price, so there is no real stop. No trade."
+            return 0.0
+        await self._load_contract_value(client)
 
         quantity_for_risk = getattr(client, "quantity_for_risk", None)
         if callable(quantity_for_risk):
@@ -731,6 +746,26 @@ class UserTradingEngine:
                     **kwargs,
                 )
             )
+            if candidate <= 0:
+                self._last_skip_reason = (
+                    f"Smallest {strategy.symbol} size would risk more than ${risk_amount:,.2f} "
+                    f"or exceed free margin. No trade."
+                )
+            if callable(getattr(client, "contract_spec", None)):
+                spec = await asyncio.to_thread(
+                    client.contract_spec, strategy.symbol, float(self._last_price))
+                wanted = size_for_risk(risk_amount, self._last_price, stop_price, spec)
+                actual = candidate * stop_distance * spec["value_per_point"]
+                if candidate >= wanted and actual > risk_amount * 1.10:
+                    self._last_skip_reason = (
+                        f"Smallest size taken: risking ${actual:,.0f} of ${risk_amount:,.0f}."
+                    )
+                if 0 < candidate < wanted:
+                    self._last_skip_reason = (
+                        f"Free margin cut size {wanted:g}->{candidate:g}: "
+                        f"risking ${actual:,.0f} of ${risk_amount:,.0f}."
+                    )
+                return float(candidate)  # risk setting decides size; no fixed-lot cap
             return self._clamp_quantity(
                 candidate_quantity=float(candidate),
                 base_quantity=base_quantity,
@@ -791,6 +826,10 @@ class UserTradingEngine:
                     self._last_price = await asyncio.to_thread(
                         client.get_last_price, self._config.strategy.symbol
                     )
+                    try:  # also restores P/L math after a restart
+                        await self._load_contract_value(client)
+                    except Exception as exc:  # noqa: BLE001
+                        self._state.last_error = str(exc)
                     signal = self._strategy.update_price(
                         self._last_price,
                         event_timestamp=time.time(),
@@ -800,7 +839,14 @@ class UserTradingEngine:
                     if manual:
                         self._manual = None
                         if time.time() < manual[1] and self._state.position_side == 0:
-                            signal = StrategySignal(entry_signal=manual[0], quality_score=0.0, note="chart button")
+                            stop = None
+                        cfg = self._config.strategy
+                        if float(cfg.stop_loss_points or 0) <= 0:  # no manual SL: use the swing
+                            stop = structure_stop(
+                                list(self._strategy._prices), manual[0], signal.atr,
+                                max(8, int(getattr(cfg, "swing_lookback", 20))))
+                        signal = StrategySignal(entry_signal=manual[0], quality_score=0.0, note="chart button",
+                                                estimated_stop_price=stop, atr=signal.atr)
                     await self._handle_entry(client, signal)
                     await self._refresh_account_balance_if_due(client)
                 except Exception as exc:  # noqa: BLE001
@@ -1104,7 +1150,7 @@ class UserTradingEngine:
             strategy = self._config.strategy
             entry = float(self._state.entry_price or self._last_price or 0.0)
             qty = float(self._state.position_qty or quantity)
-            tick_size, tick_value = _symbol_meta(strategy.symbol)
+            tick_size, tick_value = self._meta(strategy.symbol)
             dist = abs(entry - sl_price) if sl_price else entry * 0.006
             risk_money = (dist / tick_size) * tick_value * qty if tick_size > 0 else 0.0
             levels_set = any(
@@ -1150,7 +1196,7 @@ class UserTradingEngine:
 
         side = self._state.position_side
         qty = max(0.0, float(self._state.position_qty))
-        tick_size, tick_value = _symbol_meta(strategy.symbol)
+        tick_size, tick_value = self._meta(strategy.symbol)
         pnl = 0.0
         if self._last_price is not None and self._state.entry_price > 0 and tick_size > 0 and qty > 0:
             ticks_moved = ((self._last_price - self._state.entry_price) / tick_size) * side
@@ -1245,10 +1291,8 @@ class UserTradingEngine:
         quantity = await self._determine_entry_quantity(client, signal)
         if quantity <= 0:
             # Margin-aware sizing refused -- don't even try to submit.
-            self._state.last_error = (
-                f"Skipping entry on {strategy.symbol}: free margin insufficient "
-                f"for the minimum lot. Lower risk %, pick a smaller-margin symbol, "
-                f"or top up the account."
+            self._state.last_error = self._last_skip_reason or (
+                f"Skipping entry on {strategy.symbol}: size is below the broker minimum."
             )
             return
         side = "buy" if signal.entry_signal > 0 else "sell"

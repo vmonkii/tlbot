@@ -150,6 +150,22 @@ def find_swing_low(values: Sequence[float], lookback: int = 20) -> float | None:
     return min(window) if window else None
 
 
+def structure_stop(values: Sequence[float], side: int, atr: float | None,
+                   lookback: int = 20) -> float | None:
+    """Stop just beyond the recent swing low (long) or high (short).
+
+    Padded by 0.25 ATR beyond the level.
+    """
+    level = (find_swing_low if side > 0 else find_swing_high)(values, lookback)
+    if level is None or not values:
+        return None
+    price = values[-1]
+    atr = atr or price * 0.0005
+    edge = min(level, price) if side > 0 else max(level, price)
+    distance = abs(price - edge) + 0.25 * atr
+    return price - side * distance
+
+
 def is_bullish_engulfing(values: Sequence[float]) -> bool:
     """Bullish engulfing approximated on a close-only stream.
     

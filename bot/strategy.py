@@ -15,6 +15,7 @@ from bot.indicators import (
     ema,
     find_swing_high,
     find_swing_low,
+    structure_stop,
     is_bearish_engulfing,
     is_bullish_engulfing,
     macd,
@@ -1028,6 +1029,14 @@ class ScalpStrategy:
                     stop_reference = current_price - bias * trail
                     note = ("always-in " + ("long" if bias > 0 else "short")
                             + (f" · trail {trail:.4g}" if atr_value else ""))
+
+            manual_sl = float(getattr(self._settings, "stop_loss_points", 0.0) or 0.0)
+            unusable = stop_reference is None or (current_price - stop_reference) * entry_signal <= 0
+            if entry_signal and unusable and manual_sl <= 0:
+                stop_reference = structure_stop(
+                    prices, entry_signal, atr_value,
+                    max(8, int(getattr(self._settings, "swing_lookback", 20))),
+                ) or stop_reference
 
             results[mode] = StrategySignal(
                 entry_signal=entry_signal,
