@@ -388,6 +388,23 @@ def binance_symbol_for(symbol: str) -> str | None:
     return None
 
 
+TRADELOCKER_SYMBOL_ALIASES: dict[str, str] = {
+    "MES": "SPX500",
+    "ES": "SPX500",
+    "MNQ": "NAS100",
+    "NQ": "NAS100",
+    "MGC": "XAUUSD",
+    "GC": "XAUUSD",
+    "CL": "USOIL",
+    "MCL": "USOIL",
+    "SI": "XAGUSD",
+    "SIL": "XAGUSD",
+    **{i.key.upper(): i.aliases.get("tradelocker", i.default_symbol) for i in ALL_INSTRUMENTS},
+    **{i.default_symbol.upper(): i.aliases.get("tradelocker", i.default_symbol) for i in ALL_INSTRUMENTS},
+    **{alias.upper(): i.aliases.get("tradelocker", i.default_symbol) for i in ALL_INSTRUMENTS for alias in i.aliases.values()},
+}
+
+
 __all__: Iterable[str] = (
     "Instrument",
     "ALL_INSTRUMENTS",
@@ -404,4 +421,5 @@ __all__: Iterable[str] = (
     "find_instrument",
     "symbol_for_broker",
     "binance_symbol_for",
+    "TRADELOCKER_SYMBOL_ALIASES",
 )
