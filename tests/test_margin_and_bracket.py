@@ -75,13 +75,11 @@ def test_bracket_sell_side_inverted():
     assert tp < 1.10000 < sl
 
 
-def test_bracket_min_distance_floor():
-    """SL must be at least 5 ticks / 0.05% away to avoid spread clipping."""
-    e = _make_engine("EURUSD", timeframe_seconds=1, sl_points=0.01)
-    sig = StrategySignal()
-    sl, _ = e._compute_entry_bracket(signal=sig, side=1, entry_price_estimate=1.10000)
-    # 0.05% of 1.10000 = 0.00055 (the floor)
-    assert (1.10000 - sl) >= 0.00050
+def test_bracket_has_no_min_distance():
+    """A tight configured stop is used as is (scaled by timeframe only)."""
+    e = _make_engine("EURUSD", timeframe_seconds=3, sl_points=1.0)
+    sl, _ = e._compute_entry_bracket(signal=StrategySignal(), side=1, entry_price_estimate=1.10000)
+    assert 1.10000 - sl == pytest.approx(0.0001, rel=0.01)
 
 
 def test_clamp_quantity_preserves_zero():
