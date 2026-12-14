@@ -306,7 +306,6 @@ class AllOutScanner:
         else:
             self.modes = (config.strategy.strategy_mode,)
         self.flip_enabled = any(m in ALWAYS_IN_MODES for m in self.modes)
-        self.trail_enabled = bool(settings.get('trail', True))
         self.setups = 0               # setups seen on the last scan pass
         self._seeded: set[str] = set()
         self._seed_tries: dict[str, int] = {}
