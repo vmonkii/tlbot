@@ -358,6 +358,27 @@ class AllOutScanner:
         self.running = False
         self._reset_day(self._started)
 
+    def _trail_rules(self, symbol: str, price: float) -> tuple[float, float, float] | None:
+        """/settrailing <trail> [activation] [lock-in] as price distances, or None if unset (0)."""
+        from bot.engine import _points_to_price_distance as _p2d
+        base = self.config.strategy
+        tpts = float(getattr(base, 'trailing_stop_points', 0.0) or 0.0)
+        if not (math.isfinite(tpts) and tpts > 0):
+            return None
+        def d(points: float) -> float:
+            return _p2d(max(0.0, float(points or 0.0)), symbol=symbol, reference_price=price)
+        return (d(tpts), d(getattr(base, 'trailing_activation_points', 0.0)),
+                d(getattr(base, 'trailing_lock_in_points', 0.0)))
+
+    @property
+    def trail_enabled(self) -> bool:
+        """Trailing stop on/off, read live from the /trail setting (default: on)."""
+        try:
+            opts = self.brain._settings_cached(self.uid).get('allout') or {}
+            return bool(opts.get('trail', True))
+        except Exception:
+            return True
+
     @property
     def last_error(self) -> str:
         if self._error and (self.orphans or time.time() - self._error_ts < ERROR_TTL):
@@ -598,6 +619,10 @@ class AllOutScanner:
                 setattr(cur, name, getattr(new, name))
             except Exception:
                 pass
+        for p in list(self.positions.values()):     # /settrailing applies to trades already open
+            rules = self._trail_rules(p.symbol, p.best or p.entry)
+            if rules and self.trail_enabled:
+                p.trail, p.activate, p.lock = rules
         after = (getattr(cur, 'risk_mode', ''), getattr(cur, 'risk_value', 0.0))
         if after != before:
             self.risk_note = f'Risk per trade updated: {after[0]} {after[1]:g} (applies to the next entry).'
@@ -671,9 +696,20 @@ class AllOutScanner:
     # ------------------------------------------------------------ broker I/O
     @staticmethod
     def _why(exc: Exception) -> str:
-        """Broker rejection text is useful (margin, market closed); anything else stays generic."""
+        """Broker rejection text is useful (margin, market closed, HTTP status); show it."""
         text = str(exc).strip().replace('\n', ' ')[:140]
-        return f'{type(exc).__name__}: {text}' if isinstance(exc, BrokerApiError) and text else type(exc).__name__
+        resp = getattr(exc, 'response', None)
+        code = getattr(resp, 'status_code', None)
+        if code is not None:
+            body = ''
+            try:
+                body = (resp.text or '').strip().replace('\n', ' ')[:100]
+            except Exception:
+                pass
+            return f'{type(exc).__name__} {code}' + (f': {body}' if body else '')
+        if text and isinstance(exc, (BrokerApiError, AttributeError, KeyError, ValueError, TypeError, OSError)):
+            return f'{type(exc).__name__}: {text}'
+        return f'{type(exc).__name__}: {text}' if text else type(exc).__name__
 
     @staticmethod
     def _side_of(raw: Any) -> int:
@@ -1137,6 +1173,15 @@ class AllOutScanner:
                 stop, trail = built
                 if not self.trail_enabled:
                     trail = 0.0        # fixed stop at entry: no ratchet, flips still fire
+                else:
+                    rules = self._trail_rules(symbol, price)
+                    if rules:          # /settrailing rules replace the ATR trail
+                        trail, act, lock = rules
+                        stop = (math.floor if s.entry_signal > 0 else math.ceil)(
+                            (price - s.entry_signal * trail) / tick) * tick
+                        if stop <= 0 or abs(price - stop) < tick * 0.5:
+                            blocked += 1
+                            continue
                 target = None
             else:
                 levels = bracket(price, s.entry_signal, s, tick, cost, self.rr, fee_gate)
@@ -1144,15 +1189,9 @@ class AllOutScanner:
                     blocked += 1
                     continue
                 stop, target = levels
-                act = lock = 0.0
-                tpts = float(getattr(base, 'trailing_stop_points', 0.0) or 0.0)
-                if self.trail_enabled and tpts > 0:      # setup's own SL/TP stay; trailing follows YOUR trail rules
-                    from bot.engine import _points_to_price_distance as _p2d
-                    trail = _p2d(tpts, symbol=symbol, reference_price=price)
-                    act = _p2d(max(0.0, float(getattr(base, 'trailing_activation_points', 0.0) or 0.0)),
-                               symbol=symbol, reference_price=price)
-                    lock = _p2d(max(0.0, float(getattr(base, 'trailing_lock_in_points', 0.0) or 0.0)),
-                                symbol=symbol, reference_price=price)
+                rules = self._trail_rules(symbol, price) if self.trail_enabled else None
+                if rules:      # setup's own SL/TP stay; trailing follows YOUR /settrailing rules
+                    trail, act, lock = rules
             score, mult, reason = self.brain.paper_rank(self.uid, symbol, mode, tf, time.gmtime(now).tm_hour,
                                                         'real' if self.plan.real else True)
             if score is None:  # learned stats never block a trade; rank it last
@@ -1231,7 +1270,9 @@ class AllOutScanner:
             cost * value * qty, value, qty * (abs(price - stop) + cost) * value,
             closed.risk_percent, closed.multiplier, now, closed.quality,
             f'reverse of {closed.note}'.strip(), closed.levels_set,
-            trail=trail if self.trail_enabled else 0.0, flip=True, best=price)
+            trail=trail if self.trail_enabled else 0.0, flip=True, best=price,
+            activate=closed.activate if self.trail_enabled else 0.0,
+            lock=closed.lock if self.trail_enabled else 0.0)
         async with self._entry_lock:
             if len(self.positions) > self.max_open:
                 return
@@ -1245,10 +1286,23 @@ class AllOutScanner:
             self.skip = ''
 
     async def _quote(self, client: Any, symbol: str) -> float:
-        price = float(await asyncio.to_thread(client.get_last_price, symbol))
-        if not math.isfinite(price) or price <= 0:
-            raise ValueError('Invalid quote')
-        return price
+        last: Exception | None = None
+        for attempt in range(3):
+            try:
+                price = float(await asyncio.to_thread(client.get_last_price, symbol))
+                if not math.isfinite(price) or price <= 0:
+                    raise ValueError('Invalid quote')
+                return price
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                code = getattr(getattr(exc, 'response', None), 'status_code', None)
+                transient = code in {401, 429, 500, 502, 503, 504} or 'Timeout' in type(exc).__name__ \
+                    or 'Connection' in type(exc).__name__
+                if not transient or attempt == 2:
+                    break
+                await asyncio.sleep(0.6 * (attempt + 1))
+        assert last is not None
+        raise last
 
     async def _shutdown(self) -> None:
         """Flatten whatever AllOut still holds. Real positions are verified closed, never assumed."""
@@ -1509,11 +1563,9 @@ class AllOutScanner:
         if qty <= 0:
             return sizing_why or 'risk budget cannot cover the minimum size.'
         trail = act = lock = 0.0
-        tpts = float(getattr(base, 'trailing_stop_points', 0.0) or 0.0)
-        if self.trail_enabled and tpts > 0:
-            trail = _p2d(tpts, symbol=symbol, reference_price=price)
-            act = _p2d(max(0.0, float(getattr(base, 'trailing_activation_points', 0.0) or 0.0)), symbol=symbol, reference_price=price)
-            lock = _p2d(max(0.0, float(getattr(base, 'trailing_lock_in_points', 0.0) or 0.0)), symbol=symbol, reference_price=price)
+        rules = self._trail_rules(symbol, price) if self.trail_enabled else None
+        if rules:
+            trail, act, lock = rules
         per_unit_risk = (abs(price - stop) + cost) * value
         trade = PaperTrade(symbol, 'chart_setup', 900, side, price, stop, target, qty, cost * value * qty, value,
                            qty * per_unit_risk, risk_pct, 1.0, now, 0.0, f'chart setup {label}', False,
