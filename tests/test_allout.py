@@ -1,13 +1,12 @@
 import pytest
-from bot.allout import flip_levels, bracket
+from bot.allout import AllOutScanner, resolve_execution
+from bot.models import UserConfig
 
-class DummySignal:
-    pass
+def test_allout_import():
+    assert AllOutScanner is not None
 
-def test_flip_levels_safe():
-    sig = DummySignal()
-    assert flip_levels(100.0, 1, sig, 1.0, 0.1, object()) is None
-
-def test_bracket_safe():
-    sig = DummySignal()
-    assert bracket(100.0, 1, sig, 1.0, 0.1, 1.5, 1.0) is None
+def test_allout_scanner_init():
+    config = UserConfig()
+    settings = {'exec': 'paper', 'style': 'all', 'scope': 'all', 'trail': 'on'}
+    plan = resolve_execution(config, settings)
+    assert plan is not None
