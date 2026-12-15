@@ -865,6 +865,7 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("dashboard", self._dashboard))
         self._app.add_handler(CommandHandler("status", self._status))
         self._app.add_handler(CommandHandler("ask", self._cmd_ask))
+        self._app.add_handler(CommandHandler("freebuff", self._cmd_freebuff))
         self._app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_ronin_chat), group=10)
         self._app.add_handler(MessageHandler(filters.TEXT & filters.COMMAND, self._on_command_block), group=-2)
         self._app.add_handler(CommandHandler("ronin", self._cmd_ronin))
@@ -1293,6 +1294,84 @@ class TelegramTradingBot:
             await update.message.reply_text(f"Ask {ultron.name()} anything — or just type without `/ask`!", parse_mode="Markdown")
             return
         await self._run_ronin_question(update, context, question)
+
+    @staticmethod
+    def _run_freebuff_pty(prompt: str, timeout: int = 45) -> str:
+        import pty
+        import select
+        import subprocess
+
+        ansi_re = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+        env = os.environ.copy()
+        node_bin = os.path.abspath(".node/bin")
+        if os.path.isdir(node_bin):
+            env["PATH"] = f"{node_bin}:{env.get('PATH', '')}"
+        env["TERM"] = "xterm-256color"
+
+        master_fd, slave_fd = pty.openpty()
+        try:
+            proc = subprocess.Popen(
+                ["freebuff", "--trust-agents"],
+                stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
+                env=env, close_fds=True,
+            )
+        finally:
+            os.close(slave_fd)
+
+        chunks: list[str] = []
+        try:
+            time.sleep(3)
+            os.write(master_fd, (prompt + "\r").encode("utf-8"))
+            deadline = time.time() + timeout
+            last_data = time.time()
+            while time.time() < deadline:
+                r, _, _ = select.select([master_fd], [], [], 1.0)
+                if r:
+                    try:
+                        data = os.read(master_fd, 4096).decode("utf-8", errors="ignore")
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    chunks.append(data)
+                    last_data = time.time()
+                elif len(chunks) > 1 and time.time() - last_data > 6:
+                    break  # output went quiet after replying
+                if proc.poll() is not None:
+                    break
+        finally:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
+        clean = ansi_re.sub("", "".join(chunks)).strip()
+        return clean[-3800:] if clean else "(No output from freebuff)"
+
+    async def _cmd_freebuff(self, update, context) -> None:
+        if not file_push.is_authorized(update):
+            await update.message.reply_text("🚫 Not authorized.")
+            return
+        prompt = " ".join(context.args or []).strip()
+        if not prompt:
+            await update.message.reply_text("Usage: /freebuff <question or task>")
+            return
+        await update.message.reply_text("⚡ Asking Freebuff...")
+        try:
+            out = await asyncio.to_thread(self._run_freebuff_pty, prompt)
+            await update.message.reply_text(f"<pre>{_html.escape(out)}</pre>", parse_mode="HTML")
+        except FileNotFoundError:
+            await update.message.reply_text(
+                "⚠️ freebuff not found. Rebuild/redeploy (Dockerfile installs it) or install via /sh.")
+        except Exception as exc:
+            await update.message.reply_text(f"❌ Freebuff error: {_html.escape(str(exc))}", parse_mode="HTML")
 
     async def _cmd_memory(self, update, context) -> None:
         mem = load_memory()
