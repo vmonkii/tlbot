@@ -1296,12 +1296,13 @@ class TelegramTradingBot:
         await self._run_ronin_question(update, context, question)
 
     @staticmethod
-    def _run_freebuff_pty(prompt: str, timeout: int = 45) -> str:
+    def _run_freebuff_pty(prompt: str, timeout: int = 120) -> str:
         import pty
         import select
         import subprocess
 
         ansi_re = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+        noise_re = re.compile(r"(Downloading\.\.\.[^\r\n]*|Verifying download\.\.\.)")
         env = os.environ.copy()
         node_bin = os.path.abspath(".node/bin")
         if os.path.isdir(node_bin):
@@ -1318,25 +1319,54 @@ class TelegramTradingBot:
         finally:
             os.close(slave_fd)
 
+        def _read(wait: float) -> str | None:
+            """Read what's available; '' = nothing yet, None = process closed."""
+            r, _, _ = select.select([master_fd], [], [], wait)
+            if not r:
+                return ""
+            try:
+                data = os.read(master_fd, 4096).decode("utf-8", errors="ignore")
+            except OSError:
+                return None
+            return data if data else None
+
         chunks: list[str] = []
         try:
-            time.sleep(3)
+            # Phase 1: wait for first-run download/startup to finish (up to 150s)
+            # before typing the prompt; never kill it mid-download.
+            start = time.time()
+            last_data = start
+            tail = ""
+            while time.time() - start < 150:
+                data = _read(1.0)
+                if data is None:
+                    break
+                if data:
+                    last_data = time.time()
+                    tail = (tail + data)[-400:]
+                    continue
+                busy = "Downloading" in tail or "Verifying" in tail
+                if proc.poll() is not None:
+                    break
+                if time.time() - last_data > (12 if busy else 4) and time.time() - start > 3:
+                    break
+            if proc.poll() is not None:
+                clean = ansi_re.sub("", tail)
+                return noise_re.sub("", clean).strip() or "(freebuff exited early)"
+
+            # Phase 2: send the prompt and collect the answer.
             os.write(master_fd, (prompt + "\r").encode("utf-8"))
             deadline = time.time() + timeout
             last_data = time.time()
             while time.time() < deadline:
-                r, _, _ = select.select([master_fd], [], [], 1.0)
-                if r:
-                    try:
-                        data = os.read(master_fd, 4096).decode("utf-8", errors="ignore")
-                    except OSError:
-                        break
-                    if not data:
-                        break
+                data = _read(1.0)
+                if data is None:
+                    break
+                if data:
                     chunks.append(data)
                     last_data = time.time()
-                elif len(chunks) > 1 and time.time() - last_data > 6:
-                    break  # output went quiet after replying
+                elif chunks and time.time() - last_data > 10:
+                    break  # answer finished, output went quiet
                 if proc.poll() is not None:
                     break
         finally:
@@ -1352,7 +1382,9 @@ class TelegramTradingBot:
                 os.close(master_fd)
             except OSError:
                 pass
-        clean = ansi_re.sub("", "".join(chunks)).strip()
+        clean = ansi_re.sub("", "".join(chunks))
+        clean = noise_re.sub("", clean).replace("\r", "\n")
+        clean = re.sub(r"\n{3,}", "\n\n", clean).strip()
         return clean[-3800:] if clean else "(No output from freebuff)"
 
     async def _cmd_freebuff(self, update, context) -> None:
