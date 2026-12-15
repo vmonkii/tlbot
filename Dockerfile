@@ -45,11 +45,10 @@ RUN if [ "$INSTALL_VEST" = "1" ]; then \
 
 # Node.js + freebuff CLI (powers the /freebuff Telegram command)
 ARG NODE_VERSION=22.14.0
+ENV PATH="/opt/node/bin:${PATH}"
 RUN python -c "import urllib.request,tarfile,io; u='https://nodejs.org/dist/v'+'${NODE_VERSION}'+'/node-v${NODE_VERSION}-linux-x64.tar.gz'; tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen(u).read()), mode='r:gz').extractall('/opt')" \
     && mv /opt/node-v${NODE_VERSION}-linux-x64 /opt/node \
-    && (/opt/node/bin/npm install -g freebuff || echo "WARNING: freebuff install failed - /freebuff disabled")
-ENV PATH="/opt/node/bin:${PATH}"
-
+    && (npm install -g freebuff || echo "WARNING: freebuff install failed - /freebuff disabled")
 # Copy the application code
 COPY . .
 
