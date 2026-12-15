@@ -1296,6 +1296,78 @@ class TelegramTradingBot:
         await self._run_ronin_question(update, context, question)
 
     @staticmethod
+    def _freebuff_env() -> dict:
+        env = os.environ.copy()
+        node_bin = os.path.abspath(".node/bin")
+        if os.path.isdir(node_bin):
+            env["PATH"] = f"{node_bin}:{env.get('PATH', '')}"
+        env["TERM"] = "xterm-256color"
+        # Optional: keep Freebuff's login + binary on a persistent disk,
+        # e.g. FREEBUFF_HOME=/app/data/freebuff-home
+        fb_home = os.environ.get("FREEBUFF_HOME", "").strip()
+        if fb_home:
+            os.makedirs(fb_home, exist_ok=True)
+            env["HOME"] = fb_home
+        return env
+
+    @staticmethod
+    def _run_freebuff_login(notify, timeout: int = 300) -> str:
+        """Run `freebuff login` in a pty; push any login URL/code to `notify` as soon as it appears."""
+        import pty
+        import select
+        import subprocess
+
+        ansi_re = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+        url_re = re.compile(r"https?://[^\s\"'<>]+")
+        master_fd, slave_fd = pty.openpty()
+        try:
+            proc = subprocess.Popen(
+                ["freebuff", "login"],
+                stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
+                env=TelegramTradingBot._freebuff_env(), close_fds=True,
+            )
+        finally:
+            os.close(slave_fd)
+        text, sent_enter, sent_urls = "", False, set()
+        deadline = time.time() + timeout
+        try:
+            while time.time() < deadline:
+                r, _, _ = select.select([master_fd], [], [], 1.0)
+                if r:
+                    try:
+                        data = os.read(master_fd, 4096).decode("utf-8", errors="ignore")
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    text = (text + ansi_re.sub("", data))[-6000:]
+                    if "Press ENTER" in text and not sent_enter:
+                        sent_enter = True
+                        os.write(master_fd, b"\r")
+                    for u in url_re.findall(text):
+                        u = u.rstrip(".,)")
+                        if u not in sent_urls and "nodejs.org" not in u:
+                            sent_urls.add(u)
+                            notify(f"🔑 Open this link, log in, then wait here:\n{u}")
+                if proc.poll() is not None:
+                    break
+        finally:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
+        tail = re.sub(r"\s+", " ", text).strip()[-500:]
+        return tail or "(no output)"
+
+    @staticmethod
     def _run_freebuff_pty(prompt: str, timeout: int = 120) -> str:
         import pty
         import select
@@ -1303,11 +1375,7 @@ class TelegramTradingBot:
 
         ansi_re = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
         noise_re = re.compile(r"(Downloading\.\.\.[^\r\n]*|Verifying download\.\.\.)")
-        env = os.environ.copy()
-        node_bin = os.path.abspath(".node/bin")
-        if os.path.isdir(node_bin):
-            env["PATH"] = f"{node_bin}:{env.get('PATH', '')}"
-        env["TERM"] = "xterm-256color"
+        env = TelegramTradingBot._freebuff_env()
 
         master_fd, slave_fd = pty.openpty()
         try:
@@ -1354,6 +1422,9 @@ class TelegramTradingBot:
                 clean = ansi_re.sub("", tail)
                 return noise_re.sub("", clean).strip() or "(freebuff exited early)"
 
+            if "Press ENTER to login" in ansi_re.sub("", tail):
+                return "⚠️ Freebuff isn't logged in. Send /freebuff login first."
+
             # Phase 2: send the prompt and collect the answer.
             os.write(master_fd, (prompt + "\r").encode("utf-8"))
             deadline = time.time() + timeout
@@ -1394,6 +1465,21 @@ class TelegramTradingBot:
         prompt = " ".join(context.args or []).strip()
         if not prompt:
             await update.message.reply_text("Usage: /freebuff <question or task>")
+            return
+        if prompt.lower() == "login":
+            loop = asyncio.get_running_loop()
+
+            def _notify(msg: str) -> None:
+                asyncio.run_coroutine_threadsafe(update.message.reply_text(msg), loop)
+
+            await update.message.reply_text("🔑 Starting Freebuff login (up to 5 min)...")
+            try:
+                tail = await asyncio.to_thread(self._run_freebuff_login, _notify)
+                await update.message.reply_text(f"<pre>{_html.escape(tail)}</pre>", parse_mode="HTML")
+            except FileNotFoundError:
+                await update.message.reply_text("⚠️ freebuff not found. Rebuild/redeploy or install via /sh.")
+            except Exception as exc:
+                await update.message.reply_text(f"❌ Freebuff login error: {_html.escape(str(exc))}", parse_mode="HTML")
             return
         await update.message.reply_text("⚡ Asking Freebuff...")
         try:
