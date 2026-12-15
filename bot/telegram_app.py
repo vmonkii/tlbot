@@ -1368,7 +1368,8 @@ class TelegramTradingBot:
         return tail or "(no output)"
 
     @staticmethod
-    def _run_freebuff_pty(prompt: str, timeout: int = 120) -> str:
+    def _run_freebuff_pty(prompt: str, timeout: int = 600, notify=None) -> str:
+        """Drive the freebuff TUI in a pty: wait until ready, type the task, wait until it's done, return only the reply."""
         import codecs
         import fcntl
         import pty
@@ -1383,9 +1384,17 @@ class TelegramTradingBot:
             pyte = None
 
         COLS, ROWS = 110, 60
-        ansi_re = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+        ansi_re = re.compile(r"\x1B(?:\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
         noise_re = re.compile(r"(Downloading\.\.\.[^\r\n]*|Verifying download\.\.\.)")
+        # TUI chrome that is not part of the answer
+        chrome_re = re.compile(
+            r"(Try one of these|Explain this codebase|Find opportunities to refactor|Improve my test coverage"
+            r"|Enter a coding task|for commands|DeepSeek|/model to change|for history|for help|day streak"
+            r"|earns? XP|May use data for AI|Refer friends|Copy invite link|Learn More|Fast\s*•|High\s*·)",
+            re.I,
+        )
         env = TelegramTradingBot._freebuff_env()
+        cwd = os.getcwd()
 
         master_fd, slave_fd = pty.openpty()
         fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
@@ -1393,23 +1402,23 @@ class TelegramTradingBot:
             proc = subprocess.Popen(
                 ["freebuff", "--trust-agents"],
                 stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
-                env=env, close_fds=True,
+                env=env, cwd=cwd, close_fds=True, start_new_session=True,
             )
         finally:
             os.close(slave_fd)
 
-        screen = pyte.Screen(COLS, ROWS) if pyte else None
+        screen = pyte.HistoryScreen(COLS, ROWS, history=3000, ratio=0.5) if pyte else None
         stream = pyte.Stream(screen) if pyte else None
         decoder = codecs.getincrementaldecoder("utf-8")("ignore")
         raw: list[str] = []
 
-        def _read(wait: float) -> str | None:
+        def _read(wait: float):
             """'' = nothing yet, None = process closed, else decoded text."""
             r, _, _ = select.select([master_fd], [], [], wait)
             if not r:
                 return ""
             try:
-                chunk = os.read(master_fd, 4096)
+                chunk = os.read(master_fd, 8192)
             except OSError:
                 return None
             if not chunk:
@@ -1420,50 +1429,68 @@ class TelegramTradingBot:
                 stream.feed(text)
             return text
 
-        def _screen_text() -> str:
+        def _clean_lines() -> list:
             if screen is None:
                 clean = ansi_re.sub("", "".join(raw))
                 clean = noise_re.sub("", clean).replace("\r", "\n")
-                return re.sub(r"\n{3,}", "\n\n", clean).strip()
-            lines = []
-            for line in screen.display:
+                rows = clean.split("\n")
+            else:
+                def _row(line):
+                    return "".join(line[x].data for x in range(COLS)) if hasattr(line, "keys") else str(line)
+                rows = [_row(l) for l in screen.history.top] + list(screen.display)
+            out, prev = [], None
+            for line in rows:
                 line = line.rstrip()
-                if not line.strip(" ─│╭╮╰╯┌┐└┘█▀▄▌▍ "):
-                    continue  # blank / pure box-drawing / logo rows
-                lines.append(line.strip(" │"))
-            return "\n".join(lines).strip()
+                if not line.strip(" ─│╭╮╰╯┌┐└┘├┤┬┴┼█▀▄▌▍▎▏▐ "):
+                    continue  # blank / pure box-drawing rows
+                line = line.strip(" │")
+                if chrome_re.search(line):
+                    continue
+                if line == prev:
+                    continue
+                out.append(line)
+                prev = line
+            return out
+
+        def _screen_text() -> str:
+            return "\n".join(_clean_lines()).strip()
 
         try:
-            # Phase 1: wait for first-run download/startup to settle (up to 150s).
+            # Phase 1: wait until the TUI is ready for input (or startup goes quiet).
             start = time.time()
             last_data = start
-            tail = ""
             while time.time() - start < 150:
                 data = _read(1.0)
                 if data is None:
                     break
                 if data:
                     last_data = time.time()
-                    tail = (tail + data)[-400:]
                     continue
-                busy = "Downloading" in tail or "Verifying" in tail
                 if proc.poll() is not None:
                     break
-                if time.time() - last_data > (12 if busy else 4) and time.time() - start > 3:
+                joined = "".join(raw[-40:])
+                busy = "Downloading" in joined or "Verifying" in joined
+                if screen is not None and any("Enter a coding task" in l for l in screen.display):
+                    break
+                if "Press ENTER to login" in ansi_re.sub("", "".join(raw)):
+                    break
+                if time.time() - last_data > (12 if busy else 6) and time.time() - start > 3:
                     break
             if proc.poll() is not None:
                 return noise_re.sub("", ansi_re.sub("", "".join(raw))).strip()[-1500:] or "(freebuff exited early)"
             if "Press ENTER to login" in ansi_re.sub("", "".join(raw)):
                 return "⚠️ Freebuff isn't logged in. Send /freebuff login first."
 
-            # Phase 2: type the prompt, then press Enter as a separate keystroke
-            # (a single write with \r is treated as a paste by the TUI).
-            baseline = _screen_text()
-            os.write(master_fd, prompt.encode("utf-8"))
+            # Phase 2: type the task, then Enter as a separate keystroke (one write with \r = paste).
+            time.sleep(1.0)
+            baseline = set(_clean_lines())
+            os.write(master_fd, prompt.replace("\r", " ").replace("\n", " ").encode("utf-8"))
             time.sleep(0.8)
             os.write(master_fd, b"\r")
-            deadline = time.time() + timeout
-            last_data = time.time()
+            t0 = time.time()
+            deadline = t0 + timeout
+            last_data = t0
+            last_ping = t0
             got_reply = False
             while time.time() < deadline:
                 data = _read(1.0)
@@ -1471,12 +1498,32 @@ class TelegramTradingBot:
                     break
                 if data:
                     last_data = time.time()
-                    got_reply = True
-                elif got_reply and time.time() - last_data > 12:
-                    break  # screen stopped changing
+                    if not got_reply and any(l not in baseline for l in _clean_lines()):
+                        got_reply = True
+                else:
+                    idle = time.time() - last_data
+                    # finished = we saw output and the screen has been quiet a while
+                    if got_reply and idle > 20:
+                        break
+                    # never got anything back: nudge Enter once, then give up after a while
+                    if not got_reply and idle > 25:
+                        os.write(master_fd, b"\r")
+                        last_data = time.time()
+                        if time.time() - t0 > 90:
+                            break
+                if notify and time.time() - last_ping > 60:
+                    last_ping = time.time()
+                    try:
+                        notify("⏳ Freebuff still working...")
+                    except Exception:
+                        pass
                 if proc.poll() is not None:
                     break
         finally:
+            try:
+                os.killpg(proc.pid, 15)
+            except Exception:
+                pass
             try:
                 proc.terminate()
                 proc.wait(timeout=3)
@@ -1489,8 +1536,14 @@ class TelegramTradingBot:
                 os.close(master_fd)
             except OSError:
                 pass
-        out = _screen_text()
-        return out[-3800:] if out else "(No output from freebuff)"
+        lines = _clean_lines()
+        # drop the echoed task line(s) so the reply starts at the answer
+        head = prompt.strip()[:40]
+        lines = [l for l in lines if not (head and head in l)]
+        out = "\n".join(lines).strip()
+        if pyte is None:
+            out = "(pyte missing - install it for clean output)\n" + out
+        return out[-12000:] if out else "(No output from freebuff)"
 
     async def _cmd_freebuff(self, update, context) -> None:
         if not file_push.is_authorized(update):
@@ -1517,8 +1570,15 @@ class TelegramTradingBot:
             return
         await update.message.reply_text("⚡ Asking Freebuff...")
         try:
-            out = await asyncio.to_thread(self._run_freebuff_pty, prompt)
-            await update.message.reply_text(f"<pre>{_html.escape(out)}</pre>", parse_mode="HTML")
+            loop = asyncio.get_running_loop()
+
+            def _ping(msg: str) -> None:
+                asyncio.run_coroutine_threadsafe(update.message.reply_text(msg), loop)
+
+            out = await asyncio.to_thread(self._run_freebuff_pty, prompt, 600, _ping)
+            chunks = [out[i:i + 3800] for i in range(0, len(out), 3800)] or ["(No output from freebuff)"]
+            for chunk in chunks[-3:]:
+                await update.message.reply_text(f"<pre>{_html.escape(chunk)}</pre>", parse_mode="HTML")
         except FileNotFoundError:
             await update.message.reply_text(
                 "⚠️ freebuff not found. Rebuild/redeploy (Dockerfile installs it) or install via /sh.")
