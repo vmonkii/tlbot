@@ -1510,27 +1510,67 @@ class TelegramTradingBot:
             if _needs_login():
                 return "⚠️ Freebuff isn't logged in. Send /freebuff login first."
             if _needs_project():
-                # freebuff asks to confirm the project folder (our workspace) - press Open ourselves, but only if
-                # the folder it shows is exactly the workspace we started it in.
+                # freebuff's folder picker: navigate to the workspace folder, then Tab to the Open button.
+                KEY_UP, KEY_DOWN = b"\x1b[A", b"\x1b[B"
+
+                def _pause(sec: float = 0.5) -> None:
+                    end = time.time() + sec
+                    while time.time() < end:
+                        if _read(0.15) is None:
+                            break
+
                 def _dump() -> str:
                     return "\n".join(l.rstrip() for l in screen.display if l.strip())[-1500:] if screen is not None else ""
 
+                def _picker():
+                    """(shown_path, [folder names], index of highlighted row)."""
+                    shown, names, sel = "", [], 0
+                    for row in (screen.display if screen is not None else []):
+                        m = re.search(r"(📂|📁)\s*(\S+)", row)
+                        if m:
+                            if m.group(1) == "📂":
+                                sel = len(names)
+                            names.append(m.group(2))
+                            continue
+                        t = row.strip()
+                        if t.startswith("/") and "│" not in t.split()[0]:
+                            shown = t.split()[0]
+                    return shown, names, sel
+
+                target = cwd.rstrip("/")
                 opened = False
-                for attempt in range(4):
-                    shown = " ".join(screen.display) if screen is not None else ""
-                    if cwd not in shown:
-                        return ("⚠️ Freebuff's folder picker is showing a different folder than the workspace, so I "
-                                "didn't press Open.\n\n[screen]\n" + _dump())
-                    os.write(master_fd, b"\r" if attempt % 2 == 0 else b"\t\r")
-                    end = time.time() + 3.0
-                    while time.time() < end:
-                        if _read(0.3) is None:
+                for attempt in range(12):
+                    shown, names, sel = _picker()
+                    shown = shown.rstrip("/")
+                    if not shown or not names:
+                        _pause(1.0)
+                        shown, names, sel = _picker()
+                        shown = shown.rstrip("/")
+                    if shown == target:
+                        # on the right folder: Tab to the Open button and press it (Enter alone would act on the list)
+                        os.write(master_fd, b"\t" * (1 if attempt % 2 == 0 else 2))
+                        _pause(0.4)
+                        os.write(master_fd, b"\r")
+                        _pause(3.0)
+                        if not _needs_project():
+                            opened = True
                             break
-                    if not _needs_project():
-                        opened = True
-                        break
+                        continue
+                    if target.startswith(shown + "/") and shown:
+                        want = target[len(shown):].lstrip("/").split("/")[0]
+                    else:
+                        want = ".."  # wrong place: climb out
+                    if want not in names:
+                        return ("⚠️ Freebuff's folder picker is at " + (shown or "?") + " and I can't find '" + want +
+                                "' to get to the workspace, so I stopped.\n\n[screen]\n" + _dump())
+                    delta = names.index(want) - sel
+                    for _ in range(abs(delta)):
+                        os.write(master_fd, KEY_DOWN if delta > 0 else KEY_UP)
+                        _pause(0.2)
+                    os.write(master_fd, b"\r")  # enter the highlighted folder
+                    _pause(1.0)
                 if not opened:
-                    return ("⚠️ Pressed Open but freebuff's folder picker is still showing, so I stopped.\n\n[screen]\n"
+                    return ("⚠️ Couldn't get freebuff's folder picker to open the workspace, so I stopped.\n\n[screen]\n"
                             + _dump())
                 # wait for the normal prompt box to appear
                 end = time.time() + 40
