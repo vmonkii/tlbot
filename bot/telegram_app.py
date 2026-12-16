@@ -1309,11 +1309,6 @@ class TelegramTradingBot:
         # Optional: keep Freebuff's login + binary on a persistent disk,
         # e.g. FREEBUFF_HOME=/app/data/freebuff-home
         fb_home = os.environ.get("FREEBUFF_HOME", "").strip()
-        if not fb_home:
-            try:  # default: next to the bot's data volume so the login survives redeploys
-                fb_home = str(freebuff_tasks.store_dir() / "home")
-            except Exception:
-                fb_home = ""
         if fb_home:
             os.makedirs(fb_home, exist_ok=True)
             env["HOME"] = fb_home
@@ -1400,7 +1395,7 @@ class TelegramTradingBot:
             r"(Try one of these|Explain this codebase|Find opportunities to refactor|Improve my test coverage"
             r"|Enter a coding task|for commands|DeepSeek|/model to change|for history|for help|day streak"
             r"|earns? XP|May use data for AI|Refer friends|Copy invite link|Learn More|Fast\s*•|High\s*·"
-            r"|working\.\.\.|hours remaining|VPN|proxy:|We lose money|Give your friends|Invite (a|3) friend|freebuff\.com|^Ad$|custom themes)",
+            r"|working\.\.\.|Navigate to your project|Select project directory|Recent:|^\[\d\]\s|hours remaining|VPN|proxy:|We lose money|Give your friends|Invite (a|3) friend|freebuff\.com|^Ad$|custom themes)",
             re.I,
         )
         env = TelegramTradingBot._freebuff_env()
@@ -1619,6 +1614,10 @@ class TelegramTradingBot:
                     if screen is not None and any("Enter a coding task" in l for l in screen.display):
                         break
 
+            if screen is not None and _needs_project():
+                return ("⚠️ Freebuff's folder picker is still open, so your task was not sent.\n\n[screen]\n"
+                        + "\n".join(l.rstrip() for l in screen.display if l.strip())[-1500:])
+
             # Phase 2: type the task, confirm it landed in the input box, then Enter (separate keystroke).
             time.sleep(1.0)
             baseline = set(_clean_lines())
@@ -1726,6 +1725,10 @@ class TelegramTradingBot:
                 os.close(master_fd)
             except OSError:
                 pass
+        if screen is not None and "Navigate to your project folder" in " ".join(screen.display):
+            TelegramTradingBot._fb_status = "no_reply"
+            return ("⚠️ Freebuff ended on its folder picker, so the task never ran.\n\n[screen]\n"
+                    + "\n".join(l.rstrip() for l in screen.display if l.strip())[-1500:])
         lines = _clean_lines()
         # drop the echoed task line(s) so the reply starts at the answer
         head = prompt.strip()[:40]
@@ -1756,9 +1759,11 @@ class TelegramTradingBot:
             try:
                 tail = await asyncio.to_thread(self._run_freebuff_login, _notify)
                 await update.message.reply_text(f"<pre>{_html.escape(tail)}</pre>", parse_mode="HTML")
-                saved = freebuff_tasks.login_files(self._freebuff_env().get("HOME", ""))
+                _home = self._freebuff_env().get("HOME", "")
+                await asyncio.to_thread(freebuff_tasks.backup_login, _home)
+                saved = freebuff_tasks.login_files(_home) or [str(f) for f in (freebuff_tasks.store_dir() / "login-backup").rglob("*") if f.is_file()]
                 await update.message.reply_text(
-                    ("🔐 Login saved on the data volume:\n" + "\n".join(f"• {f}" for f in saved[:3]) if saved
+                    ("🔐 Login saved (backed up to the data volume):\n" + "\n".join(f"• {f}" for f in saved[:3]) if saved
                      else "⚠️ Couldn't find a saved login file - check /freebuff status after a run.")
                     + "\n" + freebuff_tasks.volume_line())
             except FileNotFoundError:
@@ -1899,6 +1904,10 @@ class TelegramTradingBot:
                 await update.message.reply_text(f"❌ Freebuff error: {_html.escape(str(exc))}", parse_mode="HTML")
             finally:
                 self._freebuff_busy = False
+                try:
+                    freebuff_tasks.backup_login(os.environ.get("FREEBUFF_HOME", "").strip())
+                except Exception:
+                    pass
 
         # run in the background so the bot keeps taking other commands meanwhile
         task_ref = asyncio.create_task(_job())

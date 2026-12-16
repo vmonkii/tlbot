@@ -252,3 +252,74 @@ def login_files(home: str) -> List[str]:
     except OSError:
         pass
     return out
+
+
+# --- keep freebuff's login across redeploys WITHOUT moving its HOME ---------------------------------
+# freebuff keeps its login (and remembered projects) in ~/.config/manicode. Moving HOME onto the volume made it
+# behave like a first run, so we leave HOME alone and just back up / restore that small config on the data volume.
+MAX_CFG_FILE = 1024 * 1024
+
+
+def _cfg_dir(home: str = "") -> Path:
+    return Path(home or os.path.expanduser("~")) / ".config" / "manicode"
+
+
+def _backup_dir() -> Path:
+    d = store_dir() / "login-backup"
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+    return d
+
+
+def backup_login(home: str = "") -> int:
+    """Copy freebuff's small config files (credentials etc.) to the data volume. Returns files copied."""
+    src, n = _cfg_dir(home), 0
+    if not src.is_dir():
+        return 0
+    try:
+        dst = _backup_dir()
+        for f in src.rglob("*"):
+            if f.is_file() and f.stat().st_size <= MAX_CFG_FILE:
+                rel = f.relative_to(src)
+                (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, dst / rel)
+                try:
+                    os.chmod(dst / rel, 0o600)
+                except OSError:
+                    pass
+                n += 1
+    except OSError:
+        pass
+    return n
+
+
+def restore_login(home: str = "") -> int:
+    """After a redeploy: put the saved login back if freebuff's config is missing it."""
+    dst = _cfg_dir(home)
+    try:
+        bk = store_dir() / "login-backup"
+        if not bk.is_dir() or not any(bk.rglob("*")):
+            return 0
+        if any("credential" in f.name.lower() for f in dst.rglob("*") if f.is_file()) if dst.is_dir() else False:
+            return 0  # already logged in here
+        n = 0
+        for f in bk.rglob("*"):
+            if f.is_file():
+                rel = f.relative_to(bk)
+                if (dst / rel).exists():
+                    continue
+                (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, dst / rel)
+                n += 1
+        return n
+    except OSError:
+        return 0
+
+
+try:
+    RESTORED = restore_login()
+except Exception:
+    RESTORED = 0
