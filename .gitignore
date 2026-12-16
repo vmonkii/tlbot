@@ -4,3 +4,7 @@ node_modules/
 __pycache__/
 *.pyc
 .env
+
+# freebuff login/home + task log (credentials!) - never commit
+data/freebuff/
+**/freebuff/home/
