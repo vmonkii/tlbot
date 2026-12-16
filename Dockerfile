@@ -52,8 +52,12 @@ RUN python -c "import urllib.request,tarfile,io; u='https://nodejs.org/dist/v'+'
 # Copy the application code
 COPY . .
 
+# Keep the repo's data/ (brain.db etc.) as a seed copy: a volume mounted at /app/data hides it.
+# main.py copies any missing file from /app/seed_data onto the volume at startup (never overwrites).
+RUN mkdir -p /app/data /app/seed_data && cp -a /app/data/. /app/seed_data/ \
+    && rm -rf /app/seed_data/freebuff
+
 # Persistent storage mount point (Fly volume / Railway volume / docker -v)
-RUN mkdir -p /app/data
 VOLUME ["/app/data"]
 
 # Default storage path inside the container (override with env var)

@@ -56,6 +56,12 @@ def main() -> None:
 
     log.info("Config loaded. Storage path: %s", cfg.storage_path)
 
+    try:  # make /app/data writable and seed it (brain.db) from the image if the volume is empty
+        from bot import seed_data
+        seed_data.prepare(cfg.storage_path)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("data dir prepare failed: %s", exc)
+
     try:
         cipher = CredentialCipher(cfg.encryption_key)
     except Exception as exc:  # noqa: BLE001
