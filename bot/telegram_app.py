@@ -1539,7 +1539,8 @@ class TelegramTradingBot:
 
                 target = cwd.rstrip("/")
                 opened = False
-                for attempt in range(12):
+                tried, tried_names = 0, []
+                for attempt in range(20):
                     shown, names, sel = _picker()
                     shown = shown.rstrip("/")
                     if not shown or not names:
@@ -1547,14 +1548,35 @@ class TelegramTradingBot:
                         shown, names, sel = _picker()
                         shown = shown.rstrip("/")
                     if shown == target:
-                        # on the right folder: Tab to the Open button and press it (Enter alone would act on the list)
-                        os.write(master_fd, b"\t" * (1 if attempt % 2 == 0 else 2))
-                        _pause(0.4)
-                        os.write(master_fd, b"\r")
+                        # on the right folder: try ways of pressing the Open button, one per pass, until it works
+                        def _click_open() -> bool:
+                            for ri, row in enumerate(screen.display):
+                                ci = row.find("Open")
+                                if ci >= 0 and "│" in row:
+                                    x, y = ci + 3, ri + 1  # 1-based, middle of the word
+                                    os.write(master_fd, f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode())
+                                    return True
+                            return False
+
+                        strategies = [
+                            ("tab+enter", lambda: (os.write(master_fd, b"\t"), _pause(0.4), os.write(master_fd, b"\r"))),
+                            ("mouse click", _click_open),
+                            ("right+enter", lambda: (os.write(master_fd, b"\x1b[C"), _pause(0.4), os.write(master_fd, b"\r"))),
+                            ("tab,tab+enter", lambda: (os.write(master_fd, b"\t\t"), _pause(0.4), os.write(master_fd, b"\r"))),
+                            ("ctrl+o", lambda: os.write(master_fd, b"\x0f")),
+                            ("o", lambda: os.write(master_fd, b"o")),
+                        ]
+                        if tried >= len(strategies):
+                            break
+                        name, act = strategies[tried]
+                        tried += 1
+                        tried_names.append(name)
+                        act()
                         _pause(3.0)
                         if not _needs_project():
                             opened = True
                             break
+                        # a strategy may have moved us (e.g. Enter on a list row): the loop re-reads the picker
                         continue
                     if target.startswith(shown + "/") and shown:
                         want = target[len(shown):].lstrip("/").split("/")[0]
@@ -1570,8 +1592,8 @@ class TelegramTradingBot:
                     os.write(master_fd, b"\r")  # enter the highlighted folder
                     _pause(1.0)
                 if not opened:
-                    return ("⚠️ Couldn't get freebuff's folder picker to open the workspace, so I stopped.\n\n[screen]\n"
-                            + _dump())
+                    return ("⚠️ Couldn't get freebuff's folder picker to open the workspace, so I stopped. Tried: "
+                            + ", ".join(tried_names or ["nothing"]) + "\n\n[screen]\n" + _dump())
                 # wait for the normal prompt box to appear
                 end = time.time() + 40
                 while time.time() < end:
