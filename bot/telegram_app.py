@@ -1,7 +1,7 @@
 import json
 import os
 from bot import media
-from bot import agent, diagnose, file_push, llm, shell, ultron
+from bot import agent, diagnose, file_push, freebuff_tasks, llm, shell, ultron
 from bot.advisor import get_last_runtime_error
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
 
@@ -11,6 +11,7 @@ import json
 import os
 import html as _html
 import re
+import shutil
 import math
 import time
 import uuid
@@ -133,6 +134,8 @@ STRATEGY_MODE_ALIASES = {
     "order_block": "order_block_reversal",
     "ob": "order_block_reversal",
     "order_block_reversal": "order_block_reversal",
+    "trinity": "ronin_trinity",
+    "ronin_trinity": "ronin_trinity",
     "bb": "bollinger_mean_revert",
     "bollinger": "bollinger_mean_revert",
     "bollinger_mean_revert": "bollinger_mean_revert",
@@ -190,6 +193,7 @@ STRATEGY_MODE_NAMES = {
     "breakout_sma_momentum": "Breakout + SMA Momentum",
     "liquidity_sweep_reversal": "🔪 Liquidity Sweep + Reversal (SMC)",
     "order_block_reversal": "🧱 Order Block Continuation (SMC)",
+    "ronin_trinity": "🔱 Ronin Trinity (sweep + HTF/GEX/IV zone, NY AM)",
     "bollinger_mean_revert": "🌊 Bollinger Mean Reversion",
     "macd_trend_pullback": "⚡ MACD Trend Pullback",
     "donchian_breakout": "🚀 Donchian Breakout",
@@ -1368,7 +1372,7 @@ class TelegramTradingBot:
         return tail or "(no output)"
 
     @staticmethod
-    def _run_freebuff_pty(prompt: str, timeout: int = 600, notify=None) -> str:
+    def _run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: str | None = None) -> str:
         """Drive the freebuff TUI in a pty: wait until ready, type the task, wait until it's done, return only the reply."""
         import codecs
         import fcntl
@@ -1391,11 +1395,11 @@ class TelegramTradingBot:
             r"(Try one of these|Explain this codebase|Find opportunities to refactor|Improve my test coverage"
             r"|Enter a coding task|for commands|DeepSeek|/model to change|for history|for help|day streak"
             r"|earns? XP|May use data for AI|Refer friends|Copy invite link|Learn More|Fast\s*•|High\s*·"
-            r"|hours remaining|VPN|proxy:|We lose money|Give your friends|Invite (a|3) friend|freebuff\.com|^Ad$|custom themes)",
+            r"|working\.\.\.|hours remaining|VPN|proxy:|We lose money|Give your friends|Invite (a|3) friend|freebuff\.com|^Ad$|custom themes)",
             re.I,
         )
         env = TelegramTradingBot._freebuff_env()
-        cwd = os.getcwd()
+        cwd = cwd or os.getcwd()
 
         master_fd, slave_fd = pty.openpty()
         fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
@@ -1456,7 +1460,17 @@ class TelegramTradingBot:
         def _screen_text() -> str:
             return "\n".join(_clean_lines()).strip()
 
+        def _busy() -> bool:
+            """freebuff shows 'working... 9m 36s  Esc' while a task runs."""
+            if screen is not None:
+                rows = list(screen.display)
+            else:
+                rows = ansi_re.sub("", "".join(raw[-30:])).splitlines()
+            return any(("working" in r.lower() and "esc" in r.lower()) or "esc to interrupt" in r.lower() for r in rows)
+
         got_reply = False
+        TelegramTradingBot._fb_status = "exited"
+        fb_status = "pending"
         try:
             # Phase 1: wait until the TUI is ready for input (or startup goes quiet).
             start = time.time()
@@ -1506,13 +1520,17 @@ class TelegramTradingBot:
                 _drain(2.0)
             os.write(master_fd, b"\r")
             t0 = time.time()
-            deadline = t0 + timeout
+            deadline = (t0 + timeout) if timeout else float("inf")  # no time limit unless one is passed
             last_data = t0
             last_ping = t0
             got_reply = False
             retries = 0
             last_sig, last_change = None, t0
+            last_busy, seen_busy = t0, False
             while time.time() < deadline:
+                if freebuff_tasks.STOP.is_set():
+                    fb_status = "stopped"
+                    break
                 data = _read(1.0)
                 if data is None:
                     break
@@ -1528,9 +1546,9 @@ class TelegramTradingBot:
                             got_reply = True
                 else:
                     idle = time.time() - last_data
-                    if got_reply and idle > 45:
-                        break  # answered and quiet for 45s
-                    if not got_reply and idle > 20:
+                    if got_reply and not _busy() and idle > 20 and time.time() - last_busy > 20:
+                        break  # freebuff finished (status line gone) and the screen is quiet
+                    if not got_reply and idle > 20 and not _busy():
                         if retries >= 3 or time.time() - t0 > 120:
                             break
                         retries += 1
@@ -1540,17 +1558,35 @@ class TelegramTradingBot:
                         os.write(master_fd, b"\r")
                         last_data = time.time()
                 # spinners keep the screen "busy": finish when the *content* stopped changing
-                if got_reply and time.time() - last_change > 40:
+                if _busy():
+                    last_busy = time.time()
+                    got_reply = True  # status line showing = task is running
+                elif got_reply and not seen_busy and time.time() - last_change > 60:
+                    break  # never saw a status line: fall back to 60s of unchanged content
+                if _busy():
+                    seen_busy = True
+                elif got_reply and seen_busy and time.time() - last_busy > 20 and time.time() - last_change > 20:
                     break
-                if notify and time.time() - last_ping > 60:
-                    last_ping = time.time()
-                    try:
-                        tail = "\n".join(_clean_lines()[-6:])[-500:]
-                        notify("⏳ Freebuff still working...\n" + tail if tail else "⏳ Freebuff still working...")
-                    except Exception:
-                        pass
+                # progress updates: when something new appeared (every 45s), else a heartbeat every 5 min
+                now_t = time.time()
+                if notify and now_t - last_ping > 45:
+                    changed_since = last_change > last_ping
+                    if changed_since or now_t - last_ping > 300:
+                        elapsed = int(now_t - t0)
+                        head = f"⏳ Freebuff working ({elapsed // 60}m {elapsed % 60:02d}s)"
+                        last_ping = now_t
+                        try:
+                            tail = "\n".join(_clean_lines()[-8:])[-700:]
+                            notify(head + ("\n" + tail if tail and changed_since else "\nno new output yet"))
+                        except Exception:
+                            pass
                 if proc.poll() is not None:
                     break
+            else:
+                fb_status = "timeout"
+            if fb_status == "pending":
+                fb_status = "done" if got_reply else ("exited" if proc.poll() is not None else "no_reply")
+            TelegramTradingBot._fb_status = fb_status
         finally:
             try:
                 os.killpg(proc.pid, 15)
@@ -1603,22 +1639,133 @@ class TelegramTradingBot:
             except Exception as exc:
                 await update.message.reply_text(f"❌ Freebuff login error: {_html.escape(str(exc))}", parse_mode="HTML")
             return
-        await update.message.reply_text("⚡ Asking Freebuff...")
-        try:
-            loop = asyncio.get_running_loop()
+        sub = prompt.lower()
+        if sub == "stop":
+            if getattr(self, "_freebuff_busy", False):
+                freebuff_tasks.STOP.set()
+                await update.message.reply_text("🛑 Stopping Freebuff... progress and edits will be saved.")
+            else:
+                await update.message.reply_text("Freebuff isn't running.")
+            return
+        if sub in ("status", "plan"):
+            txt = freebuff_tasks.read_tasks()
+            await update.message.reply_text(f"<pre>{_html.escape(txt[-3800:])}</pre>", parse_mode="HTML")
+            return
+        if sub == "clear":
+            if getattr(self, "_freebuff_busy", False):
+                await update.message.reply_text("Stop it first: /freebuff stop")
+                return
+            freebuff_tasks.reset_plan()
+            await update.message.reply_text("🧹 Freebuff plan and task log cleared.")
+            return
+        if sub == "resume":
+            prompt = "Continue the unfinished plan in .freebuff/TASKS.md from the first unticked item. The previous run was interrupted."
+        if getattr(self, "_freebuff_busy", False):
+            await update.message.reply_text("⏳ Freebuff is already running a task. /freebuff stop to cancel it.")
+            return
+        # Edit mode: run inside the /sh workspace (fresh copy of the GitHub repo) so changes can be staged + pushed.
+        edit_mode = shell.enabled()
+        ws = sh_state = None
+        if edit_mode:
+            ws = shell._ws(update.effective_user.id)
+            sh_state = shell._state(context.user_data)
+            if sh_state["base"] is None or not ws.exists():
+                await update.message.reply_text("⬇️ Syncing workspace from GitHub…")
+                try:
+                    sh_state["base"] = await asyncio.to_thread(lambda: shell.sync_workspace(ws, file_push.get_github()))
+                    sh_state["cwd"] = ""
+                    file_push._clear(context.user_data)
+                    restored = await asyncio.to_thread(freebuff_tasks.restore_pending, ws, sh_state["base"])
+                    if restored:
+                        await update.message.reply_text(
+                            "♻️ Restored unpushed edits from the last run:\n" + "\n".join(f"• {r}" for r in restored[:15]))
+                except Exception as exc:
+                    await update.message.reply_text(f"❌ Couldn't sync repo ({_html.escape(str(exc))}). Running read-only in the app folder.", parse_mode="HTML")
+                    edit_mode = False
+        was_cut = freebuff_tasks.begin(prompt)
+        if was_cut:
+            await update.message.reply_text("♻️ Last run was cut off (redeploy/crash). Its plan and progress are in the task log.")
+        task = prompt
+        if edit_mode:
+            try:
+                freebuff_tasks.put_in_workspace(ws)
+            except OSError:
+                pass
+            task = ("First read .freebuff/TASKS.md: follow and keep updating its Plan checklist (tick done items). "
+                    "Edit the files in this repo directly to complete the task. Do not run git push or git commit. "
+                    "Do not delete working features, only improve them. Task: " + prompt)
+        await update.message.reply_text("⚡ Asking Freebuff..." + (" (edit mode: changes get staged for Push)" if edit_mode else " (read-only)"))
+        loop = asyncio.get_running_loop()
 
-            def _ping(msg: str) -> None:
-                asyncio.run_coroutine_threadsafe(update.message.reply_text(msg), loop)
+        def _snap() -> None:
+            """Save progress so a timeout/redeploy never loses the plan or the edits."""
+            if not edit_mode:
+                return
+            try:
+                freebuff_tasks.collect_from_workspace(ws)
+                ch, dl, _n = shell.scan_changes(ws, sh_state["base"])
+                ch = {k: v for k, v in ch.items() if not k.startswith(".freebuff/")}
+                freebuff_tasks.save_pending(ch, dl if len(dl) <= 20 else set(), sh_state["base"])
+            except Exception:
+                pass
 
-            out = await asyncio.to_thread(self._run_freebuff_pty, prompt, 600, _ping)
-            chunks = [out[i:i + 3800] for i in range(0, len(out), 3800)] or ["(No output from freebuff)"]
-            for chunk in chunks[-3:]:
-                await update.message.reply_text(f"<pre>{_html.escape(chunk)}</pre>", parse_mode="HTML")
-        except FileNotFoundError:
-            await update.message.reply_text(
-                "⚠️ freebuff not found. Rebuild/redeploy (Dockerfile installs it) or install via /sh.")
-        except Exception as exc:
-            await update.message.reply_text(f"❌ Freebuff error: {_html.escape(str(exc))}", parse_mode="HTML")
+        def _ping(msg: str) -> None:
+            tail = msg.split("\n", 1)[1] if "\n" in msg else ""
+            try:
+                freebuff_tasks.checkpoint(tail)
+            except Exception:
+                pass
+            _snap()
+            asyncio.run_coroutine_threadsafe(update.message.reply_text(msg), loop)
+
+        async def _job() -> None:
+            self._freebuff_busy = True
+            try:
+                out = await asyncio.to_thread(
+                    self._run_freebuff_pty, task, None, _ping, str(ws) if edit_mode else None)
+                chunks = [out[i:i + 3800] for i in range(0, len(out), 3800)] or ["(No output from freebuff)"]
+                for chunk in chunks[-3:]:
+                    await update.message.reply_text(f"<pre>{_html.escape(chunk)}</pre>", parse_mode="HTML")
+                status = getattr(TelegramTradingBot, "_fb_status", "done")
+                await asyncio.to_thread(freebuff_tasks.collect_from_workspace, ws) if edit_mode else None
+                if edit_mode:
+                    await asyncio.to_thread(_snap)
+                freebuff_tasks.finish(status, "\n".join(out.splitlines()[-25:]))
+                if status in ("timeout", "stopped", "no_reply"):
+                    await update.message.reply_text(
+                        {"timeout": "⏱ Timed out", "stopped": "🛑 Stopped", "no_reply": "⚠️ No reply from freebuff"}[status]
+                        + " - plan, progress and edits are saved. Send /freebuff resume to continue (survives redeploys).")
+                if edit_mode:
+                    fb_dir = ws / ".freebuff"
+                    if fb_dir.exists() and not any(k.startswith(".freebuff/") for k in sh_state["base"]):
+                        shutil.rmtree(fb_dir, ignore_errors=True)
+                    st = file_push._stage(context.user_data)
+                    keep_msg = st.get("msg", "")
+                    await asyncio.to_thread(shell.stage_changes, st, ws, sh_state["base"])
+                    st["msg"] = keep_msg
+                    if st["files"] or st["deletes"]:
+                        await update.message.reply_text(
+                            file_push.build_summary(st), parse_mode="HTML",
+                            reply_markup=file_push._kb(len(st["files"]) + len(st["deletes"])))
+                    else:
+                        await update.message.reply_text("ℹ️ Freebuff didn't change any files.")
+            except FileNotFoundError:
+                await update.message.reply_text(
+                    "⚠️ freebuff not found. Rebuild/redeploy (Dockerfile installs it) or install via /sh.")
+            except Exception as exc:
+                try:
+                    freebuff_tasks.finish("error", str(exc))
+                except Exception:
+                    pass
+                await update.message.reply_text(f"❌ Freebuff error: {_html.escape(str(exc))}", parse_mode="HTML")
+            finally:
+                self._freebuff_busy = False
+
+        # run in the background so the bot keeps taking other commands meanwhile
+        task_ref = asyncio.create_task(_job())
+        self._bg_tasks = getattr(self, "_bg_tasks", set())
+        self._bg_tasks.add(task_ref)
+        task_ref.add_done_callback(self._bg_tasks.discard)
 
     async def _cmd_memory(self, update, context) -> None:
         mem = load_memory()
