@@ -1,7 +1,7 @@
 import json
 import os
 from bot import media
-from bot import agent, diagnose, file_push, freebuff_tasks, llm, shell, ultron
+from bot import agent, diagnose, file_push, freebuff_tasks, llm, seed_data, shell, ultron
 from bot.advisor import get_last_runtime_error
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
 
@@ -1510,9 +1510,34 @@ class TelegramTradingBot:
             if _needs_login():
                 return "⚠️ Freebuff isn't logged in. Send /freebuff login first."
             if _needs_project():
-                dump = "\n".join(l.rstrip() for l in screen.display if l.strip()) if screen is not None else ""
-                return ("⚠️ Freebuff doesn't recognize this folder as a project (it opened its folder picker), so I stopped "
-                        "instead of typing into it.\n\n[screen]\n" + dump[-1500:])
+                # freebuff asks to confirm the project folder (our workspace) - press Open ourselves, but only if
+                # the folder it shows is exactly the workspace we started it in.
+                def _dump() -> str:
+                    return "\n".join(l.rstrip() for l in screen.display if l.strip())[-1500:] if screen is not None else ""
+
+                opened = False
+                for attempt in range(4):
+                    shown = " ".join(screen.display) if screen is not None else ""
+                    if cwd not in shown:
+                        return ("⚠️ Freebuff's folder picker is showing a different folder than the workspace, so I "
+                                "didn't press Open.\n\n[screen]\n" + _dump())
+                    os.write(master_fd, b"\r" if attempt % 2 == 0 else b"\t\r")
+                    end = time.time() + 3.0
+                    while time.time() < end:
+                        if _read(0.3) is None:
+                            break
+                    if not _needs_project():
+                        opened = True
+                        break
+                if not opened:
+                    return ("⚠️ Pressed Open but freebuff's folder picker is still showing, so I stopped.\n\n[screen]\n"
+                            + _dump())
+                # wait for the normal prompt box to appear
+                end = time.time() + 40
+                while time.time() < end:
+                    _read(1.0)
+                    if screen is not None and any("Enter a coding task" in l for l in screen.display):
+                        break
 
             # Phase 2: type the task, confirm it landed in the input box, then Enter (separate keystroke).
             time.sleep(1.0)
@@ -1670,7 +1695,7 @@ class TelegramTradingBot:
                 await update.message.reply_text("Freebuff isn't running.")
             return
         if sub in ("status", "plan"):
-            txt = freebuff_tasks.volume_line() + "\n\n" + freebuff_tasks.read_tasks()
+            txt = freebuff_tasks.volume_line() + "\n" + seed_data.status_line() + "\n\n" + freebuff_tasks.read_tasks()
             await update.message.reply_text(f"<pre>{_html.escape(txt[-3800:])}</pre>", parse_mode="HTML")
             return
         if sub == "clear":
