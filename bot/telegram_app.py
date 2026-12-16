@@ -1390,7 +1390,8 @@ class TelegramTradingBot:
         chrome_re = re.compile(
             r"(Try one of these|Explain this codebase|Find opportunities to refactor|Improve my test coverage"
             r"|Enter a coding task|for commands|DeepSeek|/model to change|for history|for help|day streak"
-            r"|earns? XP|May use data for AI|Refer friends|Copy invite link|Learn More|Fast\s*•|High\s*·)",
+            r"|earns? XP|May use data for AI|Refer friends|Copy invite link|Learn More|Fast\s*•|High\s*·"
+            r"|hours remaining|VPN|proxy:|We lose money|Give your friends|Invite (a|3) friend|freebuff\.com|^Ad$|custom themes)",
             re.I,
         )
         env = TelegramTradingBot._freebuff_env()
@@ -1455,6 +1456,7 @@ class TelegramTradingBot:
         def _screen_text() -> str:
             return "\n".join(_clean_lines()).strip()
 
+        got_reply = False
         try:
             # Phase 1: wait until the TUI is ready for input (or startup goes quiet).
             start = time.time()
@@ -1481,36 +1483,58 @@ class TelegramTradingBot:
             if "Press ENTER to login" in ansi_re.sub("", "".join(raw)):
                 return "⚠️ Freebuff isn't logged in. Send /freebuff login first."
 
-            # Phase 2: type the task, then Enter as a separate keystroke (one write with \r = paste).
+            # Phase 2: type the task, confirm it landed in the input box, then Enter (separate keystroke).
             time.sleep(1.0)
             baseline = set(_clean_lines())
-            os.write(master_fd, prompt.replace("\r", " ").replace("\n", " ").encode("utf-8"))
-            time.sleep(0.8)
+            one_line = prompt.replace("\r", " ").replace("\n", " ").strip()
+            probe = one_line[:20]
+
+            def _on_screen() -> bool:
+                if screen is not None:
+                    return any(probe in l for l in screen.display)
+                return probe in ansi_re.sub("", "".join(raw[-60:]))
+
+            def _drain(sec: float) -> None:
+                end = time.time() + sec
+                while time.time() < end:
+                    if _read(0.3) is None:
+                        break
+
+            os.write(master_fd, one_line.encode("utf-8"))
+            _drain(1.5)
+            if not _on_screen():  # typed text not visible yet - give it a bit more
+                _drain(2.0)
             os.write(master_fd, b"\r")
             t0 = time.time()
             deadline = t0 + timeout
             last_data = t0
             last_ping = t0
             got_reply = False
+            retries = 0
             while time.time() < deadline:
                 data = _read(1.0)
                 if data is None:
                     break
                 if data:
                     last_data = time.time()
-                    if not got_reply and any(l not in baseline for l in _clean_lines()):
-                        got_reply = True
+                    if not got_reply:
+                        fresh = [l for l in _clean_lines()
+                                 if l not in baseline and probe not in l and len(l) > 3]
+                        if fresh:
+                            got_reply = True
                 else:
                     idle = time.time() - last_data
-                    # finished = we saw output and the screen has been quiet a while
-                    if got_reply and idle > 20:
-                        break
-                    # never got anything back: nudge Enter once, then give up after a while
-                    if not got_reply and idle > 25:
+                    if got_reply and idle > 45:
+                        break  # answered and quiet for 45s
+                    if not got_reply and idle > 20:
+                        if retries >= 3 or time.time() - t0 > 120:
+                            break
+                        retries += 1
+                        if not _on_screen():
+                            os.write(master_fd, one_line.encode("utf-8"))
+                            _drain(1.5)
                         os.write(master_fd, b"\r")
                         last_data = time.time()
-                        if time.time() - t0 > 90:
-                            break
                 if notify and time.time() - last_ping > 60:
                     last_ping = time.time()
                     try:
@@ -1541,6 +1565,9 @@ class TelegramTradingBot:
         head = prompt.strip()[:40]
         lines = [l for l in lines if not (head and head in l)]
         out = "\n".join(lines).strip()
+        if (not got_reply or os.environ.get("FREEBUFF_DEBUG") == "1") and screen is not None:
+            dump = "\n".join(l.rstrip() for l in screen.display if l.strip())
+            out = (out + "\n\n[raw screen]\n" + dump).strip()
         if pyte is None:
             out = "(pyte missing - install it for clean output)\n" + out
         return out[-12000:] if out else "(No output from freebuff)"
