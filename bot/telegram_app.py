@@ -1540,7 +1540,25 @@ class TelegramTradingBot:
                 target = cwd.rstrip("/")
                 opened = False
                 tried, tried_names = 0, []
-                for attempt in range(20):
+                # 1) "Recent: [1] <path>" shortcut: press its number when it is exactly our workspace
+                for row in (screen.display if screen is not None else []):
+                    m = re.search(r"\[(\d)\]\s+(/\S+)", row)
+                    if m and m.group(2).rstrip("/") == target:
+                        os.write(master_fd, m.group(1).encode())
+                        tried_names.append("recent shortcut [" + m.group(1) + "]")
+                        _pause(3.0)
+                        break
+                opened = not _needs_project()
+                # 2) type the path into the "Select project directory..." box and press Enter
+                if not opened:
+                    os.write(master_fd, target.encode("utf-8"))
+                    _pause(0.8)
+                    os.write(master_fd, b"\r")
+                    tried_names.append("typed path")
+                    _pause(3.0)
+                    opened = not _needs_project()
+                # 3) fall back to navigating the list and pressing Open
+                for attempt in range(0 if opened else 20):
                     shown, names, sel = _picker()
                     shown = shown.rstrip("/")
                     if not shown or not names:
