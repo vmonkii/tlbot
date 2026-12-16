@@ -1469,6 +1469,10 @@ class TelegramTradingBot:
             txt = ansi_re.sub("", "".join(raw))
             return any(k in txt for k in ("Press ENTER to login", "Open this URL in your browser", "Waiting for login"))
 
+        def _needs_project() -> bool:
+            txt = " ".join(screen.display) if screen is not None else ansi_re.sub("", "".join(raw[-40:]))
+            return "Navigate to your project folder" in txt
+
         def _busy() -> bool:
             """freebuff shows 'working... 9m 36s  Esc' while a task runs."""
             if screen is not None:
@@ -1497,7 +1501,7 @@ class TelegramTradingBot:
                 busy = "Downloading" in joined or "Verifying" in joined
                 if screen is not None and any("Enter a coding task" in l for l in screen.display):
                     break
-                if _needs_login():
+                if _needs_login() or _needs_project():
                     break
                 if time.time() - last_data > (12 if busy else 6) and time.time() - start > 3:
                     break
@@ -1505,6 +1509,10 @@ class TelegramTradingBot:
                 return noise_re.sub("", ansi_re.sub("", "".join(raw))).strip()[-1500:] or "(freebuff exited early)"
             if _needs_login():
                 return "⚠️ Freebuff isn't logged in. Send /freebuff login first."
+            if _needs_project():
+                dump = "\n".join(l.rstrip() for l in screen.display if l.strip()) if screen is not None else ""
+                return ("⚠️ Freebuff doesn't recognize this folder as a project (it opened its folder picker), so I stopped "
+                        "instead of typing into it.\n\n[screen]\n" + dump[-1500:])
 
             # Phase 2: type the task, confirm it landed in the input box, then Enter (separate keystroke).
             time.sleep(1.0)
@@ -1696,6 +1704,12 @@ class TelegramTradingBot:
                 except Exception as exc:
                     await update.message.reply_text(f"❌ Couldn't sync repo ({_html.escape(str(exc))}). Running read-only in the app folder.", parse_mode="HTML")
                     edit_mode = False
+        if edit_mode and not (ws / ".git").exists() and shutil.which("git"):
+            try:  # freebuff needs a recognizable project root; shell.link_git can fail silently
+                await asyncio.to_thread(
+                    lambda: __import__("subprocess").run(["git", "init", "-q"], cwd=str(ws), capture_output=True, timeout=30))
+            except Exception:
+                pass
         was_cut = freebuff_tasks.begin(prompt)
         if was_cut:
             await update.message.reply_text("♻️ Last run was cut off (redeploy/crash). Its plan and progress are in the task log.")
