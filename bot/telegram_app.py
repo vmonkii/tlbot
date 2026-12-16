@@ -1511,12 +1511,16 @@ class TelegramTradingBot:
             last_ping = t0
             got_reply = False
             retries = 0
+            last_sig, last_change = None, t0
             while time.time() < deadline:
                 data = _read(1.0)
                 if data is None:
                     break
                 if data:
                     last_data = time.time()
+                    sig = hash(tuple(_clean_lines()))
+                    if sig != last_sig:
+                        last_sig, last_change = sig, time.time()
                     if not got_reply:
                         fresh = [l for l in _clean_lines()
                                  if l not in baseline and probe not in l and len(l) > 3]
@@ -1535,10 +1539,14 @@ class TelegramTradingBot:
                             _drain(1.5)
                         os.write(master_fd, b"\r")
                         last_data = time.time()
+                # spinners keep the screen "busy": finish when the *content* stopped changing
+                if got_reply and time.time() - last_change > 40:
+                    break
                 if notify and time.time() - last_ping > 60:
                     last_ping = time.time()
                     try:
-                        notify("⏳ Freebuff still working...")
+                        tail = "\n".join(_clean_lines()[-6:])[-500:]
+                        notify("⏳ Freebuff still working...\n" + tail if tail else "⏳ Freebuff still working...")
                     except Exception:
                         pass
                 if proc.poll() is not None:
