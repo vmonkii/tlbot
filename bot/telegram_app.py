@@ -1309,6 +1309,11 @@ class TelegramTradingBot:
         # Optional: keep Freebuff's login + binary on a persistent disk,
         # e.g. FREEBUFF_HOME=/app/data/freebuff-home
         fb_home = os.environ.get("FREEBUFF_HOME", "").strip()
+        if not fb_home:
+            try:  # default: next to the bot's data volume so the login survives redeploys
+                fb_home = str(freebuff_tasks.store_dir() / "home")
+            except Exception:
+                fb_home = ""
         if fb_home:
             os.makedirs(fb_home, exist_ok=True)
             env["HOME"] = fb_home
@@ -1460,6 +1465,10 @@ class TelegramTradingBot:
         def _screen_text() -> str:
             return "\n".join(_clean_lines()).strip()
 
+        def _needs_login() -> bool:
+            txt = ansi_re.sub("", "".join(raw))
+            return any(k in txt for k in ("Press ENTER to login", "Open this URL in your browser", "Waiting for login"))
+
         def _busy() -> bool:
             """freebuff shows 'working... 9m 36s  Esc' while a task runs."""
             if screen is not None:
@@ -1488,13 +1497,13 @@ class TelegramTradingBot:
                 busy = "Downloading" in joined or "Verifying" in joined
                 if screen is not None and any("Enter a coding task" in l for l in screen.display):
                     break
-                if "Press ENTER to login" in ansi_re.sub("", "".join(raw)):
+                if _needs_login():
                     break
                 if time.time() - last_data > (12 if busy else 6) and time.time() - start > 3:
                     break
             if proc.poll() is not None:
                 return noise_re.sub("", ansi_re.sub("", "".join(raw))).strip()[-1500:] or "(freebuff exited early)"
-            if "Press ENTER to login" in ansi_re.sub("", "".join(raw)):
+            if _needs_login():
                 return "⚠️ Freebuff isn't logged in. Send /freebuff login first."
 
             # Phase 2: type the task, confirm it landed in the input box, then Enter (separate keystroke).
@@ -1634,6 +1643,11 @@ class TelegramTradingBot:
             try:
                 tail = await asyncio.to_thread(self._run_freebuff_login, _notify)
                 await update.message.reply_text(f"<pre>{_html.escape(tail)}</pre>", parse_mode="HTML")
+                saved = freebuff_tasks.login_files(self._freebuff_env().get("HOME", ""))
+                await update.message.reply_text(
+                    ("🔐 Login saved on the data volume:\n" + "\n".join(f"• {f}" for f in saved[:3]) if saved
+                     else "⚠️ Couldn't find a saved login file - check /freebuff status after a run.")
+                    + "\n" + freebuff_tasks.volume_line())
             except FileNotFoundError:
                 await update.message.reply_text("⚠️ freebuff not found. Rebuild/redeploy or install via /sh.")
             except Exception as exc:
@@ -1648,7 +1662,7 @@ class TelegramTradingBot:
                 await update.message.reply_text("Freebuff isn't running.")
             return
         if sub in ("status", "plan"):
-            txt = freebuff_tasks.read_tasks()
+            txt = freebuff_tasks.volume_line() + "\n\n" + freebuff_tasks.read_tasks()
             await update.message.reply_text(f"<pre>{_html.escape(txt[-3800:])}</pre>", parse_mode="HTML")
             return
         if sub == "clear":
@@ -1705,6 +1719,7 @@ class TelegramTradingBot:
                 freebuff_tasks.collect_from_workspace(ws)
                 ch, dl, _n = shell.scan_changes(ws, sh_state["base"])
                 ch = {k: v for k, v in ch.items() if not k.startswith(".freebuff/")}
+                dl = {k for k in dl if not k.startswith(".freebuff/")}
                 freebuff_tasks.save_pending(ch, dl if len(dl) <= 20 else set(), sh_state["base"])
             except Exception:
                 pass
@@ -1742,6 +1757,11 @@ class TelegramTradingBot:
                     st = file_push._stage(context.user_data)
                     keep_msg = st.get("msg", "")
                     await asyncio.to_thread(shell.stage_changes, st, ws, sh_state["base"])
+                    for k in [k for k in st["files"] if k.startswith(".freebuff/")]:
+                        st["files"].pop(k, None)
+                    for k in [k for k in st["deletes"] if k.startswith(".freebuff/")]:
+                        st["deletes"].discard(k)
+                    st["report"][:] = [r for r in st["report"] if ".freebuff/" not in r]
                     st["msg"] = keep_msg
                     if st["files"] or st["deletes"]:
                         await update.message.reply_text(

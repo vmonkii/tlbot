@@ -208,3 +208,47 @@ def restore_pending(ws: Path, base: Dict[str, str]) -> List[str]:
             (ws / path).unlink()
             done.append(f"{path} (deleted)")
     return done
+
+
+# --- is the data volume really persistent? login lives there too -----------------------------------
+def _mark_boot() -> dict:
+    """Count process starts in a marker on the data volume. boots > 1 proves the volume survived a redeploy."""
+    try:
+        f = store_dir() / ".boots.json"
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            d = {"first": _now(), "boots": 0}
+        d["boots"] = int(d.get("boots", 0)) + 1
+        d["last"] = _now()
+        f.write_text(json.dumps(d), encoding="utf-8")
+        return d
+    except Exception:
+        return {"first": "", "boots": 0}
+
+
+BOOT = _mark_boot()
+
+
+def volume_line() -> str:
+    b = BOOT.get("boots", 0)
+    if not b:
+        return "⚠️ data folder not writable - login/plan will NOT survive a redeploy"
+    if b == 1:
+        return (f"💾 data folder first used {BOOT.get('first')} - not yet proven to survive a redeploy "
+                "(needs a Railway volume mounted at /app/data; this count rises after each redeploy if it works)")
+    return f"💾 data volume OK - survived {b - 1} redeploy(s) since {BOOT.get('first')}"
+
+
+def login_files(home: str) -> List[str]:
+    """Where freebuff saved its login under the given HOME."""
+    out: List[str] = []
+    try:
+        root = Path(home) / ".config"
+        if root.exists():
+            for p in root.rglob("*"):
+                if p.is_file() and "credential" in p.name.lower() and len(p.relative_to(root).parts) <= 3:
+                    out.append(str(p))
+    except OSError:
+        pass
+    return out
