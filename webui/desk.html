@@ -426,6 +426,7 @@ const signCls = v => Number(v) > 0 ? 'pos' : Number(v) < 0 ? 'neg' : '';
 const hhmm = ts => String(ts || '').slice(11, 16);
 
 let B = null, authShown = false, running = false, pollTimer = null, docCache = new Map();
+let jobTimer = null, jobId = '', jobRole = 'all';
 let inspState = null, inspHist = [];
 const ROLE_ORDER = ['scout','designer','analyst','builder','verifier','quant','portfolio-manager','prop-strategist','head-of-desk'];
 const ROLE_ALIAS = {'head of desk':'head-of-desk','head_of_desk':'head-of-desk','head':'head-of-desk',
@@ -440,11 +441,26 @@ function toast(msg){
 }
 
 async function api(url, opts){
-  const res = await fetch(url, opts || {});
+  opts = Object.assign({}, opts || {});
+  let timer = null;
+  if (opts.timeout !== 0 && typeof AbortController !== 'undefined') {
+    const ctl = new AbortController();
+    opts.signal = ctl.signal;
+    timer = setTimeout(() => ctl.abort(), opts.timeout || 25000);
+    delete opts.timeout;
+  }
+  let res;
+  try { res = await fetch(url, opts); }
+  catch (e) { throw new Error(e && e.name === 'AbortError' ? 'request timed out' : 'connection lost'); }
+  finally { if (timer) clearTimeout(timer); }
   if (res.status === 401) { showLogin(); throw new Error('unauthorized'); }
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  return res.json();
+  if (!res.ok) {
+    let msg = 'HTTP ' + res.status;
+    try { const j = await res.json(); if (j && j.error) msg = String(j.error); } catch (e) {}
+    throw new Error(msg);
+  }
+  try { return await res.json(); } catch (e) { throw new Error('bad response'); }
 }
 
 /* ---------- login ---------- */
@@ -466,7 +482,7 @@ async function doLogin(){
     const res = await fetch('/mf/api/login', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({password: input.value})});
     if (res.ok) {
       input.value = ''; hideLogin();
-      await loadBoard(); startPolling();
+      await loadBoard(); await resumeJob(); startPolling();
     } else if (err) {
       err.textContent = 'Wrong password, or open Mainframe from the Telegram button.';
     }
@@ -478,6 +494,7 @@ async function doLogin(){
 }
 async function doLogout(){
   try { await fetch('/mf/api/logout', {method:'POST'}); } catch (e) {}
+  stopJobPoll(); jobId = ''; setRunning(false);
   B = null; docCache.clear(); closeInsp(); showLogin();
 }
 
@@ -498,13 +515,15 @@ function errCard(msg){
 async function loadBoard(){
   try {
     const data = await api('/mf/api/desk');
-    if (!data) { errCard('The desk endpoint returned no data.'); return; }
-    if (!data.ok) { errCard(data.error || 'The desk pipeline is unavailable.'); return; }
+    if (!data) { if (!B) errCard('The desk endpoint returned no data. It will retry.'); return; }
+    if (!data.ok) { if (!B) errCard(data.error || 'The desk pipeline is unavailable. It will retry.'); return; }
     B = data;
     errCard('');
     renderAll();
   } catch (e) {
-    if (String(e.message) !== 'unauthorized') errCard('Could not load the desk: ' + e.message);
+    if (String(e.message) === 'unauthorized') return;
+    if (B) { const pu = $('#pill-updated-text'); if (pu) pu.textContent = 'RETRYING'; }
+    else errCard('Could not load the desk: ' + e.message + '. It will retry.');
   }
 }
 function startPolling(){
@@ -521,7 +540,8 @@ function renderCounts(){
   const pl = $('#pill-lib'); if (pl) pl.classList.toggle('live', Number(c.library) > 0);
   const sub = $('#desk-sub');
   if (sub) {
-    const lib = ((B && B.library) || []).map(r => r.name).join(', ');
+    const libAll = ((B && B.library) || []).map(r => r.name);
+    const lib = libAll.slice(0, 6).join(', ') + (libAll.length > 6 ? ', +' + (libAll.length - 6) + ' more' : '');
     sub.textContent = (c.library || 0) + ' strategies in the library' + (lib ? ' (' + lib + ')' : '') +
       ' · ' + (c.open || 0) + ' open card(s) · pipeline from ' + ((B && B.generated_at) || '—') + ' UTC';
   }
@@ -674,7 +694,7 @@ function mdToHtml(md){
 async function fetchDoc(key){
   if (docCache.has(key)) return docCache.get(key);
   const data = await api('/mf/api/desk/doc?key=' + encodeURIComponent(key));
-  docCache.set(key, data);
+  if (data && !data.missing) docCache.set(key, data);
   return data;
 }
 
@@ -745,7 +765,7 @@ async function viewCard(view, tab){
     const doc = await fetchDoc('card/' + view.id + '/' + tab);
     const box = $('#card-doc');
     if (!box || !inspState || inspState.kind !== 'card' || inspState.id !== view.id || (inspState.tab || 'card') !== tab) return;
-    if (!doc) {
+    if (!doc || doc.missing) {
       box.innerHTML = '<div class="note">No <b>' + esc(tab) + '.md</b> for ' + esc(view.id) + ' yet. ' +
         (tab === 'card' ? 'The analyst writes the card at gate R.' : tab === 'lead' ? 'This card was seeded from tlbot research, so it has no lead.' : 'No log lines yet.') + '</div>';
     } else {
@@ -864,7 +884,7 @@ function banner(ok, title, summary, items, errs){
   const t = $('#banner-title'); if (t) t.textContent = title || 'Desk run';
   const s = $('#banner-sum'); if (s) s.textContent = summary || '';
   const ul = $('#banner-list');
-  if (ul) ul.innerHTML = (items || []).map(x => '<li>' + esc(x) + '</li>').join('');
+  if (ul) ul.innerHTML = (items || []).slice(0, 40).map(x => '<li>' + esc(x) + '</li>').join('');
   const e = $('#banner-errs');
   if (e) e.textContent = (errs && errs.length) ? 'Issues: ' + errs.join(' · ') : '';
 }
@@ -874,40 +894,117 @@ function setRunning(on){
   if (a) { a.disabled = on; a.textContent = on ? 'Working…' : 'Run role'; }
   if (b) { b.disabled = on; b.textContent = on ? 'Working…' : 'Run swarm'; }
 }
+function jobLabel(role){ return role === 'all' ? 'Desk swarm' : ('Role · ' + role); }
+function stopJobPoll(){ if (jobTimer) { clearInterval(jobTimer); jobTimer = null; } }
+function jobItems(res){
+  const actions = res.actions || [];
+  const errs = (res.errors || []).slice();
+  let items = actions;
+  if (res.roles && typeof res.roles === 'object') {
+    items = [];
+    Object.entries(res.roles).forEach(([k, r]) => {
+      if (!r) return;
+      const acts = r.actions || [];
+      if (acts.length) acts.forEach(a => items.push(k + ': ' + a));
+      else if (r.error) items.push(k + ': not run (' + r.error + ')');
+      else if (r.summary) items.push(k + ': ' + r.summary);
+    });
+  }
+  if (res.error) errs.push(res.error);
+  return {items, errs};
+}
+function renderJob(job){
+  const label = jobLabel(job.role || jobRole);
+  if (job.status === 'running') {
+    const done = job.done || 0, total = job.total || 0;
+    const comp = (job.completed || []).join(', ');
+    const prog = total ? (' · ' + done + '/' + total + (comp ? ' (' + comp + ')' : '')) : '';
+    banner(true, label + ' running', 'The AI agents are working' + prog + '. Leave this page open; it updates when done.', [], []);
+    return;
+  }
+  const res = job.result || {};
+  const parsed = jobItems(res);
+  const errs = parsed.errs;
+  if (job.status === 'error' && job.error) errs.push(job.error);
+  const ok = !!res.ok && !errs.length;
+  banner(ok, label + ' finished', res.summary || (ok ? 'Run complete.' : 'Run finished with issues.'), parsed.items.slice(0, 40), errs);
+}
+async function pollJob(id){
+  let misses = 0;
+  const tick = async () => {
+    if (!running || jobId !== id) return;
+    try {
+      const job = await api('/mf/api/desk/job?id=' + encodeURIComponent(id));
+      misses = 0;
+      if (!job) throw new Error('job not found');
+      if (job.status === 'running') { renderJob(job); return; }
+      stopJobPoll();
+      if (job.status === 'missing' || job.status === 'error') {
+        const msg = job.error || (job.status === 'missing' ? 'The run status was lost. Refresh the board to see if it finished.' : 'The desk run failed.');
+        banner(false, jobLabel(jobRole) + ' failed', msg, [], [msg]);
+        setRunning(false);
+        await loadBoard();
+        return;
+      }
+      renderJob(job);
+      docCache.clear();
+      const topicEl = $('#run-topic'); if (topicEl) topicEl.value = '';
+      await loadBoard();
+      setRunning(false);
+    } catch (e) {
+      if (String(e.message) === 'unauthorized') { stopJobPoll(); setRunning(false); return; }
+      misses += 1;
+      if (misses >= 8) {
+        stopJobPoll();
+        setRunning(false);
+        banner(false, jobLabel(jobRole) + ' status lost', 'The connection dropped while the run was in progress. The desk may still finish; refresh the board in a moment.', [], [String(e.message || e)]);
+      }
+    }
+  };
+  stopJobPoll();
+  jobTimer = setInterval(tick, 2000);
+  tick();
+}
+async function resumeJob(){
+  try {
+    const job = await api('/mf/api/desk/job');
+    if (job && job.status === 'running' && job.job_id) {
+      jobId = job.job_id; jobRole = job.role || 'all';
+      setRunning(true);
+      renderJob(job);
+      pollJob(job.job_id);
+    }
+  } catch (e) {}
+}
 async function runDesk(role){
   if (running) return;
   const topicEl = $('#run-topic');
   const topic = topicEl ? topicEl.value.trim() : '';
   if (role !== 'all' && !role) return;
   setRunning(true);
-  banner(true, role === 'all' ? 'Desk swarm' : ('Role · ' + role), 'The AI agents are working. This can take up to a minute…', [], []);
+  jobRole = role;
+  banner(true, jobLabel(role), 'Starting the AI agents…', [], []);
   try {
-    const res = await api('/mf/api/desk/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({role: role, topic: topic})});
+    const res = await api('/mf/api/desk/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({role: role, topic: topic, async: true})});
     if (!res) throw new Error('no response');
-    docCache.clear();
-    const actions = res.actions || [];
-    const errs = res.errors || [];
-    let items = actions;
-    if (res.roles && typeof res.roles === 'object') {
-      items = [];
-      Object.entries(res.roles).forEach(([k, r]) => {
-        if (!r) return;
-        const acts = r.actions || [];
-        if (acts.length) acts.forEach(a => items.push(k + ': ' + a));
-        else if (r.error) items.push(k + ': not run (' + r.error + ')');
-        else if (r.summary) items.push(k + ': ' + r.summary);
-      });
+    if (res.job_id) {
+      jobId = res.job_id;
+      banner(true, jobLabel(role) + ' running', res.already_running ? (res.summary || 'A desk run is already in progress.') : 'The AI agents are working. Leave this page open; it updates when done.', [], []);
+      pollJob(res.job_id);
+      return;
     }
-    if (res.error) errs.push(res.error);
-    const ok = !!res.ok && !errs.length;
-    banner(ok, (role === 'all' ? 'Desk swarm' : 'Role · ' + role) + ' finished', res.summary || (ok ? 'Run complete.' : 'Run finished with issues.'), items, errs);
+    // Sync fallback for an older server.
+    docCache.clear();
+    const parsed = jobItems(res);
+    const ok = !!res.ok && !parsed.errs.length;
+    banner(ok, jobLabel(role) + ' finished', res.summary || (ok ? 'Run complete.' : 'Run finished with issues.'), parsed.items.slice(0, 40), parsed.errs);
     if (topicEl) topicEl.value = '';
     await loadBoard();
-  } catch (e) {
-    if (String(e.message) === 'unauthorized') { const b = $('#run-banner'); if (b) b.classList.remove('show'); }
-    else banner(false, 'Desk run failed', 'The desk could not complete the run: ' + e.message, [], [e.message]);
-  } finally {
     setRunning(false);
+  } catch (e) {
+    setRunning(false);
+    if (String(e.message) === 'unauthorized') { const b = $('#run-banner'); if (b) b.classList.remove('show'); }
+    else banner(false, 'Desk run failed', 'The desk could not start the run: ' + e.message, [], [e.message]);
   }
 }
 
@@ -943,6 +1040,7 @@ async function boot(){
   bind();
   tickClock(); setInterval(tickClock, 1000);
   try { await loadBoard(); } catch (e) {}
+  await resumeJob();
   if (!authShown) startPolling();
   window.addEventListener('beforeunload', () => { if (pollTimer) clearInterval(pollTimer); });
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from datetime import datetime, timezone
 
+from bot.desk_strategies import LIBRARY_MODES
 from bot.models import SUPPORTED_STRATEGY_MODES, StrategySettings
 from bot.strategy import COH_MODE_PARAMS, ScalpStrategy, _coh_close_signal
 from bot.telegram_app import (
@@ -51,8 +52,8 @@ def _drive(prices: list[float], mode: str, ts0: float) -> list[tuple]:
 
 
 def test_supported_modes_are_the_five_winners():
-    assert set(SUPPORTED_STRATEGY_MODES) == WINNERS
     assert set(COH_MODE_PARAMS) == WINNERS
+    assert set(SUPPORTED_STRATEGY_MODES) == WINNERS | set(LIBRARY_MODES)
     # old money-drainer modes are no longer selectable
     assert "ema_cross_sma_filter" not in SUPPORTED_STRATEGY_MODES
     assert "ronin_trinity" not in SUPPORTED_STRATEGY_MODES

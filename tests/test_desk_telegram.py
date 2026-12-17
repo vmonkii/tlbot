@@ -53,6 +53,7 @@ def authorized(monkeypatch):
 def pipe(tmp_path, monkeypatch):
     monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
     monkeypatch.setenv("ATH_DESK_PIPELINE", str(tmp_path / "desk" / "pipeline"))
+    monkeypatch.setenv("ATH_DESK_SEED_LEADS", "0")
     path = tmp_path / "desk" / "pipeline"
     desk.ensure_layout()
     return path
@@ -136,15 +137,16 @@ def test_run_single_role_calls_run_role(authorized, monkeypatch):
 
 def test_idea_adds_lead_to_board(authorized, pipe):
     text, _ = _run(_Update(), "idea", "Turn", "of", "month", "|", "Buy", "the", "last", "day")
-    assert "Q-0006" in text and "1-research/ready" in text
-    card = desk.get_card("Q-0006")
+    assert "1-research/ready" in text and "<code>Q-" in text
+    cid = text.split("<code>")[1].split("</code>")[0]
+    card = desk.get_card(cid)
     assert card and card["title"] == "Turn of month" and card["location"] == "1-research/ready"
     assert "Buy the last day" in card["lead"]
 
 
 def test_card_shows_location_warnings_and_excerpt(authorized, pipe):
-    desk.create_lead("Turn of month", "Buy the last day and sell the first.", "owner")
-    text, kw = _run(_Update(), "card", "q-0006")
+    cid = desk.create_lead("Turn of month", "Buy the last day and sell the first.", "owner")["card"]
+    text, kw = _run(_Update(), "card", cid.lower())
     assert "Turn of month" in text and "1-research/ready" in text
     assert "Buy the last day" in text
     assert kw.get("parse_mode") == "HTML"

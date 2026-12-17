@@ -93,6 +93,49 @@ def test_desk_run_routes(client, monkeypatch):
     assert r3.status_code == 200 and r3.get_json()["role"] == "scout"
 
 
+def test_desk_run_async_job(client, monkeypatch):
+    import time
+
+    from bot import desk
+
+    def fake_swarm(topic="", use_ai=True, progress=None):
+        if progress:
+            progress("analyst", {"ok": True, "actions": ["a"]})
+        return {"ok": True, "actions": ["swarm ok"], "roles": {}, "errors": [], "summary": "swarm done"}
+
+    monkeypatch.setattr(desk, "run_swarm", fake_swarm)
+    login(client)
+    r = client.post("/mf/api/desk/run", json={"role": "all", "async": True})
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["ok"] and body["job_id"] and body["status"] == "running"
+    st = {}
+    for _ in range(150):
+        st = client.get("/mf/api/desk/job?id=" + body["job_id"]).get_json()
+        if st["status"] == "done":
+            break
+        time.sleep(0.02)
+    assert st["status"] == "done" and st["result"]["summary"] == "swarm done"
+    assert client.get("/mf/api/desk/job?id=J-9999").get_json()["status"] == "missing"
+
+
+def test_desk_doc_missing_card_file_is_soft(client):
+    from bot import desk
+
+    login(client)
+    lead = desk.create_lead("Soft doc", "Test.", "owner")
+    r = client.get(f"/mf/api/desk/doc?key=card/{lead['card']}/card")
+    assert r.status_code == 200
+    j = r.get_json()
+    assert j["missing"] is True and j["text"] == ""
+
+
+def test_desk_board_includes_job_state(client):
+    login(client)
+    body = client.get("/mf/api/desk").get_json()
+    assert body["ok"] is True and isinstance(body.get("job"), dict)
+
+
 def test_desk_idea_route(client, monkeypatch):
     from bot import desk
 

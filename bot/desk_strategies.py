@@ -1,0 +1,509 @@
+"""Public strategies added to the tlbot Quant Desk (2026-12-17).
+
+Each entry records the public source, the exact rules that were tested, the
+tuned parameters chosen by the desk research sweeps, and the honest result on
+tlbot's cached 5m/15m/1h/1d data (net of fees, 70/30 chronological train/test).
+
+Sweeps:
+  research_desk_a.py  -> data/desk_research_a.json (8 families, 296,960 backtests)
+  research_desk_b.py  -> data/desk_research_b.json (7 families, 222,208 backtests)
+  research_desk_c.py  -> data/desk_research_c.json (5 families, reel + time-of-day)
+  merged              -> data/desk_research_results.json
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+_ROOT = Path(__file__).resolve().parent.parent
+_RESULTS_PATH = _ROOT / "data" / "desk_research_results.json"
+
+
+def _load_results() -> dict[str, Any]:
+    try:
+        data = json.loads(_RESULTS_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+_RESULTS = _load_results()
+_FAMILIES: dict[str, Any] = _RESULTS.get("families") or {}
+
+
+def _s(mode: str, title: str, family: str, timeframe: str, source: str, rules: list[str],
+       why: list[str], warnings: list[str], *, status: str = "library",
+       default_params: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "mode": mode,
+        "title": title,
+        "family": family,
+        "timeframe": timeframe,
+        "source": source,
+        "source_type": "public strategy + tlbot backtest",
+        "rules": rules,
+        "why": why,
+        "warnings": warnings,
+        "status": status,
+        "default_params": default_params or {},
+    }
+
+
+STRATEGIES: dict[str, dict[str, Any]] = {}
+
+
+def _add(entry: dict[str, Any]) -> None:
+    STRATEGIES[entry["mode"]] = entry
+
+
+# --------------------------------------------------------------------- library
+_add(_s(
+    "orb15_breakout", "Opening Range Breakout 15m (NY Open)", "opening range breakout", "15m",
+    "https://www.northtape.com/learn/orb-15-vs-30-minute-opening-range-breakout ; "
+    "https://cemarketsolutions.com/research/strategies/opening-range-breakout-15-minutes",
+    [
+        "Opening range: high/low of the first 10 minutes of the NY regular session (09:30-09:40 ET).",
+        "Entry: first close outside the range after it forms, before 15:00 ET. One trade per day. Skip Mondays.",
+        "Trend filter: long only above EMA200, short only below EMA200. Stop: opposite side of the range. Target: 3R.",
+        "Trailing: none (3R fixed won the sweep; trailing variants were worse).",
+    ],
+    [
+        "Who is on the other side: stop runners and late breakout traders on the opening imbalance.",
+        "Why it should persist: the first hour often prices the overnight imbalance and keeps moving.",
+        "What would kill it: chop days that pierce both sides, wide spreads, and news gaps.",
+    ],
+    ["Sweep: 1,462 trades, train +0.116R, test +0.058R. Monte Carlo, walk-forward and deflated Sharpe were not run."],
+    default_params={"range_min": 10, "stop_mode": "range", "rr": 3.0, "cutoff": 900,
+                    "trend": "ema200", "day": "skip_mon"},
+))
+_add(_s(
+    "orb5_first_candle", "First 5-Minute Candle Breakout", "opening range breakout", "5m",
+    "https://papers.ssrn.com/abstract=4416622 ; "
+    "https://concretumgroup.com/wp-content/uploads/2026/02/A-Profitable-Day-Trading-Strategy-For-The-U.S.-Equity-Market.pdf",
+    [
+        "Opening candle: first 5 minutes of the NY regular session (09:30-09:35 ET).",
+        "Entry: only if the candle closes up (long) or down (short); buy/sell stop at that candle's high/low.",
+        "Stop: 1.0 ATR(14) from entry. Target: 10R or the session close. One trade per day. Skip Mondays.",
+        "Filters: EMA200 trend filter; no entries after 11:00 ET.",
+    ],
+    [
+        "Who is on the other side: traders fading the opening drive and stop orders above/below the first candle.",
+        "Why it should persist: the first candle carries overnight order flow and institutional open interest.",
+        "What would kill it: quiet open with no follow-through, and slippage on the stop entry.",
+    ],
+    ["Sweep: 814 trades, win rate 18.9%, expectancy +0.318R, PF 1.31, train +0.378R, test +0.210R. "
+     "Low win rate needs strict 10R targets; size small."],
+    default_params={"first_min": 5, "entry_mode": "stop_break", "stop_mode": "atr1.0", "rr": 10.0,
+                    "trend": "ema200", "day": "skip_mon", "cutoff": 660},
+))
+_add(_s(
+    "ema_stack_atr_trail", "EMA Stack Pullback + ATR Stop", "trend pullback", "15m",
+    "https://www.tradingview.com/script/q5fdznIi-Trend-Pullback-ATR-Strategy",
+    [
+        "Trend stack: close > EMA200, EMA100 > EMA200, EMA200 rising; mirror for shorts.",
+        "Entry: price touches EMA10 within the last 5 bars, then a candle closes back above EMA10 and the prior high.",
+        "Stop: 1.5 ATR(14). Exit: opposite signal or max hold 96 bars. Session: 13:00-16:00 UTC.",
+        "Trailing: ATR-trailing variants were tested and scored worse than the fixed stop in the sweep.",
+    ],
+    [
+        "Who is on the other side: trend traders shaken out by the pullback to the fast EMA.",
+        "Why it should persist: pullbacks in a stacked EMA trend often resume in the trend direction.",
+        "What would kill it: range markets where EMA200 keeps flattening and stops get clipped.",
+    ],
+    ["Sweep: 3,294 trades, expectancy +0.076R, PF 1.09, train +0.021R, test +0.200R. Thin overall edge."],
+    default_params={"ema_fast": 10, "ema_mid": 100, "stop_atr": 1.5, "trail_atr": 0.0,
+                    "target": "none", "session": "ny_am", "max_hold": 96},
+))
+_add(_s(
+    "bollinger_5m_reversion", "Bollinger Lower-Band Reversion 5m", "mean reversion (high win rate)", "5m",
+    "https://www.coinquant.ai/blog/crypto-scalping-with-bollinger-bands-3-months-of-5-minute-backtests-on-eth",
+    [
+        "Bands: Bollinger 50-period, 2.5 standard deviations on 5m closes.",
+        "Entry: long when price closes below the lower band, only above EMA200; 13:00-16:00 UTC; skip Mondays.",
+        "Stop: none in the tested rule (live uses a 1.5 ATR safety stop). Target: 2R or max hold 48 bars.",
+    ],
+    [
+        "Who is on the other side: late sellers chasing a stretched move below the band.",
+        "Why it should persist: short-term overreaction reverts toward the mean in liquid markets.",
+        "What would kill it: a strong downtrend where price rides the lower band, and fee drag on small moves.",
+    ],
+    ["Near-pass: 76 trades, win rate 71.1%, expectancy +0.583R, PF 2.08, train +0.529R, test +0.694R, "
+     "but only 33.3% of datasets positive (small sample). Watch closely."],
+    status="near_pass",
+    default_params={"bb_p": 50, "bb_std": 2.5, "confirm": "close", "stop_atr": 0.0,
+                    "exit": "rr2", "trend": "ema200", "session": "ny_am", "max_hold": 48, "day": "skip_mon"},
+))
+_add(_s(
+    "asia_range_sweep", "Asian Range Sweep + CHoCH (London KZ)", "liquidity sweep / ICT", "5m",
+    "https://s4u.pro/en/kill-zones-strategy ; https://crtlab.pro/tools/asian-range-statistics",
+    [
+        "Asian range: high/low of 20:00-00:00 ET. London killzone: 02:00-05:00 ET.",
+        "Entry: London sweeps one side of the range, then a close breaks the last 8-bar swing high/low against the sweep.",
+        "Stop: beyond the sweep extreme + 0.25 ATR. Target: 4R. Max hold 60 bars. One trade per day. Skip Mondays.",
+        "Filter: long only above EMA200, short only below EMA200.",
+    ],
+    [
+        "Who is on the other side: breakout traders and stops sitting just outside the Asian range.",
+        "Why it should persist: London often runs the Asian liquidity then reverses toward the opposite side.",
+        "What would kill it: trend days that break out of the range and keep going.",
+    ],
+    ["Sweep: 81 trades, win rate 40.7%, expectancy +0.213R, PF 1.32, train +0.177R, test +0.282R. Small sample."],
+    default_params={"asia_start": 20, "asia_end": 0, "kz_start": 2, "kz_end": 5, "choch_n": 8,
+                    "sweep_n": 20, "buffer": 0.25, "rr": 4.0, "trend": "ema200", "day": "skip_mon",
+                    "entry_mode": "close", "max_hold": 60},
+))
+_add(_s(
+    "silver_bullet_fvg", "Silver Bullet FVG (10:00-11:00 ET)", "liquidity sweep / ICT", "5m",
+    "https://greaterwaves.com/trading-strategies-tested/ict-silver-bullet ; "
+    "https://tradingedgejournal.com/blog/ict-silver-bullet-backtest",
+    [
+        "Window: 10:00-11:00 ET. Sweep a prior 20-bar swing high/low, then a 3-bar fair value gap forms against the sweep.",
+        "Entry: on the retrace into the FVG edge. Stop: beyond the sweep extreme. Target: 1.5R. Max hold 48 bars. One trade per day.",
+        "Filters: EMA200 trend direction; skip Mondays.",
+    ],
+    [
+        "Who is on the other side: traders entering late after the sweep and the FVG gap fill.",
+        "Why it should persist: the 10-11 ET window often shows a liquidity grab then a displacement move.",
+        "What would kill it: choppy sessions with no displacement and repeated sweeps of both sides.",
+    ],
+    ["Sweep: 78 trades, win rate 47.4%, expectancy +0.074R, PF 1.25, train +0.076R, test +0.068R. Small sample; "
+     "the creator's own test of a published Silver Bullet version lost money."],
+    default_params={"win_start": "10:00", "win_end": "11:00", "sweep_n": 20, "fvg_mode": "retrace",
+                    "fvg_life": 20, "buffer": 0.0, "rr": 1.5, "trend": "ema200", "day": "skip_mon",
+                    "stop_mode": "sweep", "max_hold": 48},
+))
+_add(_s(
+    "turtle_soup_15m", "Turtle Soup Failed Breakout 15m", "failed breakout / liquidity sweep", "15m",
+    "https://ainoratrading.com/learn/ict/turtle-soup ; https://wicko.ai/strategies/turtle-soup/",
+    [
+        "Breakout: price makes a new 20-bar low/high, then closes back inside the old range (failed break).",
+        "Entry: long on the close back above the prior low (short mirror). Stop: false-break extreme + 0.25 ATR. Target: 3R.",
+        "Session: 13:00-16:00 UTC. Trend filter: EMA200. Skip Mondays. Max hold 64 bars.",
+    ],
+    [
+        "Who is on the other side: breakout sellers/buyers trapped by the failed break.",
+        "Why it should persist: stop hunts beyond obvious 20-bar extremes often reverse quickly.",
+        "What would kill it: real breakouts that keep running, and thin liquidity around the extreme.",
+    ],
+    ["Sweep: 174 trades, win rate 35.6%, expectancy +0.161R, PF 1.22, train +0.148R, test +0.197R."],
+    default_params={"n": 20, "age": 4, "buffer": 0.25, "rr": 3.0, "trend": "ema200",
+                    "kz": "ny_am", "day": "skip_mon", "side": "both", "max_hold": 64},
+))
+_add(_s(
+    "volume_breakout_15m", "Price + Volume Breakout 15m", "momentum breakout", "15m",
+    "https://moonthetrain.com/lab/tradingview-price-volume-breakout-strategy-backtest",
+    [
+        "Entry: close above the prior 60-bar high or below the prior 60-bar low, with volume above the prior 60-bar maximum.",
+        "Trend filter: close above SMA200 for longs, below for shorts. Stop: 1.5 ATR(14).",
+        "Exit: close back through SMA200 for 10 bars, or max hold 200 bars. No fixed target; fat-tail winners pay for many small losses.",
+    ],
+    [
+        "Who is on the other side: range traders fading a breakout that comes with record volume.",
+        "Why it should persist: volume expansion marks new information entering the market.",
+        "What would kill it: false breakouts on volume spikes and bar-boundary sensitivity.",
+    ],
+    ["Sweep: 850 trades, win rate 14.9%, expectancy +0.440R, PF 1.45, train +0.437R, test +0.449R, "
+     "78.6% of datasets positive. Low win rate; live mode uses price + SMA200 only (no volume feed)."],
+    default_params={"n": 60, "vol_mode": "max", "sma": 200, "exit_k": 10,
+                    "stop_mode": "atr1.5", "trail": "off", "side": "both", "max_hold": 200},
+))
+_add(_s(
+    "macd_ema200", "MACD Pullback + EMA Trend (1h)", "trend momentum", "1h",
+    "https://fxabsolute.com/research/strategy-ranking ; https://fxabsolute.com/lessons",
+    [
+        "Indicator: MACD (8, 34, 9). Entry: MACD line crosses above its signal while below zero, and close > EMA100 (short mirror).",
+        "Stop: 2.0 ATR(14). Target: 3R. Max hold 96 bars. Session: any.",
+        "Trailing: tested and off (fixed 3R won).",
+    ],
+    [
+        "Who is on the other side: trend traders waiting for a confirmed momentum turn.",
+        "Why it should persist: momentum shifts in the direction of the larger EMA trend tend to continue.",
+        "What would kill it: whipsaw crosses in sideways markets.",
+    ],
+    ["Sweep: 1,028 trades, win rate 30.0%, expectancy +0.098R, PF 1.14, train +0.083R, test +0.131R, "
+     "68.8% of datasets positive."],
+    default_params={"fast": 8, "slow": 34, "sig": 9, "trend": "ema100", "stop_mode": "atr2.0",
+                    "rr": 3.0, "trail": "off", "kz": "any", "max_hold": 96},
+))
+_add(_s(
+    "turn_of_month", "Turn-of-the-Month (Daily)", "calendar seasonality", "1d",
+    "https://ripbacktest.com/posts/turn-of-the-month-effect-spy ; "
+    "https://quantpedia.com/strategies/turn-of-the-month-in-equity-indexes/",
+    [
+        "Entry: buy at the close of the last trading day of the month when close > SMA50.",
+        "Season: only November through April. Exit: close of the 2nd trading day of the next month.",
+        "Stop: 2.0 ATR(14). Max hold 80 bars.",
+    ],
+    [
+        "Who is on the other side: month-end rebalancing and dividend/401k flows into equities.",
+        "Why it should persist: systematic month-end buying pressure around the turn of the month.",
+        "What would kill it: the effect has weakened since 2005 and costs eat much of the edge.",
+    ],
+    ["Sweep: 302 trades, win rate 59.9%, expectancy +0.115R, PF 1.62, train +0.119R, test +0.103R, "
+     "81.2% of datasets positive. Daily data, not intraday."],
+    default_params={"entry_day": -1, "exit_day": 2, "trend": "sma50", "stop": "atr2.0",
+                    "season": "nov_apr", "max_hold": 80},
+))
+# --------------------------------------------------------------------- leads
+_add(_s(
+    "pre_ny_range_fade", "Pre-NY Range Fade (US100 5m)", "session range fade", "5m",
+    "https://anas1412.github.io/orb-mt5/nqfade.html",
+    [
+        "Range: high/low of 00:00-13:00 UTC. Entry: after 13:30 UTC, sweep of the range then close back inside.",
+        "Stop: 0.25 range beyond the level. Target: 0.5 range. Exit by 20:00 UTC. Skip Wednesdays.",
+    ],
+    [
+        "Who is on the other side: breakout traders buying/selling the pre-NY range edge.",
+        "Why it should persist: pre-NY liquidity sweeps often reverse when NY opens.",
+        "What would kill it: trend days that break the range and keep going.",
+    ],
+    ["FAILED tlbot 2026 test: 1,327 trades, expectancy -0.055R, PF 0.80, train -0.061R, test -0.039R. "
+     "Kept as a research lead, not in the library."],
+    status="lead",
+    default_params={"range_end": 780, "win_end": 1080, "stop_fib": 0.25, "target_fib": 0.5,
+                    "day": "skip_wed", "trend": "ema200", "entry_start": 870},
+))
+_add(_s(
+    "rsi2_15m_pullback", "RSI(2) 15m Pullback", "mean reversion (high win rate)", "15m",
+    "https://www.loomiai.io/learn/best-rsi-settings-for-day-trading",
+    [
+        "Long only when RSI(4) < 10 and close > EMA100; exit when RSI > 70 or at the session close.",
+        "No stop in the published test; max hold 32 bars. One position at a time.",
+    ],
+    [
+        "Who is on the other side: short-term sellers exhausting into a longer uptrend.",
+        "Why it should persist: RSI(2) oversold dips in an uptrend often bounce.",
+        "What would kill it: trending down days where oversold stays oversold.",
+    ],
+    ["FAILED tlbot 2026 test: 133 trades, expectancy -0.036R, PF 0.91, train +0.053R, test -0.249R. "
+     "Kept as a research lead, not in the library."],
+    status="lead",
+    default_params={"rsi_p": 4, "entry_th": 10, "exit_th": 70, "trend": "ema100",
+                    "stop_atr": 0.0, "max_hold": 32, "day": "all"},
+))
+_add(_s(
+    "vwap_sd2_reversion", "VWAP SD2 Reversion (Long)", "mean reversion", "5m",
+    "https://www.tradingview.com/script/oSV81CXs-VWAP-SD2-Reversion-Long",
+    [
+        "Bands: rolling typical-price mean and standard deviation (100 bars, 2.5 sigma).",
+        "Entry: close below the lower band, then a close back up; long only. Stop 1.5 ATR; target 2R; max hold 24 bars.",
+    ],
+    [
+        "Who is on the other side: sellers pushing price far from fair value.",
+        "Why it should persist: price stretched far from VWAP tends to revert.",
+        "What would kill it: trend days that stay below the lower band.",
+    ],
+    ["FAILED tlbot 2026 test: 300 trades, expectancy -0.061R, PF 0.91, train -0.078R, test -0.029R. "
+     "Kept as a research lead, not in the library."],
+    status="lead",
+    default_params={"vp": 100, "dev": 2.5, "confirm": "close_up", "stop_atr": 1.5,
+                    "target": "rr2.0", "session": "london", "max_hold": 24, "side": "long"},
+))
+_add(_s(
+    "donchian20_trail", "Donchian 55 Breakout + 20-Bar Channel Exit", "breakout / trailing channel", "15m",
+    "https://cemarketsolutions.com/research/strategies/donchian-20-breakout-turtle-system-1",
+    [
+        "Entry: close above the prior 55-bar high or below the prior 55-bar low, with a 0.25 ATR buffer.",
+        "Stop: 1.0 ATR. Exit: opposite 20-bar channel or max hold 96 bars. Session: 13:00-16:00 UTC.",
+    ],
+    [
+        "Who is on the other side: range traders fading new highs/lows.",
+        "Why it should persist: channel breakouts can start sustained trends.",
+        "What would kill it: range-bound markets and whipsaw breakouts.",
+    ],
+    ["FAILED out-of-sample: 2,100 trades, expectancy +0.233R overall, PF 1.26, positive datasets 57.4%, "
+     "but train +0.372R vs test -0.126R. Kept as a research lead, not in the library."],
+    status="lead",
+    default_params={"n": 55, "exit_n": 20, "stop_mode": "atr1.0", "trend": "off",
+                    "session": "ny_am", "eod": False, "buffer": 0.25, "max_hold": 96},
+))
+_add(_s(
+    "supertrend_ema200", "Supertrend + EMA200 (1h)", "trend following + trail", "1h",
+    "https://fxabsolute.com/research/strategy-ranking ; https://fxabsolute.com/lessons",
+    [
+        "Supertrend (ATR 21, multiplier 3.5) flip with close above EMA200 for longs (mirror for shorts).",
+        "Stop/trail: Supertrend line or 2.0 ATR trail. Target: none. Max hold 96 bars.",
+    ],
+    [
+        "Who is on the other side: counter-trend traders fading a confirmed Supertrend flip.",
+        "Why it should persist: trend filters keep trades aligned with the dominant move.",
+        "What would kill it: choppy markets that flip Supertrend repeatedly.",
+    ],
+    ["FAILED tlbot 2026 sweep: 6,249 trades, win rate 50.9%, expectancy -0.017R, PF 0.95, pos 31.2%. "
+     "Kept as a research lead, not in the library."],
+    status="lead",
+    default_params={"atr_p": 21, "mult": 3.5, "trend": "ema200", "target": "none", "trail": "atr2.0"},
+))
+
+# ------------------------------------------------- reel + extra (research_desk_c/d)
+_add(_s(
+    "ath_internal_bar_strength", "Internal Bar Strength: Buy the Weak Close", "weak close / mean reversion", "5m",
+    "https://www.instagram.com/reel/DhDSD6URMuc/ ; https://algotradinghub.io/docs/templates",
+    [
+        "At 15:55 ET, measure where the last 5m close sits in the session range: IBS = (close - low) / (high - low).",
+        "Entry: buy at the close when IBS < 0.10 (US100) / 0.20 (US30, US500). No stop, no target.",
+        "Exit: at a later session's 15:55 ET check when IBS > 0.50. One position per index.",
+    ],
+    [
+        "Who is on the other side: sellers dumping into the close at the low of the day.",
+        "Why it should persist: weak closes often mean-revert over the next sessions.",
+        "What would kill it: strong downtrends where weak closes keep getting weaker.",
+    ],
+    ["Near-pass: only 8 trades on NQ/ES 5m (Oct-Dec 2026), win rate 75%, expectancy +4.65R, PF 10.8, "
+     "100% of datasets positive. Tiny sample; treat as a watchlist card, not proven."],
+    status="near_pass",
+    default_params={"threshold": 0.05, "exit_threshold": 0.5, "max_sessions": 5},
+))
+_add(_s(
+    "ath_turnaround_tuesday", "Turnaround Tuesday (Day-of-Week)", "day of the week", "1h",
+    "https://www.instagram.com/reel/DhDSD6URMuc/ ; https://algotradinghub.io/docs/templates",
+    [
+        "Day filter: Monday only. From 09:05 ET, buy the first time price is below the 40-day SMA.",
+        "Exit: Tuesday 23:00 ET. No stop in the published template (sweep tested 0 and 2 ATR; 0 won).",
+        "One trade per week.",
+    ],
+    [
+        "Who is on the other side: Monday sellers pushing price below a medium-term average.",
+        "Why it should persist: the Monday sell-off often reverses by Tuesday (day-of-week effect).",
+        "What would kill it: a real bear trend where Monday weakness continues all week.",
+    ],
+    ["Sweep: 135 trades, win rate 57.8%, expectancy +0.823R, PF 1.78, train/test both positive, "
+     "100% of datasets positive. R is normalised by ATR(14) because the rule has no stop."],
+    default_params={"sma_n": 40, "entry_min": 545, "exit_min": 1380, "stop_atr": 0.0},
+))
+_add(_s(
+    "ath_morning_range_breakout", "Morning Range Breakout (Short Bias)", "morning range", "1h",
+    "https://www.instagram.com/reel/DhDSD6URMuc/ ; https://algotradinghub.io/docs/templates",
+    [
+        "Range: high/low of the 6 hourly bars from 00:00 to 06:00 Bucharest time.",
+        "Entry: sell stop at the range low (short only in the winning variant), only below EMA200.",
+        "Stop: opposite side of the range. Exit: 21:00 Bucharest. No fixed target. One trade per day.",
+    ],
+    [
+        "Who is on the other side: traders buying the morning range low in a downtrend.",
+        "Why it should persist: a clean break of the pre-London range can start the day's trend.",
+        "What would kill it: range days that sweep both sides of the morning range.",
+    ],
+    ["Sweep: 555 trades, win rate 43.2%, expectancy +0.151R, PF 1.31, train/test both positive, "
+     "100% of datasets positive. Short-only variant; long side failed in the sweep."],
+    default_params={"range_hours": 6, "exit_hour": 21, "buffer_atr": 0.0, "side": "short", "trend": "ema200"},
+))
+_add(_s(
+    "ath_morning_range_both", "Morning Range Breakout (Both Sides)", "morning range", "1h",
+    "https://www.instagram.com/reel/DhDSD6URMuc/ ; https://algotradinghub.io/docs/templates",
+    [
+        "Range: high/low of the 4 hourly bars from 00:00 to 04:00 Bucharest time.",
+        "Entry: buy stop at range high or sell stop at range low, with a 0.1 ATR buffer; first fill cancels the other.",
+        "Stop: opposite side of the range. Exit: 21:00 Bucharest. Trend filter: EMA200. One trade per day.",
+    ],
+    [
+        "Who is on the other side: traders fading the first clean break of the morning range.",
+        "Why it should persist: the morning range brackets early liquidity; a break can run.",
+        "What would kill it: choppy mornings that break both sides and stop out both orders.",
+    ],
+    ["Sweep: 1,031 trades, win rate 40.6%, expectancy +0.145R, PF 1.26, train/test both positive, "
+     "100% of datasets positive."],
+    default_params={"range_hours": 4, "exit_hour": 21, "buffer_atr": 0.1, "side": "both", "trend": "ema200"},
+))
+_add(_s(
+    "chandelier_trend", "EMA Cross + Chandelier ATR Trail", "trend following + trail", "1h/4h",
+    "https://ideas.finetiqsystems.com/en/ideas/chandelier-exit ; https://quantarenas.com/strategy/trend-17-chandelier-exit",
+    [
+        "Entry: EMA20 crosses above EMA100 (long) or below (short), only with price above/below EMA200.",
+        "Stop: 4.0 ATR(14) from entry. Trail: highest high since entry minus 4.0 ATR(14), ratcheting only in the trade's favour.",
+        "Exit: trailing stop hit or max hold 200 bars. No fixed target.",
+    ],
+    [
+        "Who is on the other side: counter-trend traders fading a fresh EMA cross.",
+        "Why it should persist: trends run further than pullback traders expect; the ATR trail keeps winners open.",
+        "What would kill it: choppy markets that whipsaw the EMA cross and hit the wide trail.",
+    ],
+    ["Sweep: 642 trades, win rate 39.3%, expectancy +0.065R, PF 1.21, 70% of datasets positive. "
+     "Tested on 1h and 4h futures/crypto data."],
+    default_params={"fast": 20, "slow": 100, "atr_p": 14, "mult": 4.0, "trend": "ema200"},
+))
+_add(_s(
+    "ath_friday_range_monday_short", "Friday Range Monday Short", "day of the week", "5m",
+    "https://www.instagram.com/reel/DhDSD6URMuc/ ; https://algotradinghub.io/docs/templates",
+    [
+        "Setup: Friday RTH high did not exceed Thursday RTH high, and Monday's first RTH bar opens inside Friday's range.",
+        "Entry: short at the close of Monday's first RTH bar. Stop: 0.05 daily ATR above entry. Target: 0.75 daily ATR.",
+        "Exit: 16:00 ET. One trade per week.",
+    ],
+    [
+        "Who is on the other side: Monday buyers assuming the Friday range holds.",
+        "Why it should persist: a lower Friday high plus a weak Monday open can start a down day.",
+        "What would kill it: Monday strength that reclaims Friday's high.",
+    ],
+    ["FAILED tlbot test: only 10 trades on NQ/ES 5m, 0% win rate, expectancy -0.052R. "
+     "Kept as a research lead, not in the library."],
+    status="lead",
+    default_params={"stop_atr": 0.05, "target_atr": 0.75},
+))
+_add(_s(
+    "crypto_evening_drift", "Crypto Evening Drift (21:00-23:00 UTC)", "time of day", "1h",
+    "https://quantpedia.com/are-there-seasonal-intraday-or-overnight-anomalies-in-bitcoin ; "
+    "https://janorium.com/articles/bitcoin-weekend-time-of-day-returns",
+    [
+        "Entry: long BTC/ETH at 21:00 UTC (tested 20:00-22:00). Exit: 2 hours later (tested 1-3 hours).",
+        "No stop, no target in the published study; sweep tested 0 and 2 ATR stops.",
+    ],
+    [
+        "Who is on the other side: US afternoon sellers leaving the market before Asia opens.",
+        "Why it should persist: a documented evening UTC drift in crypto prices.",
+        "What would kill it: fees and slippage; the published edge was gross of costs.",
+    ],
+    ["FAILED tlbot test: 1,250 trades, win rate 47.1%, expectancy -0.058R, PF 0.81, 20% of datasets positive. "
+     "Kept as a research lead, not in the library."],
+    status="lead",
+    default_params={"start_hour": 22, "hold_hours": 2, "stop_atr": 0.0, "trend": "off"},
+))
+_add(_s(
+    "last_half_hour", "Last-Half-Hour Momentum", "intraday seasonality", "5m",
+    "https://www.sciencedirect.com/science/article/pii/S0304405X18301351 ; "
+    "https://firmtape.com/research/is-intraday-momentum-still-alive",
+    [
+        "Signal: direction of the first half-hour return (RTH open to 10:00 ET).",
+        "Entry: at 15:30 ET in that direction. Exit: 16:00 ET. No stop in the base rule.",
+    ],
+    [
+        "Who is on the other side: late-day traders fading the morning move.",
+        "Why it should persist: intraday momentum can carry from the morning into the close.",
+        "What would kill it: the effect has weakened in liquid index products since 2022.",
+    ],
+    ["FAILED tlbot test: 96 trades, win rate 47.9%, expectancy +0.010R, PF 1.01, 50% of datasets positive. "
+     "Kept as a research lead, not in the library."],
+    status="lead",
+    default_params={"side": "both", "stop_atr": 0.0},
+))
+
+
+def get_strategy(mode: str) -> dict[str, Any] | None:
+    base = STRATEGIES.get(mode)
+    if base is None:
+        return None
+    out = dict(base)
+    fam = _FAMILIES.get(mode) or {}
+    out["params"] = fam.get("params") or base.get("default_params") or {}
+    out["metrics"] = fam.get("all") or {}
+    out["train"] = fam.get("train") or {}
+    out["test"] = fam.get("test") or {}
+    out["positive_datasets_pct"] = fam.get("positive_datasets_pct")
+    out["passed"] = fam.get("passed")
+    out["sweep"] = {k: fam.get(k) for k in ("params", "train", "test", "positive_datasets_pct", "passed") if k in fam}
+    return out
+
+
+def all_strategies() -> list[dict[str, Any]]:
+    return [get_strategy(m) for m in STRATEGIES if get_strategy(m) is not None]
+
+
+def modes_with_status(status: str) -> tuple[str, ...]:
+    return tuple(m for m, e in STRATEGIES.items() if e.get("status") == status)
+
+
+LIBRARY_MODES: tuple[str, ...] = modes_with_status("library") + modes_with_status("near_pass")
+LEAD_MODES: tuple[str, ...] = modes_with_status("lead")
+DESK_STRATEGY_MODES: tuple[str, ...] = LIBRARY_MODES
+DESK_STRATEGIES = STRATEGIES

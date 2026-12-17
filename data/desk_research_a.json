@@ -1,0 +1,6245 @@
+{
+ "generated_at": "2026-12-17 15:48 UTC",
+ "variants_tested": 18360,
+ "variants_by_family": {
+  "orb15_breakout": 3600,
+  "orb5_first_candle": 2160,
+  "pre_ny_range_fade": 1296,
+  "rsi2_15m_pullback": 2592,
+  "vwap_sd2_reversion": 1944,
+  "bollinger_5m_reversion": 2304,
+  "ema_stack_atr_trail": 2160,
+  "donchian20_trail": 2304
+ },
+ "datasets": [
+  "BTCUSDT_5m",
+  "ETHUSDT_5m",
+  "SOLUSDT_5m",
+  "BNBUSDT_5m",
+  "BTCUSDT_15m",
+  "ETHUSDT_15m",
+  "SOLUSDT_15m",
+  "BNBUSDT_15m",
+  "BTCUSDT_1h",
+  "ETHUSDT_1h",
+  "BTCUSDT_1d",
+  "ETHUSDT_1d",
+  "NQ_F_5m",
+  "ES_F_5m",
+  "NQ_F_15m",
+  "ES_F_15m"
+ ],
+ "full_datasets": [
+  "ADAUSDT_15m",
+  "AVAXUSDT_15m",
+  "BNBUSDT_15m",
+  "BTCUSDT_15m",
+  "DOGEUSDT_15m",
+  "ETHUSDT_15m",
+  "LINKUSDT_15m",
+  "LTCUSDT_15m",
+  "SOLUSDT_15m",
+  "XRPUSDT_15m",
+  "CL_F_15m",
+  "ES_F_15m",
+  "GC_F_15m",
+  "NQ_F_15m",
+  "EURUSD_X_15m",
+  "GBPUSD_X_15m",
+  "ADAUSDT_1d",
+  "AVAXUSDT_1d",
+  "BNBUSDT_1d",
+  "BTCUSDT_1d",
+  "DOGEUSDT_1d",
+  "ETHUSDT_1d",
+  "LINKUSDT_1d",
+  "LTCUSDT_1d",
+  "SOLUSDT_1d",
+  "XRPUSDT_1d",
+  "CL_F_1d",
+  "ES_F_1d",
+  "GC_F_1d",
+  "NQ_F_1d",
+  "EURUSD_X_1d",
+  "GBPUSD_X_1d",
+  "ADAUSDT_1h",
+  "AVAXUSDT_1h",
+  "BNBUSDT_1h",
+  "BTCUSDT_1h",
+  "DOGEUSDT_1h",
+  "ETHUSDT_1h",
+  "LINKUSDT_1h",
+  "LTCUSDT_1h",
+  "SOLUSDT_1h",
+  "XRPUSDT_1h",
+  "CL_F_1h",
+  "ES_F_1h",
+  "GC_F_1h",
+  "NQ_F_1h",
+  "EURUSD_X_1h",
+  "GBPUSD_X_1h",
+  "ADAUSDT_4h",
+  "AVAXUSDT_4h",
+  "BNBUSDT_4h",
+  "BTCUSDT_4h",
+  "DOGEUSDT_4h",
+  "ETHUSDT_4h",
+  "LINKUSDT_4h",
+  "LTCUSDT_4h",
+  "SOLUSDT_4h",
+  "XRPUSDT_4h",
+  "CL_F_4h",
+  "ES_F_4h",
+  "GC_F_4h",
+  "NQ_F_4h",
+  "EURUSD_X_4h",
+  "GBPUSD_X_4h",
+  "ADAUSDT_5m",
+  "AVAXUSDT_5m",
+  "BNBUSDT_5m",
+  "BTCUSDT_5m",
+  "DOGEUSDT_5m",
+  "ETHUSDT_5m",
+  "LINKUSDT_5m",
+  "LTCUSDT_5m",
+  "SOLUSDT_5m",
+  "XRPUSDT_5m",
+  "CL_F_5m",
+  "ES_F_5m",
+  "GC_F_5m",
+  "NQ_F_5m",
+  "EURUSD_X_5m",
+  "GBPUSD_X_5m"
+ ],
+ "screen_datasets_count": 16,
+ "backtests": 296960,
+ "screen_backtests": 293760,
+ "full_backtests": 3200,
+ "families": {
+  "bollinger_5m_reversion": {
+   "mode": "bollinger_5m_reversion",
+   "timeframe": "5m",
+   "params": {
+    "bb_p": 50,
+    "bb_std": 2.5,
+    "confirm": "close",
+    "stop_atr": 0.0,
+    "exit": "rr2",
+    "trend": "ema200",
+    "session": "ny_am",
+    "max_hold": 48,
+    "day": "skip_mon"
+   },
+   "sim": {
+    "max_hold": 48,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 0
+   },
+   "train": {
+    "trades": 51,
+    "win_rate": 72.55,
+    "expectancy": 0.5285,
+    "total_r": 26.97,
+    "profit_factor": 1.922,
+    "max_dd": 27.17,
+    "avg_win": 1.519,
+    "avg_loss": -2.089
+   },
+   "test": {
+    "trades": 25,
+    "win_rate": 68.0,
+    "expectancy": 0.6945,
+    "total_r": 17.34,
+    "profit_factor": 2.457,
+    "max_dd": 11.63,
+    "avg_win": 1.72,
+    "avg_loss": -1.487
+   },
+   "all": {
+    "trades": 76,
+    "win_rate": 71.05,
+    "expectancy": 0.5831,
+    "total_r": 44.32,
+    "profit_factor": 2.077,
+    "max_dd": 37.59,
+    "avg_win": 1.583,
+    "avg_loss": -1.87
+   },
+   "positive_datasets_pct": 33.3,
+   "datasets": {
+    "ADAUSDT_15m": {
+     "tf": "15m",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": 0.3338,
+     "total_r": 0.67,
+     "profit_factor": 1.547,
+     "max_dd": 1.22
+    },
+    "AVAXUSDT_15m": {
+     "tf": "15m",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -1.6779,
+     "total_r": -1.68,
+     "profit_factor": 0.0,
+     "max_dd": 1.68
+    },
+    "BTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.8338,
+     "total_r": 1.83,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "DOGEUSDT_15m": {
+     "tf": "15m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.8673,
+     "total_r": 1.87,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "ETHUSDT_15m": {
+     "tf": "15m",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -0.6465,
+     "total_r": -0.65,
+     "profit_factor": 0.0,
+     "max_dd": 0.65
+    },
+    "LINKUSDT_15m": {
+     "tf": "15m",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": 0.9054,
+     "total_r": 1.81,
+     "profit_factor": 26.567,
+     "max_dd": 0.07
+    },
+    "LTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 3,
+     "win_rate": 66.67,
+     "expectancy": 0.7286,
+     "total_r": 2.19,
+     "profit_factor": 2.34,
+     "max_dd": 1.63
+    },
+    "SOLUSDT_15m": {
+     "tf": "15m",
+     "trades": 3,
+     "win_rate": 33.33,
+     "expectancy": 0.2599,
+     "total_r": 0.78,
+     "profit_factor": 1.713,
+     "max_dd": 0.82
+    },
+    "XRPUSDT_15m": {
+     "tf": "15m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.8706,
+     "total_r": 1.87,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "CL_F_15m": {
+     "tf": "15m",
+     "trades": 2,
+     "win_rate": 100.0,
+     "expectancy": 1.0014,
+     "total_r": 2.0,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "GC_F_15m": {
+     "tf": "15m",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -2.5015,
+     "total_r": -2.5,
+     "profit_factor": 0.0,
+     "max_dd": 2.5
+    },
+    "NQ_F_15m": {
+     "tf": "15m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.995,
+     "total_r": 2.0,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "AVAXUSDT_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -0.239,
+     "total_r": -0.24,
+     "profit_factor": 0.0,
+     "max_dd": 0.24
+    },
+    "BNBUSDT_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 0.4915,
+     "total_r": 0.49,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "BTCUSDT_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -0.7054,
+     "total_r": -0.71,
+     "profit_factor": 0.0,
+     "max_dd": 0.71
+    },
+    "DOGEUSDT_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.0278,
+     "total_r": 1.03,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "ETHUSDT_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 0.1556,
+     "total_r": 0.16,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "SOLUSDT_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.9466,
+     "total_r": 1.95,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "XRPUSDT_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.9641,
+     "total_r": 1.96,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "CL_F_1h": {
+     "tf": "1h",
+     "trades": 2,
+     "win_rate": 100.0,
+     "expectancy": 1.9785,
+     "total_r": 3.96,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "ES_F_1h": {
+     "tf": "1h",
+     "trades": 8,
+     "win_rate": 75.0,
+     "expectancy": 0.4313,
+     "total_r": 3.45,
+     "profit_factor": 1.589,
+     "max_dd": 5.79
+    },
+    "GC_F_1h": {
+     "tf": "1h",
+     "trades": 7,
+     "win_rate": 85.71,
+     "expectancy": 0.7786,
+     "total_r": 5.45,
+     "profit_factor": 2.459,
+     "max_dd": 3.74
+    },
+    "NQ_F_1h": {
+     "tf": "1h",
+     "trades": 11,
+     "win_rate": 63.64,
+     "expectancy": -0.201,
+     "total_r": -2.21,
+     "profit_factor": 0.833,
+     "max_dd": 11.27
+    },
+    "EURUSD_X_1h": {
+     "tf": "1h",
+     "trades": 5,
+     "win_rate": 60.0,
+     "expectancy": -0.8984,
+     "total_r": -4.49,
+     "profit_factor": 0.212,
+     "max_dd": 4.49
+    },
+    "GBPUSD_X_1h": {
+     "tf": "1h",
+     "trades": 6,
+     "win_rate": 83.33,
+     "expectancy": 1.4885,
+     "total_r": 8.93,
+     "profit_factor": 12.45,
+     "max_dd": 0.78
+    },
+    "GC_F_4h": {
+     "tf": "4h",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.9957,
+     "total_r": 2.0,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "BNBUSDT_5m": {
+     "tf": "5m",
+     "trades": 3,
+     "win_rate": 66.67,
+     "expectancy": 0.6267,
+     "total_r": 1.88,
+     "profit_factor": 2.415,
+     "max_dd": 1.33
+    },
+    "LINKUSDT_5m": {
+     "tf": "5m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.747,
+     "total_r": 1.75,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "SOLUSDT_5m": {
+     "tf": "5m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.7533,
+     "total_r": 1.75,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "XRPUSDT_5m": {
+     "tf": "5m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.7644,
+     "total_r": 1.76,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "CL_F_5m": {
+     "tf": "5m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.961,
+     "total_r": 1.96,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "ES_F_5m": {
+     "tf": "5m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.9766,
+     "total_r": 1.98,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "NQ_F_5m": {
+     "tf": "5m",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": 0.6605,
+     "total_r": 1.32,
+     "profit_factor": 2.963,
+     "max_dd": 0.67
+    }
+   },
+   "datasets_traded": 33,
+   "passed": false,
+   "top": [
+    {
+     "id": 13368,
+     "params": {
+      "bb_p": 50,
+      "bb_std": 2.5,
+      "confirm": "close",
+      "stop_atr": 0.0,
+      "exit": "rr2",
+      "trend": "ema200",
+      "session": "ny_am",
+      "max_hold": 48,
+      "day": "skip_mon"
+     },
+     "sim": {
+      "max_hold": 48,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 51,
+      "win_rate": 72.55,
+      "expectancy": 0.5285,
+      "total_r": 26.97,
+      "profit_factor": 1.922,
+      "max_dd": 27.17,
+      "avg_win": 1.519,
+      "avg_loss": -2.089
+     },
+     "test": {
+      "trades": 25,
+      "win_rate": 68.0,
+      "expectancy": 0.6945,
+      "total_r": 17.34,
+      "profit_factor": 2.457,
+      "max_dd": 11.63,
+      "avg_win": 1.72,
+      "avg_loss": -1.487
+     },
+     "all": {
+      "trades": 76,
+      "win_rate": 71.05,
+      "expectancy": 0.5831,
+      "total_r": 44.32,
+      "profit_factor": 2.077,
+      "max_dd": 37.59,
+      "avg_win": 1.583,
+      "avg_loss": -1.87
+     },
+     "positive_datasets_pct": 33.3,
+     "score": 1.9074,
+     "datasets_traded": 33
+    },
+    {
+     "id": 13367,
+     "params": {
+      "bb_p": 50,
+      "bb_std": 2.5,
+      "confirm": "close",
+      "stop_atr": 0.0,
+      "exit": "rr2",
+      "trend": "ema200",
+      "session": "ny_am",
+      "max_hold": 48,
+      "day": "all"
+     },
+     "sim": {
+      "max_hold": 48,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 59,
+      "win_rate": 71.19,
+      "expectancy": 0.4795,
+      "total_r": 28.32,
+      "profit_factor": 1.79,
+      "max_dd": 33.79,
+      "avg_win": 1.528,
+      "avg_loss": -2.109
+     },
+     "test": {
+      "trades": 28,
+      "win_rate": 67.86,
+      "expectancy": 0.6829,
+      "total_r": 19.09,
+      "profit_factor": 2.351,
+      "max_dd": 13.86,
+      "avg_win": 1.748,
+      "avg_loss": -1.57
+     },
+     "all": {
+      "trades": 87,
+      "win_rate": 70.12,
+      "expectancy": 0.545,
+      "total_r": 47.41,
+      "profit_factor": 1.949,
+      "max_dd": 46.44,
+      "avg_win": 1.597,
+      "avg_loss": -1.923
+     },
+     "positive_datasets_pct": 27.0,
+     "score": 1.6478,
+     "datasets_traded": 37
+    },
+    {
+     "id": 13336,
+     "params": {
+      "bb_p": 50,
+      "bb_std": 2.5,
+      "confirm": "close",
+      "stop_atr": 0.0,
+      "exit": "mid",
+      "trend": "ema200",
+      "session": "ny_am",
+      "max_hold": 48,
+      "day": "skip_mon"
+     },
+     "sim": {
+      "max_hold": 48,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 51,
+      "win_rate": 78.43,
+      "expectancy": 0.3733,
+      "total_r": 19.04,
+      "profit_factor": 1.942,
+      "max_dd": 18.88,
+      "avg_win": 0.981,
+      "avg_loss": -1.837
+     },
+     "test": {
+      "trades": 25,
+      "win_rate": 80.0,
+      "expectancy": 0.9457,
+      "total_r": 23.64,
+      "profit_factor": 6.363,
+      "max_dd": 4.41,
+      "avg_win": 1.403,
+      "avg_loss": -0.882
+     },
+     "all": {
+      "trades": 76,
+      "win_rate": 78.95,
+      "expectancy": 0.5616,
+      "total_r": 42.68,
+      "profit_factor": 2.734,
+      "max_dd": 21.96,
+      "avg_win": 1.121,
+      "avg_loss": -1.538
+     },
+     "positive_datasets_pct": 30.3,
+     "score": 1.2992,
+     "datasets_traded": 33
+    },
+    {
+     "id": 13335,
+     "params": {
+      "bb_p": 50,
+      "bb_std": 2.5,
+      "confirm": "close",
+      "stop_atr": 0.0,
+      "exit": "mid",
+      "trend": "ema200",
+      "session": "ny_am",
+      "max_hold": 48,
+      "day": "all"
+     },
+     "sim": {
+      "max_hold": 48,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 59,
+      "win_rate": 76.27,
+      "expectancy": 0.298,
+      "total_r": 17.58,
+      "profit_factor": 1.698,
+      "max_dd": 23.85,
+      "avg_win": 0.95,
+      "avg_loss": -1.799
+     },
+     "test": {
+      "trades": 28,
+      "win_rate": 78.57,
+      "expectancy": 0.8304,
+      "total_r": 23.25,
+      "profit_factor": 4.503,
+      "max_dd": 6.64,
+      "avg_win": 1.359,
+      "avg_loss": -1.107
+     },
+     "all": {
+      "trades": 87,
+      "win_rate": 77.01,
+      "expectancy": 0.4693,
+      "total_r": 40.83,
+      "profit_factor": 2.284,
+      "max_dd": 29.16,
+      "avg_win": 1.084,
+      "avg_loss": -1.591
+     },
+     "positive_datasets_pct": 29.7,
+     "score": 1.06,
+     "datasets_traded": 37
+    },
+    {
+     "id": 13333,
+     "params": {
+      "bb_p": 50,
+      "bb_std": 2.5,
+      "confirm": "close",
+      "stop_atr": 0.0,
+      "exit": "mid",
+      "trend": "ema200",
+      "session": "ny_am",
+      "max_hold": 24,
+      "day": "all"
+     },
+     "sim": {
+      "max_hold": 24,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 59,
+      "win_rate": 66.1,
+      "expectancy": 0.2799,
+      "total_r": 16.53,
+      "profit_factor": 1.713,
+      "max_dd": 21.22,
+      "avg_win": 1.019,
+      "avg_loss": -1.16
+     },
+     "test": {
+      "trades": 28,
+      "win_rate": 82.14,
+      "expectancy": 0.8647,
+      "total_r": 24.21,
+      "profit_factor": 5.176,
+      "max_dd": 5.8,
+      "avg_win": 1.305,
+      "avg_loss": -1.16
+     },
+     "all": {
+      "trades": 87,
+      "win_rate": 71.26,
+      "expectancy": 0.4681,
+      "total_r": 40.74,
+      "profit_factor": 2.405,
+      "max_dd": 26.29,
+      "avg_win": 1.125,
+      "avg_loss": -1.16
+     },
+     "positive_datasets_pct": 27.0,
+     "score": 0.9619,
+     "datasets_traded": 37
+    }
+   ]
+  },
+  "donchian20_trail": {
+   "mode": "donchian20_trail",
+   "timeframe": "15m",
+   "params": {
+    "n": 55,
+    "exit_n": 20,
+    "stop_mode": "atr1.0",
+    "trend": "off",
+    "session": "ny_am",
+    "eod": false,
+    "buffer": 0.25,
+    "max_hold": 96
+   },
+   "sim": {
+    "max_hold": 96,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 0
+   },
+   "train": {
+    "trades": 1512,
+    "win_rate": 21.3,
+    "expectancy": 0.3719,
+    "total_r": 562.21,
+    "profit_factor": 1.412,
+    "max_dd": 738.71,
+    "avg_win": 5.985,
+    "avg_loss": -1.147
+   },
+   "test": {
+    "trades": 588,
+    "win_rate": 18.54,
+    "expectancy": -0.126,
+    "total_r": -74.02,
+    "profit_factor": 0.864,
+    "max_dd": 344.96,
+    "avg_win": 4.307,
+    "avg_loss": -1.135
+   },
+   "all": {
+    "trades": 2100,
+    "win_rate": 20.52,
+    "expectancy": 0.2325,
+    "total_r": 488.19,
+    "profit_factor": 1.256,
+    "max_dd": 863.15,
+    "avg_win": 5.561,
+    "avg_loss": -1.144
+   },
+   "positive_datasets_pct": 57.4,
+   "datasets": {
+    "ADAUSDT_15m": {
+     "tf": "15m",
+     "trades": 38,
+     "win_rate": 26.32,
+     "expectancy": 0.1009,
+     "total_r": 3.83,
+     "profit_factor": 1.12,
+     "max_dd": 11.57
+    },
+    "AVAXUSDT_15m": {
+     "tf": "15m",
+     "trades": 32,
+     "win_rate": 25.0,
+     "expectancy": -0.1188,
+     "total_r": -3.8,
+     "profit_factor": 0.867,
+     "max_dd": 12.6
+    },
+    "BNBUSDT_15m": {
+     "tf": "15m",
+     "trades": 35,
+     "win_rate": 22.86,
+     "expectancy": 0.0797,
+     "total_r": 2.79,
+     "profit_factor": 1.078,
+     "max_dd": 8.85
+    },
+    "BTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 42,
+     "win_rate": 21.43,
+     "expectancy": 0.8196,
+     "total_r": 34.42,
+     "profit_factor": 1.799,
+     "max_dd": 13.37
+    },
+    "DOGEUSDT_15m": {
+     "tf": "15m",
+     "trades": 39,
+     "win_rate": 25.64,
+     "expectancy": 1.4483,
+     "total_r": 56.48,
+     "profit_factor": 2.688,
+     "max_dd": 7.52
+    },
+    "ETHUSDT_15m": {
+     "tf": "15m",
+     "trades": 37,
+     "win_rate": 24.32,
+     "expectancy": 1.1531,
+     "total_r": 42.66,
+     "profit_factor": 2.311,
+     "max_dd": 7.58
+    },
+    "LINKUSDT_15m": {
+     "tf": "15m",
+     "trades": 44,
+     "win_rate": 29.55,
+     "expectancy": 0.2645,
+     "total_r": 11.64,
+     "profit_factor": 1.315,
+     "max_dd": 9.48
+    },
+    "LTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 41,
+     "win_rate": 21.95,
+     "expectancy": 1.0206,
+     "total_r": 41.85,
+     "profit_factor": 2.154,
+     "max_dd": 16.65
+    },
+    "SOLUSDT_15m": {
+     "tf": "15m",
+     "trades": 41,
+     "win_rate": 24.39,
+     "expectancy": 0.2607,
+     "total_r": 10.69,
+     "profit_factor": 1.287,
+     "max_dd": 7.93
+    },
+    "XRPUSDT_15m": {
+     "tf": "15m",
+     "trades": 43,
+     "win_rate": 32.56,
+     "expectancy": 1.4962,
+     "total_r": 64.34,
+     "profit_factor": 2.843,
+     "max_dd": 7.57
+    },
+    "CL_F_15m": {
+     "tf": "15m",
+     "trades": 24,
+     "win_rate": 16.67,
+     "expectancy": -0.2568,
+     "total_r": -6.16,
+     "profit_factor": 0.691,
+     "max_dd": 9.71
+    },
+    "ES_F_15m": {
+     "tf": "15m",
+     "trades": 37,
+     "win_rate": 29.73,
+     "expectancy": 0.4926,
+     "total_r": 18.23,
+     "profit_factor": 1.676,
+     "max_dd": 7.1
+    },
+    "GC_F_15m": {
+     "tf": "15m",
+     "trades": 20,
+     "win_rate": 40.0,
+     "expectancy": 0.9234,
+     "total_r": 18.47,
+     "profit_factor": 2.52,
+     "max_dd": 5.01
+    },
+    "NQ_F_15m": {
+     "tf": "15m",
+     "trades": 38,
+     "win_rate": 28.95,
+     "expectancy": 0.3127,
+     "total_r": 11.88,
+     "profit_factor": 1.438,
+     "max_dd": 9.46
+    },
+    "EURUSD_X_15m": {
+     "tf": "15m",
+     "trades": 30,
+     "win_rate": 23.33,
+     "expectancy": -0.1539,
+     "total_r": -4.62,
+     "profit_factor": 0.828,
+     "max_dd": 11.02
+    },
+    "GBPUSD_X_15m": {
+     "tf": "15m",
+     "trades": 27,
+     "win_rate": 25.93,
+     "expectancy": 0.049,
+     "total_r": 1.32,
+     "profit_factor": 1.059,
+     "max_dd": 9.9
+    },
+    "CL_F_1d": {
+     "tf": "1d",
+     "trades": 3,
+     "win_rate": 0.0,
+     "expectancy": -1.0117,
+     "total_r": -3.04,
+     "profit_factor": 0.0,
+     "max_dd": 3.04
+    },
+    "ES_F_1d": {
+     "tf": "1d",
+     "trades": 3,
+     "win_rate": 0.0,
+     "expectancy": -1.0074,
+     "total_r": -3.02,
+     "profit_factor": 0.0,
+     "max_dd": 3.02
+    },
+    "GC_F_1d": {
+     "tf": "1d",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": 0.7258,
+     "total_r": 1.45,
+     "profit_factor": 2.444,
+     "max_dd": 1.01
+    },
+    "NQ_F_1d": {
+     "tf": "1d",
+     "trades": 4,
+     "win_rate": 25.0,
+     "expectancy": 0.4035,
+     "total_r": 1.61,
+     "profit_factor": 1.536,
+     "max_dd": 3.01
+    },
+    "ADAUSDT_1h": {
+     "tf": "1h",
+     "trades": 13,
+     "win_rate": 15.38,
+     "expectancy": 0.9875,
+     "total_r": 12.84,
+     "profit_factor": 2.069,
+     "max_dd": 6.49
+    },
+    "AVAXUSDT_1h": {
+     "tf": "1h",
+     "trades": 10,
+     "win_rate": 10.0,
+     "expectancy": 0.2465,
+     "total_r": 2.46,
+     "profit_factor": 1.253,
+     "max_dd": 9.73
+    },
+    "BNBUSDT_1h": {
+     "tf": "1h",
+     "trades": 10,
+     "win_rate": 10.0,
+     "expectancy": 3.5004,
+     "total_r": 35.0,
+     "profit_factor": 4.549,
+     "max_dd": 9.86
+    },
+    "BTCUSDT_1h": {
+     "tf": "1h",
+     "trades": 13,
+     "win_rate": 7.69,
+     "expectancy": 3.9589,
+     "total_r": 51.47,
+     "profit_factor": 4.644,
+     "max_dd": 14.12
+    },
+    "DOGEUSDT_1h": {
+     "tf": "1h",
+     "trades": 14,
+     "win_rate": 14.29,
+     "expectancy": 3.931,
+     "total_r": 55.03,
+     "profit_factor": 5.144,
+     "max_dd": 13.28
+    },
+    "ETHUSDT_1h": {
+     "tf": "1h",
+     "trades": 9,
+     "win_rate": 11.11,
+     "expectancy": 2.9674,
+     "total_r": 26.71,
+     "profit_factor": 3.979,
+     "max_dd": 8.96
+    },
+    "LINKUSDT_1h": {
+     "tf": "1h",
+     "trades": 8,
+     "win_rate": 12.5,
+     "expectancy": 0.5262,
+     "total_r": 4.21,
+     "profit_factor": 1.551,
+     "max_dd": 7.64
+    },
+    "LTCUSDT_1h": {
+     "tf": "1h",
+     "trades": 12,
+     "win_rate": 25.0,
+     "expectancy": 2.6433,
+     "total_r": 31.72,
+     "profit_factor": 4.208,
+     "max_dd": 7.7
+    },
+    "SOLUSDT_1h": {
+     "tf": "1h",
+     "trades": 11,
+     "win_rate": 9.09,
+     "expectancy": 2.5737,
+     "total_r": 28.31,
+     "profit_factor": 3.558,
+     "max_dd": 11.07
+    },
+    "XRPUSDT_1h": {
+     "tf": "1h",
+     "trades": 12,
+     "win_rate": 25.0,
+     "expectancy": 6.3047,
+     "total_r": 75.66,
+     "profit_factor": 8.533,
+     "max_dd": 10.04
+    },
+    "CL_F_1h": {
+     "tf": "1h",
+     "trades": 83,
+     "win_rate": 13.25,
+     "expectancy": -0.4333,
+     "total_r": -35.96,
+     "profit_factor": 0.515,
+     "max_dd": 44.91
+    },
+    "ES_F_1h": {
+     "tf": "1h",
+     "trades": 96,
+     "win_rate": 23.96,
+     "expectancy": 0.0318,
+     "total_r": 3.05,
+     "profit_factor": 1.04,
+     "max_dd": 13.01
+    },
+    "GC_F_1h": {
+     "tf": "1h",
+     "trades": 68,
+     "win_rate": 16.18,
+     "expectancy": 0.2369,
+     "total_r": 16.11,
+     "profit_factor": 1.291,
+     "max_dd": 14.54
+    },
+    "NQ_F_1h": {
+     "tf": "1h",
+     "trades": 89,
+     "win_rate": 19.1,
+     "expectancy": 0.1384,
+     "total_r": 12.32,
+     "profit_factor": 1.177,
+     "max_dd": 22.75
+    },
+    "EURUSD_X_1h": {
+     "tf": "1h",
+     "trades": 91,
+     "win_rate": 15.38,
+     "expectancy": -0.4093,
+     "total_r": -37.25,
+     "profit_factor": 0.567,
+     "max_dd": 38.68
+    },
+    "GBPUSD_X_1h": {
+     "tf": "1h",
+     "trades": 99,
+     "win_rate": 18.18,
+     "expectancy": -0.1584,
+     "total_r": -15.68,
+     "profit_factor": 0.821,
+     "max_dd": 30.35
+    },
+    "ADAUSDT_4h": {
+     "tf": "4h",
+     "trades": 10,
+     "win_rate": 0.0,
+     "expectancy": -1.0409,
+     "total_r": -10.41,
+     "profit_factor": 0.0,
+     "max_dd": 10.41
+    },
+    "AVAXUSDT_4h": {
+     "tf": "4h",
+     "trades": 6,
+     "win_rate": 0.0,
+     "expectancy": -1.0417,
+     "total_r": -6.25,
+     "profit_factor": 0.0,
+     "max_dd": 6.25
+    },
+    "BNBUSDT_4h": {
+     "tf": "4h",
+     "trades": 7,
+     "win_rate": 28.57,
+     "expectancy": 0.3063,
+     "total_r": 2.14,
+     "profit_factor": 1.402,
+     "max_dd": 4.27
+    },
+    "BTCUSDT_4h": {
+     "tf": "4h",
+     "trades": 9,
+     "win_rate": 11.11,
+     "expectancy": 0.1995,
+     "total_r": 1.8,
+     "profit_factor": 1.21,
+     "max_dd": 6.48
+    },
+    "DOGEUSDT_4h": {
+     "tf": "4h",
+     "trades": 7,
+     "win_rate": 14.29,
+     "expectancy": -0.8336,
+     "total_r": -5.83,
+     "profit_factor": 0.069,
+     "max_dd": 5.83
+    },
+    "ETHUSDT_4h": {
+     "tf": "4h",
+     "trades": 9,
+     "win_rate": 0.0,
+     "expectancy": -1.0502,
+     "total_r": -9.45,
+     "profit_factor": 0.0,
+     "max_dd": 9.45
+    },
+    "LINKUSDT_4h": {
+     "tf": "4h",
+     "trades": 7,
+     "win_rate": 0.0,
+     "expectancy": -1.0471,
+     "total_r": -7.33,
+     "profit_factor": 0.0,
+     "max_dd": 7.33
+    },
+    "LTCUSDT_4h": {
+     "tf": "4h",
+     "trades": 5,
+     "win_rate": 20.0,
+     "expectancy": -0.7671,
+     "total_r": -3.84,
+     "profit_factor": 0.08,
+     "max_dd": 3.84
+    },
+    "SOLUSDT_4h": {
+     "tf": "4h",
+     "trades": 7,
+     "win_rate": 14.29,
+     "expectancy": -0.7324,
+     "total_r": -5.13,
+     "profit_factor": 0.183,
+     "max_dd": 6.27
+    },
+    "XRPUSDT_4h": {
+     "tf": "4h",
+     "trades": 10,
+     "win_rate": 10.0,
+     "expectancy": -0.7951,
+     "total_r": -7.95,
+     "profit_factor": 0.152,
+     "max_dd": 7.95
+    },
+    "CL_F_4h": {
+     "tf": "4h",
+     "trades": 8,
+     "win_rate": 12.5,
+     "expectancy": 0.3372,
+     "total_r": 2.7,
+     "profit_factor": 1.377,
+     "max_dd": 6.12
+    },
+    "ES_F_4h": {
+     "tf": "4h",
+     "trades": 13,
+     "win_rate": 0.0,
+     "expectancy": -1.0154,
+     "total_r": -13.2,
+     "profit_factor": 0.0,
+     "max_dd": 13.2
+    },
+    "GC_F_4h": {
+     "tf": "4h",
+     "trades": 4,
+     "win_rate": 0.0,
+     "expectancy": -1.3607,
+     "total_r": -5.44,
+     "profit_factor": 0.0,
+     "max_dd": 5.44
+    },
+    "NQ_F_4h": {
+     "tf": "4h",
+     "trades": 8,
+     "win_rate": 12.5,
+     "expectancy": -0.8288,
+     "total_r": -6.63,
+     "profit_factor": 0.056,
+     "max_dd": 7.02
+    },
+    "EURUSD_X_4h": {
+     "tf": "4h",
+     "trades": 11,
+     "win_rate": 9.09,
+     "expectancy": -0.4254,
+     "total_r": -4.68,
+     "profit_factor": 0.574,
+     "max_dd": 5.86
+    },
+    "GBPUSD_X_4h": {
+     "tf": "4h",
+     "trades": 12,
+     "win_rate": 41.67,
+     "expectancy": 0.8279,
+     "total_r": 9.94,
+     "profit_factor": 2.353,
+     "max_dd": 4.21
+    },
+    "ADAUSDT_5m": {
+     "tf": "5m",
+     "trades": 26,
+     "win_rate": 11.54,
+     "expectancy": -0.4848,
+     "total_r": -12.61,
+     "profit_factor": 0.569,
+     "max_dd": 19.77
+    },
+    "AVAXUSDT_5m": {
+     "tf": "5m",
+     "trades": 26,
+     "win_rate": 15.38,
+     "expectancy": -0.8717,
+     "total_r": -22.66,
+     "profit_factor": 0.203,
+     "max_dd": 22.66
+    },
+    "BNBUSDT_5m": {
+     "tf": "5m",
+     "trades": 60,
+     "win_rate": 15.0,
+     "expectancy": -0.0251,
+     "total_r": -1.51,
+     "profit_factor": 0.979,
+     "max_dd": 28.72
+    },
+    "BTCUSDT_5m": {
+     "tf": "5m",
+     "trades": 73,
+     "win_rate": 20.55,
+     "expectancy": -0.3927,
+     "total_r": -28.67,
+     "profit_factor": 0.645,
+     "max_dd": 28.68
+    },
+    "DOGEUSDT_5m": {
+     "tf": "5m",
+     "trades": 29,
+     "win_rate": 6.9,
+     "expectancy": -0.9374,
+     "total_r": -27.18,
+     "profit_factor": 0.153,
+     "max_dd": 27.18
+    },
+    "ETHUSDT_5m": {
+     "tf": "5m",
+     "trades": 76,
+     "win_rate": 22.37,
+     "expectancy": -0.0947,
+     "total_r": -7.2,
+     "profit_factor": 0.911,
+     "max_dd": 26.54
+    },
+    "LINKUSDT_5m": {
+     "tf": "5m",
+     "trades": 31,
+     "win_rate": 16.13,
+     "expectancy": -0.602,
+     "total_r": -18.66,
+     "profit_factor": 0.446,
+     "max_dd": 27.01
+    },
+    "LTCUSDT_5m": {
+     "tf": "5m",
+     "trades": 23,
+     "win_rate": 21.74,
+     "expectancy": 0.494,
+     "total_r": 11.36,
+     "profit_factor": 1.527,
+     "max_dd": 9.35
+    },
+    "SOLUSDT_5m": {
+     "tf": "5m",
+     "trades": 80,
+     "win_rate": 16.25,
+     "expectancy": -0.4021,
+     "total_r": -32.17,
+     "profit_factor": 0.638,
+     "max_dd": 32.17
+    },
+    "XRPUSDT_5m": {
+     "tf": "5m",
+     "trades": 23,
+     "win_rate": 8.7,
+     "expectancy": -0.8596,
+     "total_r": -19.77,
+     "profit_factor": 0.237,
+     "max_dd": 19.77
+    },
+    "CL_F_5m": {
+     "tf": "5m",
+     "trades": 40,
+     "win_rate": 22.5,
+     "expectancy": 0.1239,
+     "total_r": 4.96,
+     "profit_factor": 1.16,
+     "max_dd": 13.71
+    },
+    "ES_F_5m": {
+     "tf": "5m",
+     "trades": 65,
+     "win_rate": 26.15,
+     "expectancy": 0.7668,
+     "total_r": 49.84,
+     "profit_factor": 2.015,
+     "max_dd": 16.5
+    },
+    "GC_F_5m": {
+     "tf": "5m",
+     "trades": 38,
+     "win_rate": 26.32,
+     "expectancy": 0.3842,
+     "total_r": 14.6,
+     "profit_factor": 1.542,
+     "max_dd": 12.33
+    },
+    "NQ_F_5m": {
+     "tf": "5m",
+     "trades": 60,
+     "win_rate": 25.0,
+     "expectancy": 0.7997,
+     "total_r": 47.98,
+     "profit_factor": 2.13,
+     "max_dd": 7.75
+    },
+    "EURUSD_X_5m": {
+     "tf": "5m",
+     "trades": 47,
+     "win_rate": 34.04,
+     "expectancy": 0.2594,
+     "total_r": 12.19,
+     "profit_factor": 1.3,
+     "max_dd": 13.05
+    },
+    "GBPUSD_X_5m": {
+     "tf": "5m",
+     "trades": 52,
+     "win_rate": 26.92,
+     "expectancy": 0.3891,
+     "total_r": 20.23,
+     "profit_factor": 1.413,
+     "max_dd": 19.5
+    }
+   },
+   "datasets_traded": 68,
+   "passed": false,
+   "top": [
+    {
+     "id": 18192,
+     "params": {
+      "n": 55,
+      "exit_n": 20,
+      "stop_mode": "atr1.0",
+      "trend": "off",
+      "session": "ny_am",
+      "eod": false,
+      "buffer": 0.25,
+      "max_hold": 96
+     },
+     "sim": {
+      "max_hold": 96,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 1512,
+      "win_rate": 21.3,
+      "expectancy": 0.3719,
+      "total_r": 562.21,
+      "profit_factor": 1.412,
+      "max_dd": 738.71,
+      "avg_win": 5.985,
+      "avg_loss": -1.147
+     },
+     "test": {
+      "trades": 588,
+      "win_rate": 18.54,
+      "expectancy": -0.126,
+      "total_r": -74.02,
+      "profit_factor": 0.864,
+      "max_dd": 344.96,
+      "avg_win": 4.307,
+      "avg_loss": -1.135
+     },
+     "all": {
+      "trades": 2100,
+      "win_rate": 20.52,
+      "expectancy": 0.2325,
+      "total_r": 488.19,
+      "profit_factor": 1.256,
+      "max_dd": 863.15,
+      "avg_win": 5.561,
+      "avg_loss": -1.144
+     },
+     "positive_datasets_pct": 57.4,
+     "score": 0.607,
+     "datasets_traded": 68
+    },
+    {
+     "id": 17999,
+     "params": {
+      "n": 55,
+      "exit_n": 10,
+      "stop_mode": "atr1.0",
+      "trend": "off",
+      "session": "ny_am",
+      "eod": false,
+      "buffer": 0.25,
+      "max_hold": 48
+     },
+     "sim": {
+      "max_hold": 48,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 1527,
+      "win_rate": 24.69,
+      "expectancy": 0.3063,
+      "total_r": 467.76,
+      "profit_factor": 1.366,
+      "max_dd": 663.95,
+      "avg_win": 4.633,
+      "avg_loss": -1.112
+     },
+     "test": {
+      "trades": 594,
+      "win_rate": 22.05,
+      "expectancy": -0.133,
+      "total_r": -78.95,
+      "profit_factor": 0.847,
+      "max_dd": 314.48,
+      "avg_win": 3.34,
+      "avg_loss": -1.115
+     },
+     "all": {
+      "trades": 2121,
+      "win_rate": 23.95,
+      "expectancy": 0.1833,
+      "total_r": 388.74,
+      "profit_factor": 1.217,
+      "max_dd": 794.7,
+      "avg_win": 4.299,
+      "avg_loss": -1.113
+     },
+     "positive_datasets_pct": 57.4,
+     "score": 0.5002,
+     "datasets_traded": 68
+    },
+    {
+     "id": 18191,
+     "params": {
+      "n": 55,
+      "exit_n": 20,
+      "stop_mode": "atr1.0",
+      "trend": "off",
+      "session": "ny_am",
+      "eod": false,
+      "buffer": 0.25,
+      "max_hold": 48
+     },
+     "sim": {
+      "max_hold": 48,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 1520,
+      "win_rate": 22.24,
+      "expectancy": 0.3148,
+      "total_r": 478.5,
+      "profit_factor": 1.351,
+      "max_dd": 699.83,
+      "avg_win": 5.447,
+      "avg_loss": -1.153
+     },
+     "test": {
+      "trades": 590,
+      "win_rate": 19.15,
+      "expectancy": -0.1637,
+      "total_r": -96.54,
+      "profit_factor": 0.822,
+      "max_dd": 339.74,
+      "avg_win": 3.947,
+      "avg_loss": -1.137
+     },
+     "all": {
+      "trades": 2110,
+      "win_rate": 21.37,
+      "expectancy": 0.181,
+      "total_r": 381.95,
+      "profit_factor": 1.2,
+      "max_dd": 829.83,
+      "avg_win": 5.071,
+      "avg_loss": -1.148
+     },
+     "positive_datasets_pct": 54.4,
+     "score": 0.4992,
+     "datasets_traded": 68
+    },
+    {
+     "id": 18185,
+     "params": {
+      "n": 55,
+      "exit_n": 20,
+      "stop_mode": "atr1.0",
+      "trend": "off",
+      "session": "ny_am",
+      "eod": true,
+      "buffer": 0.25,
+      "max_hold": 48
+     },
+     "sim": {
+      "max_hold": 48,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 1571,
+      "win_rate": 31.25,
+      "expectancy": 0.1675,
+      "total_r": 263.07,
+      "profit_factor": 1.227,
+      "max_dd": 557.65,
+      "avg_win": 2.897,
+      "avg_loss": -1.073
+     },
+     "test": {
+      "trades": 603,
+      "win_rate": 27.2,
+      "expectancy": -0.0702,
+      "total_r": -42.33,
+      "profit_factor": 0.912,
+      "max_dd": 270.44,
+      "avg_win": 2.683,
+      "avg_loss": -1.099
+     },
+     "all": {
+      "trades": 2174,
+      "win_rate": 30.13,
+      "expectancy": 0.1015,
+      "total_r": 220.78,
+      "profit_factor": 1.134,
+      "max_dd": 649.08,
+      "avg_win": 2.843,
+      "avg_loss": -1.081
+     },
+     "positive_datasets_pct": 54.4,
+     "score": 0.2658,
+     "datasets_traded": 68
+    },
+    {
+     "id": 18186,
+     "params": {
+      "n": 55,
+      "exit_n": 20,
+      "stop_mode": "atr1.0",
+      "trend": "off",
+      "session": "ny_am",
+      "eod": true,
+      "buffer": 0.25,
+      "max_hold": 96
+     },
+     "sim": {
+      "max_hold": 96,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 1571,
+      "win_rate": 31.13,
+      "expectancy": 0.1656,
+      "total_r": 260.2,
+      "profit_factor": 1.224,
+      "max_dd": 567.05,
+      "avg_win": 2.905,
+      "avg_loss": -1.073
+     },
+     "test": {
+      "trades": 603,
+      "win_rate": 27.2,
+      "expectancy": -0.0488,
+      "total_r": -29.45,
+      "profit_factor": 0.939,
+      "max_dd": 266.54,
+      "avg_win": 2.761,
+      "avg_loss": -1.099
+     },
+     "all": {
+      "trades": 2174,
+      "win_rate": 30.04,
+      "expectancy": 0.1061,
+      "total_r": 230.78,
+      "profit_factor": 1.14,
+      "max_dd": 655.17,
+      "avg_win": 2.869,
+      "avg_loss": -1.08
+     },
+     "positive_datasets_pct": 54.4,
+     "score": 0.2627,
+     "datasets_traded": 68
+    }
+   ]
+  },
+  "ema_stack_atr_trail": {
+   "mode": "ema_stack_atr_trail",
+   "timeframe": "15m",
+   "params": {
+    "ema_fast": 10,
+    "ema_mid": 100,
+    "stop_atr": 1.5,
+    "trail_atr": 0.0,
+    "trail_after": 0.0,
+    "target": "none",
+    "session": "ny_am",
+    "max_hold": 96
+   },
+   "sim": {
+    "max_hold": 96,
+    "trail_atr": 0.0,
+    "trail_after_r": 0.0,
+    "max_trades_day": 0
+   },
+   "train": {
+    "trades": 2280,
+    "win_rate": 21.49,
+    "expectancy": 0.0207,
+    "total_r": 47.15,
+    "profit_factor": 1.023,
+    "max_dd": 914.15,
+    "avg_win": 4.29,
+    "avg_loss": -1.148
+   },
+   "test": {
+    "trades": 1014,
+    "win_rate": 24.26,
+    "expectancy": 0.2004,
+    "total_r": 203.22,
+    "profit_factor": 1.239,
+    "max_dd": 448.37,
+    "avg_win": 4.278,
+    "avg_loss": -1.106
+   },
+   "all": {
+    "trades": 3294,
+    "win_rate": 22.34,
+    "expectancy": 0.076,
+    "total_r": 250.37,
+    "profit_factor": 1.086,
+    "max_dd": 1057.41,
+    "avg_win": 4.286,
+    "avg_loss": -1.135
+   },
+   "positive_datasets_pct": 45.6,
+   "datasets": {
+    "ADAUSDT_15m": {
+     "tf": "15m",
+     "trades": 70,
+     "win_rate": 21.43,
+     "expectancy": 0.0601,
+     "total_r": 4.21,
+     "profit_factor": 1.069,
+     "max_dd": 14.88
+    },
+    "AVAXUSDT_15m": {
+     "tf": "15m",
+     "trades": 64,
+     "win_rate": 14.06,
+     "expectancy": -0.2382,
+     "total_r": -15.25,
+     "profit_factor": 0.752,
+     "max_dd": 30.04
+    },
+    "BNBUSDT_15m": {
+     "tf": "15m",
+     "trades": 66,
+     "win_rate": 28.79,
+     "expectancy": 0.3294,
+     "total_r": 21.74,
+     "profit_factor": 1.373,
+     "max_dd": 11.34
+    },
+    "BTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 67,
+     "win_rate": 25.37,
+     "expectancy": 0.7608,
+     "total_r": 50.97,
+     "profit_factor": 1.867,
+     "max_dd": 19.06
+    },
+    "DOGEUSDT_15m": {
+     "tf": "15m",
+     "trades": 65,
+     "win_rate": 27.69,
+     "expectancy": 0.9492,
+     "total_r": 61.7,
+     "profit_factor": 2.153,
+     "max_dd": 13.16
+    },
+    "ETHUSDT_15m": {
+     "tf": "15m",
+     "trades": 68,
+     "win_rate": 20.59,
+     "expectancy": 0.6797,
+     "total_r": 46.22,
+     "profit_factor": 1.723,
+     "max_dd": 19.53
+    },
+    "LINKUSDT_15m": {
+     "tf": "15m",
+     "trades": 73,
+     "win_rate": 21.92,
+     "expectancy": 0.0014,
+     "total_r": 0.1,
+     "profit_factor": 1.002,
+     "max_dd": 26.3
+    },
+    "LTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 78,
+     "win_rate": 21.79,
+     "expectancy": 0.4998,
+     "total_r": 38.98,
+     "profit_factor": 1.561,
+     "max_dd": 26.22
+    },
+    "SOLUSDT_15m": {
+     "tf": "15m",
+     "trades": 66,
+     "win_rate": 28.79,
+     "expectancy": 0.4145,
+     "total_r": 27.36,
+     "profit_factor": 1.503,
+     "max_dd": 13.9
+    },
+    "XRPUSDT_15m": {
+     "tf": "15m",
+     "trades": 64,
+     "win_rate": 21.88,
+     "expectancy": 0.1153,
+     "total_r": 7.38,
+     "profit_factor": 1.134,
+     "max_dd": 14.09
+    },
+    "CL_F_15m": {
+     "tf": "15m",
+     "trades": 27,
+     "win_rate": 25.93,
+     "expectancy": -0.1297,
+     "total_r": -3.5,
+     "profit_factor": 0.83,
+     "max_dd": 11.26
+    },
+    "ES_F_15m": {
+     "tf": "15m",
+     "trades": 37,
+     "win_rate": 24.32,
+     "expectancy": 0.2736,
+     "total_r": 10.12,
+     "profit_factor": 1.298,
+     "max_dd": 16.98
+    },
+    "GC_F_15m": {
+     "tf": "15m",
+     "trades": 32,
+     "win_rate": 25.0,
+     "expectancy": 0.3997,
+     "total_r": 12.79,
+     "profit_factor": 1.501,
+     "max_dd": 5.05
+    },
+    "NQ_F_15m": {
+     "tf": "15m",
+     "trades": 37,
+     "win_rate": 24.32,
+     "expectancy": -0.1774,
+     "total_r": -6.56,
+     "profit_factor": 0.805,
+     "max_dd": 16.69
+    },
+    "EURUSD_X_15m": {
+     "tf": "15m",
+     "trades": 30,
+     "win_rate": 23.33,
+     "expectancy": -0.0935,
+     "total_r": -2.8,
+     "profit_factor": 0.903,
+     "max_dd": 18.81
+    },
+    "GBPUSD_X_15m": {
+     "tf": "15m",
+     "trades": 35,
+     "win_rate": 22.86,
+     "expectancy": -0.0833,
+     "total_r": -2.91,
+     "profit_factor": 0.908,
+     "max_dd": 18.6
+    },
+    "CL_F_1d": {
+     "tf": "1d",
+     "trades": 2,
+     "win_rate": 0.0,
+     "expectancy": -1.0089,
+     "total_r": -2.02,
+     "profit_factor": 0.0,
+     "max_dd": 2.02
+    },
+    "ES_F_1d": {
+     "tf": "1d",
+     "trades": 6,
+     "win_rate": 0.0,
+     "expectancy": -1.0292,
+     "total_r": -6.18,
+     "profit_factor": 0.0,
+     "max_dd": 6.18
+    },
+    "GC_F_1d": {
+     "tf": "1d",
+     "trades": 4,
+     "win_rate": 75.0,
+     "expectancy": 8.5084,
+     "total_r": 34.03,
+     "profit_factor": 34.997,
+     "max_dd": 1.0
+    },
+    "NQ_F_1d": {
+     "tf": "1d",
+     "trades": 6,
+     "win_rate": 16.67,
+     "expectancy": -0.2028,
+     "total_r": -1.22,
+     "profit_factor": 0.757,
+     "max_dd": 4.0
+    },
+    "ADAUSDT_1h": {
+     "tf": "1h",
+     "trades": 16,
+     "win_rate": 31.25,
+     "expectancy": 0.2291,
+     "total_r": 3.67,
+     "profit_factor": 1.339,
+     "max_dd": 5.47
+    },
+    "AVAXUSDT_1h": {
+     "tf": "1h",
+     "trades": 18,
+     "win_rate": 11.11,
+     "expectancy": -0.7266,
+     "total_r": -13.08,
+     "profit_factor": 0.234,
+     "max_dd": 13.08
+    },
+    "BNBUSDT_1h": {
+     "tf": "1h",
+     "trades": 21,
+     "win_rate": 23.81,
+     "expectancy": 0.0187,
+     "total_r": 0.39,
+     "profit_factor": 1.022,
+     "max_dd": 10.1
+    },
+    "BTCUSDT_1h": {
+     "tf": "1h",
+     "trades": 22,
+     "win_rate": 13.64,
+     "expectancy": -0.7486,
+     "total_r": -16.47,
+     "profit_factor": 0.219,
+     "max_dd": 16.55
+    },
+    "DOGEUSDT_1h": {
+     "tf": "1h",
+     "trades": 17,
+     "win_rate": 23.53,
+     "expectancy": 0.1949,
+     "total_r": 3.31,
+     "profit_factor": 1.237,
+     "max_dd": 6.81
+    },
+    "ETHUSDT_1h": {
+     "tf": "1h",
+     "trades": 18,
+     "win_rate": 16.67,
+     "expectancy": -0.3911,
+     "total_r": -7.04,
+     "profit_factor": 0.57,
+     "max_dd": 8.89
+    },
+    "LINKUSDT_1h": {
+     "tf": "1h",
+     "trades": 23,
+     "win_rate": 21.74,
+     "expectancy": -0.0143,
+     "total_r": -0.33,
+     "profit_factor": 0.983,
+     "max_dd": 7.32
+    },
+    "LTCUSDT_1h": {
+     "tf": "1h",
+     "trades": 17,
+     "win_rate": 29.41,
+     "expectancy": 0.5386,
+     "total_r": 9.16,
+     "profit_factor": 1.705,
+     "max_dd": 4.31
+    },
+    "SOLUSDT_1h": {
+     "tf": "1h",
+     "trades": 20,
+     "win_rate": 30.0,
+     "expectancy": 0.0456,
+     "total_r": 0.91,
+     "profit_factor": 1.06,
+     "max_dd": 7.6
+    },
+    "XRPUSDT_1h": {
+     "tf": "1h",
+     "trades": 15,
+     "win_rate": 33.33,
+     "expectancy": -0.0296,
+     "total_r": -0.44,
+     "profit_factor": 0.959,
+     "max_dd": 6.48
+    },
+    "CL_F_1h": {
+     "tf": "1h",
+     "trades": 132,
+     "win_rate": 16.67,
+     "expectancy": 0.0038,
+     "total_r": 0.5,
+     "profit_factor": 1.004,
+     "max_dd": 25.77
+    },
+    "ES_F_1h": {
+     "tf": "1h",
+     "trades": 147,
+     "win_rate": 15.65,
+     "expectancy": -0.3007,
+     "total_r": -44.2,
+     "profit_factor": 0.656,
+     "max_dd": 48.67
+    },
+    "GC_F_1h": {
+     "tf": "1h",
+     "trades": 119,
+     "win_rate": 23.53,
+     "expectancy": 0.7114,
+     "total_r": 84.65,
+     "profit_factor": 1.907,
+     "max_dd": 14.19
+    },
+    "NQ_F_1h": {
+     "tf": "1h",
+     "trades": 132,
+     "win_rate": 18.18,
+     "expectancy": -0.0283,
+     "total_r": -3.74,
+     "profit_factor": 0.966,
+     "max_dd": 21.9
+    },
+    "EURUSD_X_1h": {
+     "tf": "1h",
+     "trades": 146,
+     "win_rate": 19.86,
+     "expectancy": -0.0144,
+     "total_r": -2.11,
+     "profit_factor": 0.984,
+     "max_dd": 40.13
+    },
+    "GBPUSD_X_1h": {
+     "tf": "1h",
+     "trades": 158,
+     "win_rate": 18.35,
+     "expectancy": -0.0423,
+     "total_r": -6.68,
+     "profit_factor": 0.952,
+     "max_dd": 34.23
+    },
+    "ADAUSDT_4h": {
+     "tf": "4h",
+     "trades": 11,
+     "win_rate": 18.18,
+     "expectancy": -0.2002,
+     "total_r": -2.2,
+     "profit_factor": 0.763,
+     "max_dd": 9.29
+    },
+    "AVAXUSDT_4h": {
+     "tf": "4h",
+     "trades": 11,
+     "win_rate": 27.27,
+     "expectancy": 0.0725,
+     "total_r": 0.8,
+     "profit_factor": 1.096,
+     "max_dd": 8.29
+    },
+    "BNBUSDT_4h": {
+     "tf": "4h",
+     "trades": 13,
+     "win_rate": 30.77,
+     "expectancy": 0.804,
+     "total_r": 10.45,
+     "profit_factor": 2.102,
+     "max_dd": 6.33
+    },
+    "BTCUSDT_4h": {
+     "tf": "4h",
+     "trades": 20,
+     "win_rate": 10.0,
+     "expectancy": -0.4324,
+     "total_r": -8.65,
+     "profit_factor": 0.545,
+     "max_dd": 8.65
+    },
+    "DOGEUSDT_4h": {
+     "tf": "4h",
+     "trades": 10,
+     "win_rate": 20.0,
+     "expectancy": -0.1819,
+     "total_r": -1.82,
+     "profit_factor": 0.781,
+     "max_dd": 8.29
+    },
+    "ETHUSDT_4h": {
+     "tf": "4h",
+     "trades": 14,
+     "win_rate": 14.29,
+     "expectancy": -0.6478,
+     "total_r": -9.07,
+     "profit_factor": 0.272,
+     "max_dd": 11.06
+    },
+    "LINKUSDT_4h": {
+     "tf": "4h",
+     "trades": 12,
+     "win_rate": 25.0,
+     "expectancy": -0.1736,
+     "total_r": -2.08,
+     "profit_factor": 0.776,
+     "max_dd": 7.67
+    },
+    "LTCUSDT_4h": {
+     "tf": "4h",
+     "trades": 16,
+     "win_rate": 12.5,
+     "expectancy": -0.477,
+     "total_r": -7.63,
+     "profit_factor": 0.474,
+     "max_dd": 8.29
+    },
+    "SOLUSDT_4h": {
+     "tf": "4h",
+     "trades": 13,
+     "win_rate": 30.77,
+     "expectancy": -0.0644,
+     "total_r": -0.84,
+     "profit_factor": 0.91,
+     "max_dd": 5.3
+    },
+    "XRPUSDT_4h": {
+     "tf": "4h",
+     "trades": 15,
+     "win_rate": 13.33,
+     "expectancy": -0.7455,
+     "total_r": -11.18,
+     "profit_factor": 0.169,
+     "max_dd": 12.41
+    },
+    "CL_F_4h": {
+     "tf": "4h",
+     "trades": 20,
+     "win_rate": 25.0,
+     "expectancy": -0.0612,
+     "total_r": -1.22,
+     "profit_factor": 0.92,
+     "max_dd": 5.11
+    },
+    "ES_F_4h": {
+     "tf": "4h",
+     "trades": 23,
+     "win_rate": 26.09,
+     "expectancy": -0.2814,
+     "total_r": -6.47,
+     "profit_factor": 0.625,
+     "max_dd": 12.22
+    },
+    "GC_F_4h": {
+     "tf": "4h",
+     "trades": 11,
+     "win_rate": 54.55,
+     "expectancy": 2.747,
+     "total_r": 30.22,
+     "profit_factor": 7.022,
+     "max_dd": 2.01
+    },
+    "NQ_F_4h": {
+     "tf": "4h",
+     "trades": 21,
+     "win_rate": 4.76,
+     "expectancy": -0.9395,
+     "total_r": -19.73,
+     "profit_factor": 0.025,
+     "max_dd": 19.73
+    },
+    "EURUSD_X_4h": {
+     "tf": "4h",
+     "trades": 14,
+     "win_rate": 42.86,
+     "expectancy": 0.7701,
+     "total_r": 10.78,
+     "profit_factor": 2.171,
+     "max_dd": 4.14
+    },
+    "GBPUSD_X_4h": {
+     "tf": "4h",
+     "trades": 15,
+     "win_rate": 40.0,
+     "expectancy": 0.8288,
+     "total_r": 12.43,
+     "profit_factor": 2.337,
+     "max_dd": 6.2
+    },
+    "ADAUSDT_5m": {
+     "tf": "5m",
+     "trades": 42,
+     "win_rate": 19.05,
+     "expectancy": -0.0024,
+     "total_r": -0.1,
+     "profit_factor": 0.997,
+     "max_dd": 17.68
+    },
+    "AVAXUSDT_5m": {
+     "tf": "5m",
+     "trades": 39,
+     "win_rate": 17.95,
+     "expectancy": -0.3645,
+     "total_r": -14.21,
+     "profit_factor": 0.63,
+     "max_dd": 16.6
+    },
+    "BNBUSDT_5m": {
+     "tf": "5m",
+     "trades": 108,
+     "win_rate": 26.85,
+     "expectancy": 0.1311,
+     "total_r": 14.16,
+     "profit_factor": 1.136,
+     "max_dd": 26.06
+    },
+    "BTCUSDT_5m": {
+     "tf": "5m",
+     "trades": 121,
+     "win_rate": 21.49,
+     "expectancy": -0.1507,
+     "total_r": -18.24,
+     "profit_factor": 0.852,
+     "max_dd": 34.73
+    },
+    "DOGEUSDT_5m": {
+     "tf": "5m",
+     "trades": 38,
+     "win_rate": 15.79,
+     "expectancy": 0.2273,
+     "total_r": 8.64,
+     "profit_factor": 1.224,
+     "max_dd": 19.27
+    },
+    "ETHUSDT_5m": {
+     "tf": "5m",
+     "trades": 112,
+     "win_rate": 18.75,
+     "expectancy": -0.1177,
+     "total_r": -13.18,
+     "profit_factor": 0.885,
+     "max_dd": 36.94
+    },
+    "LINKUSDT_5m": {
+     "tf": "5m",
+     "trades": 42,
+     "win_rate": 19.05,
+     "expectancy": -0.0621,
+     "total_r": -2.61,
+     "profit_factor": 0.934,
+     "max_dd": 18.13
+    },
+    "LTCUSDT_5m": {
+     "tf": "5m",
+     "trades": 35,
+     "win_rate": 25.71,
+     "expectancy": 0.0381,
+     "total_r": 1.33,
+     "profit_factor": 1.043,
+     "max_dd": 9.43
+    },
+    "SOLUSDT_5m": {
+     "tf": "5m",
+     "trades": 108,
+     "win_rate": 24.07,
+     "expectancy": -0.0441,
+     "total_r": -4.76,
+     "profit_factor": 0.952,
+     "max_dd": 34.72
+    },
+    "XRPUSDT_5m": {
+     "tf": "5m",
+     "trades": 44,
+     "win_rate": 15.91,
+     "expectancy": -0.2835,
+     "total_r": -12.48,
+     "profit_factor": 0.71,
+     "max_dd": 28.38
+    },
+    "CL_F_5m": {
+     "tf": "5m",
+     "trades": 65,
+     "win_rate": 27.69,
+     "expectancy": 0.1242,
+     "total_r": 8.07,
+     "profit_factor": 1.163,
+     "max_dd": 9.71
+    },
+    "ES_F_5m": {
+     "tf": "5m",
+     "trades": 74,
+     "win_rate": 27.03,
+     "expectancy": 0.0446,
+     "total_r": 3.3,
+     "profit_factor": 1.051,
+     "max_dd": 18.84
+    },
+    "GC_F_5m": {
+     "tf": "5m",
+     "trades": 64,
+     "win_rate": 32.81,
+     "expectancy": 0.4155,
+     "total_r": 26.59,
+     "profit_factor": 1.573,
+     "max_dd": 10.56
+    },
+    "NQ_F_5m": {
+     "tf": "5m",
+     "trades": 74,
+     "win_rate": 25.68,
+     "expectancy": 0.2116,
+     "total_r": 15.66,
+     "profit_factor": 1.244,
+     "max_dd": 13.98
+    },
+    "EURUSD_X_5m": {
+     "tf": "5m",
+     "trades": 80,
+     "win_rate": 26.25,
+     "expectancy": -0.2511,
+     "total_r": -20.09,
+     "profit_factor": 0.744,
+     "max_dd": 38.08
+    },
+    "GBPUSD_X_5m": {
+     "tf": "5m",
+     "trades": 91,
+     "win_rate": 28.57,
+     "expectancy": -0.2105,
+     "total_r": -19.16,
+     "profit_factor": 0.769,
+     "max_dd": 28.7
+    }
+   },
+   "datasets_traded": 68,
+   "passed": true,
+   "top": [
+    {
+     "id": 14260,
+     "params": {
+      "ema_fast": 10,
+      "ema_mid": 100,
+      "stop_atr": 1.5,
+      "trail_atr": 0.0,
+      "trail_after": 0.0,
+      "target": "none",
+      "session": "ny_am",
+      "max_hold": 96
+     },
+     "sim": {
+      "max_hold": 96,
+      "trail_atr": 0.0,
+      "trail_after_r": 0.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 2280,
+      "win_rate": 21.49,
+      "expectancy": 0.0207,
+      "total_r": 47.15,
+      "profit_factor": 1.023,
+      "max_dd": 914.15,
+      "avg_win": 4.29,
+      "avg_loss": -1.148
+     },
+     "test": {
+      "trades": 1014,
+      "win_rate": 24.26,
+      "expectancy": 0.2004,
+      "total_r": 203.22,
+      "profit_factor": 1.239,
+      "max_dd": 448.37,
+      "avg_win": 4.278,
+      "avg_loss": -1.106
+     },
+     "all": {
+      "trades": 3294,
+      "win_rate": 22.34,
+      "expectancy": 0.076,
+      "total_r": 250.37,
+      "profit_factor": 1.086,
+      "max_dd": 1057.41,
+      "avg_win": 4.286,
+      "avg_loss": -1.135
+     },
+     "positive_datasets_pct": 45.6,
+     "score": 0.1571,
+     "datasets_traded": 68
+    },
+    {
+     "id": 14272,
+     "params": {
+      "ema_fast": 10,
+      "ema_mid": 100,
+      "stop_atr": 1.5,
+      "trail_atr": 0.0,
+      "trail_after": 1.0,
+      "target": "none",
+      "session": "ny_am",
+      "max_hold": 96
+     },
+     "sim": {
+      "max_hold": 96,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 2280,
+      "win_rate": 21.49,
+      "expectancy": 0.0207,
+      "total_r": 47.15,
+      "profit_factor": 1.023,
+      "max_dd": 914.15,
+      "avg_win": 4.29,
+      "avg_loss": -1.148
+     },
+     "test": {
+      "trades": 1014,
+      "win_rate": 24.26,
+      "expectancy": 0.2004,
+      "total_r": 203.22,
+      "profit_factor": 1.239,
+      "max_dd": 448.37,
+      "avg_win": 4.278,
+      "avg_loss": -1.106
+     },
+     "all": {
+      "trades": 3294,
+      "win_rate": 22.34,
+      "expectancy": 0.076,
+      "total_r": 250.37,
+      "profit_factor": 1.086,
+      "max_dd": 1057.41,
+      "avg_win": 4.286,
+      "avg_loss": -1.135
+     },
+     "positive_datasets_pct": 45.6,
+     "score": 0.1571,
+     "datasets_traded": 68
+    },
+    {
+     "id": 14380,
+     "params": {
+      "ema_fast": 10,
+      "ema_mid": 100,
+      "stop_atr": 2.0,
+      "trail_atr": 0.0,
+      "trail_after": 0.0,
+      "target": "none",
+      "session": "ny_am",
+      "max_hold": 96
+     },
+     "sim": {
+      "max_hold": 96,
+      "trail_atr": 0.0,
+      "trail_after_r": 0.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 2087,
+      "win_rate": 26.78,
+      "expectancy": 0.0165,
+      "total_r": 34.49,
+      "profit_factor": 1.021,
+      "max_dd": 739.91,
+      "avg_win": 3.071,
+      "avg_loss": -1.101
+     },
+     "test": {
+      "trades": 937,
+      "win_rate": 28.28,
+      "expectancy": 0.1354,
+      "total_r": 126.79,
+      "profit_factor": 1.178,
+      "max_dd": 362.18,
+      "avg_win": 3.168,
+      "avg_loss": -1.061
+     },
+     "all": {
+      "trades": 3024,
+      "win_rate": 27.25,
+      "expectancy": 0.0533,
+      "total_r": 161.33,
+      "profit_factor": 1.067,
+      "max_dd": 851.78,
+      "avg_win": 3.102,
+      "avg_loss": -1.089
+     },
+     "positive_datasets_pct": 44.1,
+     "score": 0.1216,
+     "datasets_traded": 68
+    },
+    {
+     "id": 13900,
+     "params": {
+      "ema_fast": 10,
+      "ema_mid": 50,
+      "stop_atr": 1.5,
+      "trail_atr": 0.0,
+      "trail_after": 0.0,
+      "target": "none",
+      "session": "ny_am",
+      "max_hold": 96
+     },
+     "sim": {
+      "max_hold": 96,
+      "trail_atr": 0.0,
+      "trail_after_r": 0.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 2426,
+      "win_rate": 20.69,
+      "expectancy": 0.0061,
+      "total_r": 14.71,
+      "profit_factor": 1.007,
+      "max_dd": 1003.16,
+      "avg_win": 4.423,
+      "avg_loss": -1.146
+     },
+     "test": {
+      "trades": 1078,
+      "win_rate": 24.03,
+      "expectancy": 0.1731,
+      "total_r": 186.61,
+      "profit_factor": 1.206,
+      "max_dd": 460.39,
+      "avg_win": 4.225,
+      "avg_loss": -1.108
+     },
+     "all": {
+      "trades": 3504,
+      "win_rate": 21.72,
+      "expectancy": 0.0574,
+      "total_r": 201.36,
+      "profit_factor": 1.065,
+      "max_dd": 1150.67,
+      "avg_win": 4.355,
+      "avg_loss": -1.135
+     },
+     "positive_datasets_pct": 45.6,
+     "score": 0.0443,
+     "datasets_traded": 68
+    },
+    {
+     "id": 13912,
+     "params": {
+      "ema_fast": 10,
+      "ema_mid": 50,
+      "stop_atr": 1.5,
+      "trail_atr": 0.0,
+      "trail_after": 1.0,
+      "target": "none",
+      "session": "ny_am",
+      "max_hold": 96
+     },
+     "sim": {
+      "max_hold": 96,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 2426,
+      "win_rate": 20.69,
+      "expectancy": 0.0061,
+      "total_r": 14.71,
+      "profit_factor": 1.007,
+      "max_dd": 1003.16,
+      "avg_win": 4.423,
+      "avg_loss": -1.146
+     },
+     "test": {
+      "trades": 1078,
+      "win_rate": 24.03,
+      "expectancy": 0.1731,
+      "total_r": 186.61,
+      "profit_factor": 1.206,
+      "max_dd": 460.39,
+      "avg_win": 4.225,
+      "avg_loss": -1.108
+     },
+     "all": {
+      "trades": 3504,
+      "win_rate": 21.72,
+      "expectancy": 0.0574,
+      "total_r": 201.36,
+      "profit_factor": 1.065,
+      "max_dd": 1150.67,
+      "avg_win": 4.355,
+      "avg_loss": -1.135
+     },
+     "positive_datasets_pct": 45.6,
+     "score": 0.0443,
+     "datasets_traded": 68
+    }
+   ]
+  },
+  "orb15_breakout": {
+   "mode": "orb15_breakout",
+   "timeframe": "15m",
+   "params": {
+    "range_min": 10,
+    "stop_mode": "range",
+    "rr": 3.0,
+    "trail": 0.0,
+    "cutoff": 900,
+    "trend": "ema200",
+    "day": "skip_mon",
+    "buf": 0.0,
+    "atr_p": 14
+   },
+   "sim": {
+    "max_hold": 100,
+    "trail_atr": 0.0,
+    "trail_after_r": 0.0,
+    "max_trades_day": 1
+   },
+   "train": {
+    "trades": 997,
+    "win_rate": 37.91,
+    "expectancy": 0.1157,
+    "total_r": 115.35,
+    "profit_factor": 1.187,
+    "max_dd": 253.12,
+    "avg_win": 1.941,
+    "avg_loss": -0.999
+   },
+   "test": {
+    "trades": 465,
+    "win_rate": 37.21,
+    "expectancy": 0.0577,
+    "total_r": 26.85,
+    "profit_factor": 1.094,
+    "max_dd": 136.96,
+    "avg_win": 1.807,
+    "avg_loss": -0.978
+   },
+   "all": {
+    "trades": 1462,
+    "win_rate": 37.69,
+    "expectancy": 0.0973,
+    "total_r": 142.2,
+    "profit_factor": 1.157,
+    "max_dd": 274.69,
+    "avg_win": 1.898,
+    "avg_loss": -0.992
+   },
+   "positive_datasets_pct": 52.8,
+   "datasets": {
+    "ADAUSDT_15m": {
+     "tf": "15m",
+     "trades": 65,
+     "win_rate": 40.0,
+     "expectancy": 0.188,
+     "total_r": 12.22,
+     "profit_factor": 1.302,
+     "max_dd": 9.28
+    },
+    "AVAXUSDT_15m": {
+     "tf": "15m",
+     "trades": 64,
+     "win_rate": 32.81,
+     "expectancy": -0.2434,
+     "total_r": -15.58,
+     "profit_factor": 0.648,
+     "max_dd": 17.4
+    },
+    "BNBUSDT_15m": {
+     "tf": "15m",
+     "trades": 61,
+     "win_rate": 39.34,
+     "expectancy": 0.3015,
+     "total_r": 18.39,
+     "profit_factor": 1.47,
+     "max_dd": 5.59
+    },
+    "BTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 65,
+     "win_rate": 33.85,
+     "expectancy": 0.2021,
+     "total_r": 13.13,
+     "profit_factor": 1.331,
+     "max_dd": 8.6
+    },
+    "DOGEUSDT_15m": {
+     "tf": "15m",
+     "trades": 63,
+     "win_rate": 47.62,
+     "expectancy": 0.4509,
+     "total_r": 28.41,
+     "profit_factor": 1.871,
+     "max_dd": 5.61
+    },
+    "ETHUSDT_15m": {
+     "tf": "15m",
+     "trades": 61,
+     "win_rate": 40.98,
+     "expectancy": 0.1817,
+     "total_r": 11.08,
+     "profit_factor": 1.326,
+     "max_dd": 8.82
+    },
+    "LINKUSDT_15m": {
+     "tf": "15m",
+     "trades": 62,
+     "win_rate": 38.71,
+     "expectancy": 0.1445,
+     "total_r": 8.96,
+     "profit_factor": 1.23,
+     "max_dd": 5.59
+    },
+    "LTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 67,
+     "win_rate": 35.82,
+     "expectancy": 0.3197,
+     "total_r": 21.42,
+     "profit_factor": 1.511,
+     "max_dd": 8.35
+    },
+    "SOLUSDT_15m": {
+     "tf": "15m",
+     "trades": 63,
+     "win_rate": 38.1,
+     "expectancy": 0.221,
+     "total_r": 13.92,
+     "profit_factor": 1.384,
+     "max_dd": 6.79
+    },
+    "XRPUSDT_15m": {
+     "tf": "15m",
+     "trades": 64,
+     "win_rate": 35.94,
+     "expectancy": 0.1982,
+     "total_r": 12.69,
+     "profit_factor": 1.324,
+     "max_dd": 6.59
+    },
+    "CL_F_15m": {
+     "tf": "15m",
+     "trades": 29,
+     "win_rate": 48.28,
+     "expectancy": 0.4012,
+     "total_r": 11.63,
+     "profit_factor": 1.797,
+     "max_dd": 5.1
+    },
+    "ES_F_15m": {
+     "tf": "15m",
+     "trades": 31,
+     "win_rate": 45.16,
+     "expectancy": 0.1853,
+     "total_r": 5.74,
+     "profit_factor": 1.285,
+     "max_dd": 8.71
+    },
+    "GC_F_15m": {
+     "tf": "15m",
+     "trades": 33,
+     "win_rate": 36.36,
+     "expectancy": 0.1626,
+     "total_r": 5.37,
+     "profit_factor": 1.253,
+     "max_dd": 5.84
+    },
+    "NQ_F_15m": {
+     "tf": "15m",
+     "trades": 29,
+     "win_rate": 44.83,
+     "expectancy": -0.0876,
+     "total_r": -2.54,
+     "profit_factor": 0.864,
+     "max_dd": 10.21
+    },
+    "EURUSD_X_15m": {
+     "tf": "15m",
+     "trades": 39,
+     "win_rate": 30.77,
+     "expectancy": -0.2043,
+     "total_r": -7.97,
+     "profit_factor": 0.734,
+     "max_dd": 17.32
+    },
+    "GBPUSD_X_15m": {
+     "tf": "15m",
+     "trades": 37,
+     "win_rate": 29.73,
+     "expectancy": -0.1127,
+     "total_r": -4.17,
+     "profit_factor": 0.852,
+     "max_dd": 16.28
+    },
+    "CL_F_1h": {
+     "tf": "1h",
+     "trades": 4,
+     "win_rate": 0.0,
+     "expectancy": -1.0239,
+     "total_r": -4.1,
+     "profit_factor": 0.0,
+     "max_dd": 4.1
+    },
+    "ES_F_1h": {
+     "tf": "1h",
+     "trades": 6,
+     "win_rate": 33.33,
+     "expectancy": -0.3743,
+     "total_r": -2.25,
+     "profit_factor": 0.446,
+     "max_dd": 4.05
+    },
+    "GC_F_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -1.0024,
+     "total_r": -1.0,
+     "profit_factor": 0.0,
+     "max_dd": 1.0
+    },
+    "NQ_F_1h": {
+     "tf": "1h",
+     "trades": 6,
+     "win_rate": 33.33,
+     "expectancy": -0.0863,
+     "total_r": -0.52,
+     "profit_factor": 0.871,
+     "max_dd": 4.02
+    },
+    "ADAUSDT_5m": {
+     "tf": "5m",
+     "trades": 24,
+     "win_rate": 33.33,
+     "expectancy": 0.1025,
+     "total_r": 2.46,
+     "profit_factor": 1.169,
+     "max_dd": 3.55
+    },
+    "AVAXUSDT_5m": {
+     "tf": "5m",
+     "trades": 23,
+     "win_rate": 26.09,
+     "expectancy": -0.2319,
+     "total_r": -5.33,
+     "profit_factor": 0.656,
+     "max_dd": 5.99
+    },
+    "BNBUSDT_5m": {
+     "tf": "5m",
+     "trades": 58,
+     "win_rate": 41.38,
+     "expectancy": -0.0111,
+     "total_r": -0.64,
+     "profit_factor": 0.982,
+     "max_dd": 6.82
+    },
+    "BTCUSDT_5m": {
+     "tf": "5m",
+     "trades": 58,
+     "win_rate": 37.93,
+     "expectancy": -0.0585,
+     "total_r": -3.39,
+     "profit_factor": 0.906,
+     "max_dd": 8.73
+    },
+    "DOGEUSDT_5m": {
+     "tf": "5m",
+     "trades": 24,
+     "win_rate": 37.5,
+     "expectancy": 0.0516,
+     "total_r": 1.24,
+     "profit_factor": 1.091,
+     "max_dd": 3.35
+    },
+    "ETHUSDT_5m": {
+     "tf": "5m",
+     "trades": 58,
+     "win_rate": 39.66,
+     "expectancy": 0.0505,
+     "total_r": 2.93,
+     "profit_factor": 1.092,
+     "max_dd": 6.83
+    },
+    "LINKUSDT_5m": {
+     "tf": "5m",
+     "trades": 23,
+     "win_rate": 30.43,
+     "expectancy": -0.0502,
+     "total_r": -1.15,
+     "profit_factor": 0.917,
+     "max_dd": 5.23
+    },
+    "LTCUSDT_5m": {
+     "tf": "5m",
+     "trades": 24,
+     "win_rate": 25.0,
+     "expectancy": -0.0649,
+     "total_r": -1.56,
+     "profit_factor": 0.909,
+     "max_dd": 6.31
+    },
+    "SOLUSDT_5m": {
+     "tf": "5m",
+     "trades": 57,
+     "win_rate": 36.84,
+     "expectancy": -0.0276,
+     "total_r": -1.57,
+     "profit_factor": 0.953,
+     "max_dd": 8.71
+    },
+    "XRPUSDT_5m": {
+     "tf": "5m",
+     "trades": 24,
+     "win_rate": 29.17,
+     "expectancy": -0.1863,
+     "total_r": -4.47,
+     "profit_factor": 0.742,
+     "max_dd": 7.33
+    },
+    "CL_F_5m": {
+     "tf": "5m",
+     "trades": 38,
+     "win_rate": 44.74,
+     "expectancy": 0.2635,
+     "total_r": 10.01,
+     "profit_factor": 1.504,
+     "max_dd": 5.63
+    },
+    "ES_F_5m": {
+     "tf": "5m",
+     "trades": 38,
+     "win_rate": 36.84,
+     "expectancy": -0.0186,
+     "total_r": -0.71,
+     "profit_factor": 0.971,
+     "max_dd": 8.42
+    },
+    "GC_F_5m": {
+     "tf": "5m",
+     "trades": 38,
+     "win_rate": 36.84,
+     "expectancy": 0.0575,
+     "total_r": 2.19,
+     "profit_factor": 1.109,
+     "max_dd": 8.55
+    },
+    "NQ_F_5m": {
+     "tf": "5m",
+     "trades": 38,
+     "win_rate": 44.74,
+     "expectancy": 0.223,
+     "total_r": 8.47,
+     "profit_factor": 1.47,
+     "max_dd": 5.02
+    },
+    "EURUSD_X_5m": {
+     "tf": "5m",
+     "trades": 43,
+     "win_rate": 46.51,
+     "expectancy": 0.2333,
+     "total_r": 10.03,
+     "profit_factor": 1.373,
+     "max_dd": 10.74
+    },
+    "GBPUSD_X_5m": {
+     "tf": "5m",
+     "trades": 44,
+     "win_rate": 29.55,
+     "expectancy": -0.026,
+     "total_r": -1.14,
+     "profit_factor": 0.965,
+     "max_dd": 14.23
+    }
+   },
+   "datasets_traded": 36,
+   "passed": true,
+   "top": [
+    {
+     "id": 885,
+     "params": {
+      "range_min": 10,
+      "stop_mode": "range",
+      "rr": 3.0,
+      "trail": 0.0,
+      "cutoff": 900,
+      "trend": "ema200",
+      "day": "skip_mon",
+      "buf": 0.0,
+      "atr_p": 14
+     },
+     "sim": {
+      "max_hold": 100,
+      "trail_atr": 0.0,
+      "trail_after_r": 0.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 997,
+      "win_rate": 37.91,
+      "expectancy": 0.1157,
+      "total_r": 115.35,
+      "profit_factor": 1.187,
+      "max_dd": 253.12,
+      "avg_win": 1.941,
+      "avg_loss": -0.999
+     },
+     "test": {
+      "trades": 465,
+      "win_rate": 37.21,
+      "expectancy": 0.0577,
+      "total_r": 26.85,
+      "profit_factor": 1.094,
+      "max_dd": 136.96,
+      "avg_win": 1.807,
+      "avg_loss": -0.978
+     },
+     "all": {
+      "trades": 1462,
+      "win_rate": 37.69,
+      "expectancy": 0.0973,
+      "total_r": 142.2,
+      "profit_factor": 1.157,
+      "max_dd": 274.69,
+      "avg_win": 1.898,
+      "avg_loss": -0.992
+     },
+     "positive_datasets_pct": 52.8,
+     "score": 0.4304,
+     "datasets_traded": 36
+    },
+    {
+     "id": 165,
+     "params": {
+      "range_min": 5,
+      "stop_mode": "range",
+      "rr": 3.0,
+      "trail": 0.0,
+      "cutoff": 900,
+      "trend": "ema200",
+      "day": "skip_mon",
+      "buf": 0.0,
+      "atr_p": 14
+     },
+     "sim": {
+      "max_hold": 100,
+      "trail_atr": 0.0,
+      "trail_after_r": 0.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 1000,
+      "win_rate": 36.9,
+      "expectancy": 0.1122,
+      "total_r": 112.21,
+      "profit_factor": 1.171,
+      "max_dd": 281.72,
+      "avg_win": 2.082,
+      "avg_loss": -1.04
+     },
+     "test": {
+      "trades": 467,
+      "win_rate": 36.4,
+      "expectancy": 0.0461,
+      "total_r": 21.53,
+      "profit_factor": 1.073,
+      "max_dd": 139.46,
+      "avg_win": 1.876,
+      "avg_loss": -1.001
+     },
+     "all": {
+      "trades": 1467,
+      "win_rate": 36.74,
+      "expectancy": 0.0912,
+      "total_r": 133.72,
+      "profit_factor": 1.14,
+      "max_dd": 303.5,
+      "avg_win": 2.017,
+      "avg_loss": -1.028
+     },
+     "positive_datasets_pct": 52.8,
+     "score": 0.3435,
+     "datasets_traded": 36
+    },
+    {
+     "id": 2602,
+     "params": {
+      "range_min": 20,
+      "stop_mode": "atr1.0",
+      "rr": "eod",
+      "trail": 0.0,
+      "cutoff": 840,
+      "trend": "ema200",
+      "day": "skip_mon",
+      "buf": 0.1,
+      "atr_p": 14
+     },
+     "sim": {
+      "max_hold": 100,
+      "trail_atr": 0.0,
+      "trail_after_r": 0.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 934,
+      "win_rate": 25.8,
+      "expectancy": 0.0345,
+      "total_r": 32.21,
+      "profit_factor": 1.037,
+      "max_dd": 438.65,
+      "avg_win": 3.71,
+      "avg_loss": -1.244
+     },
+     "test": {
+      "trades": 422,
+      "win_rate": 25.59,
+      "expectancy": -0.0727,
+      "total_r": -30.67,
+      "profit_factor": 0.917,
+      "max_dd": 225.9,
+      "avg_win": 3.144,
+      "avg_loss": -1.179
+     },
+     "all": {
+      "trades": 1356,
+      "win_rate": 25.74,
+      "expectancy": 0.0011,
+      "total_r": 1.55,
+      "profit_factor": 1.001,
+      "max_dd": 534.93,
+      "avg_win": 3.535,
+      "avg_loss": -1.223
+     },
+     "positive_datasets_pct": 50.0,
+     "score": 0.0458,
+     "datasets_traded": 36
+    },
+    {
+     "id": 2596,
+     "params": {
+      "range_min": 20,
+      "stop_mode": "atr1.0",
+      "rr": "eod",
+      "trail": 0.0,
+      "cutoff": 840,
+      "trend": "off",
+      "day": "skip_mon",
+      "buf": 0.1,
+      "atr_p": 14
+     },
+     "sim": {
+      "max_hold": 100,
+      "trail_atr": 0.0,
+      "trail_after_r": 0.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 1029,
+      "win_rate": 23.91,
+      "expectancy": -0.0344,
+      "total_r": -35.34,
+      "profit_factor": 0.964,
+      "max_dd": 483.23,
+      "avg_win": 3.836,
+      "avg_loss": -1.25
+     },
+     "test": {
+      "trades": 469,
+      "win_rate": 24.95,
+      "expectancy": -0.0953,
+      "total_r": -44.71,
+      "profit_factor": 0.893,
+      "max_dd": 255.16,
+      "avg_win": 3.179,
+      "avg_loss": -1.184
+     },
+     "all": {
+      "trades": 1498,
+      "win_rate": 24.23,
+      "expectancy": -0.0534,
+      "total_r": -80.01,
+      "profit_factor": 0.943,
+      "max_dd": 566.32,
+      "avg_win": 3.624,
+      "avg_loss": -1.23
+     },
+     "positive_datasets_pct": 36.1,
+     "score": -0.0471,
+     "datasets_traded": 36
+    },
+    {
+     "id": 2608,
+     "params": {
+      "range_min": 20,
+      "stop_mode": "atr1.0",
+      "rr": "eod",
+      "trail": 0.0,
+      "cutoff": 900,
+      "trend": "off",
+      "day": "skip_mon",
+      "buf": 0.1,
+      "atr_p": 14
+     },
+     "sim": {
+      "max_hold": 100,
+      "trail_atr": 0.0,
+      "trail_after_r": 0.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 1049,
+      "win_rate": 24.02,
+      "expectancy": -0.0404,
+      "total_r": -42.39,
+      "profit_factor": 0.957,
+      "max_dd": 488.31,
+      "avg_win": 3.773,
+      "avg_loss": -1.246
+     },
+     "test": {
+      "trades": 478,
+      "win_rate": 24.48,
+      "expectancy": -0.1148,
+      "total_r": -54.88,
+      "profit_factor": 0.871,
+      "max_dd": 261.65,
+      "avg_win": 3.179,
+      "avg_loss": -1.182
+     },
+     "all": {
+      "trades": 1527,
+      "win_rate": 24.17,
+      "expectancy": -0.0637,
+      "total_r": -97.23,
+      "profit_factor": 0.932,
+      "max_dd": 577.05,
+      "avg_win": 3.585,
+      "avg_loss": -1.226
+     },
+     "positive_datasets_pct": 33.3,
+     "score": -0.0531,
+     "datasets_traded": 36
+    }
+   ]
+  },
+  "orb5_first_candle": {
+   "mode": "orb5_first_candle",
+   "timeframe": "5m",
+   "params": {
+    "first_min": 5,
+    "entry_mode": "stop_break",
+    "stop_mode": "atr1.0",
+    "rr": 10.0,
+    "stop_buf": 0.0,
+    "trend": "ema200",
+    "day": "skip_mon",
+    "cutoff": 660
+   },
+   "sim": {
+    "max_hold": 100,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 1
+   },
+   "train": {
+    "trades": 520,
+    "win_rate": 19.81,
+    "expectancy": 0.3783,
+    "total_r": 196.71,
+    "profit_factor": 1.355,
+    "max_dd": 375.57,
+    "avg_win": 7.285,
+    "avg_loss": -1.328
+   },
+   "test": {
+    "trades": 294,
+    "win_rate": 17.35,
+    "expectancy": 0.21,
+    "total_r": 61.72,
+    "profit_factor": 1.21,
+    "max_dd": 188.05,
+    "avg_win": 6.978,
+    "avg_loss": -1.21
+   },
+   "all": {
+    "trades": 814,
+    "win_rate": 18.92,
+    "expectancy": 0.3175,
+    "total_r": 258.45,
+    "profit_factor": 1.305,
+    "max_dd": 420.41,
+    "avg_win": 7.184,
+    "avg_loss": -1.285
+   },
+   "positive_datasets_pct": 65.7,
+   "datasets": {
+    "ADAUSDT_15m": {
+     "tf": "15m",
+     "trades": 28,
+     "win_rate": 25.0,
+     "expectancy": 0.9101,
+     "total_r": 25.48,
+     "profit_factor": 2.027,
+     "max_dd": 8.46
+    },
+    "AVAXUSDT_15m": {
+     "tf": "15m",
+     "trades": 35,
+     "win_rate": 8.57,
+     "expectancy": -0.4587,
+     "total_r": -16.05,
+     "profit_factor": 0.587,
+     "max_dd": 22.36
+    },
+    "BNBUSDT_15m": {
+     "tf": "15m",
+     "trades": 29,
+     "win_rate": 20.69,
+     "expectancy": 0.4901,
+     "total_r": 14.21,
+     "profit_factor": 1.467,
+     "max_dd": 15.18
+    },
+    "BTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 35,
+     "win_rate": 25.71,
+     "expectancy": 0.9464,
+     "total_r": 33.12,
+     "profit_factor": 1.966,
+     "max_dd": 10.89
+    },
+    "DOGEUSDT_15m": {
+     "tf": "15m",
+     "trades": 31,
+     "win_rate": 25.81,
+     "expectancy": 1.2753,
+     "total_r": 39.54,
+     "profit_factor": 2.405,
+     "max_dd": 9.6
+    },
+    "ETHUSDT_15m": {
+     "tf": "15m",
+     "trades": 30,
+     "win_rate": 23.33,
+     "expectancy": 1.0068,
+     "total_r": 30.2,
+     "profit_factor": 2.087,
+     "max_dd": 8.29
+    },
+    "LINKUSDT_15m": {
+     "tf": "15m",
+     "trades": 33,
+     "win_rate": 18.18,
+     "expectancy": 0.394,
+     "total_r": 13.0,
+     "profit_factor": 1.402,
+     "max_dd": 7.19
+    },
+    "LTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 30,
+     "win_rate": 20.0,
+     "expectancy": 0.9887,
+     "total_r": 29.66,
+     "profit_factor": 2.048,
+     "max_dd": 7.38
+    },
+    "SOLUSDT_15m": {
+     "tf": "15m",
+     "trades": 30,
+     "win_rate": 20.0,
+     "expectancy": 0.5689,
+     "total_r": 17.07,
+     "profit_factor": 1.58,
+     "max_dd": 11.14
+    },
+    "XRPUSDT_15m": {
+     "tf": "15m",
+     "trades": 31,
+     "win_rate": 19.35,
+     "expectancy": 0.8267,
+     "total_r": 25.63,
+     "profit_factor": 1.846,
+     "max_dd": 8.58
+    },
+    "CL_F_15m": {
+     "tf": "15m",
+     "trades": 16,
+     "win_rate": 12.5,
+     "expectancy": -0.4239,
+     "total_r": -6.78,
+     "profit_factor": 0.538,
+     "max_dd": 12.68
+    },
+    "ES_F_15m": {
+     "tf": "15m",
+     "trades": 19,
+     "win_rate": 26.32,
+     "expectancy": 0.9872,
+     "total_r": 18.76,
+     "profit_factor": 2.305,
+     "max_dd": 5.11
+    },
+    "GC_F_15m": {
+     "tf": "15m",
+     "trades": 16,
+     "win_rate": 31.25,
+     "expectancy": 1.1859,
+     "total_r": 18.97,
+     "profit_factor": 2.338,
+     "max_dd": 5.07
+    },
+    "NQ_F_15m": {
+     "tf": "15m",
+     "trades": 13,
+     "win_rate": 15.38,
+     "expectancy": 0.0424,
+     "total_r": 0.55,
+     "profit_factor": 1.048,
+     "max_dd": 9.46
+    },
+    "EURUSD_X_15m": {
+     "tf": "15m",
+     "trades": 17,
+     "win_rate": 23.53,
+     "expectancy": 0.5062,
+     "total_r": 8.6,
+     "profit_factor": 1.551,
+     "max_dd": 9.47
+    },
+    "GBPUSD_X_15m": {
+     "tf": "15m",
+     "trades": 17,
+     "win_rate": 17.65,
+     "expectancy": 0.1246,
+     "total_r": 2.12,
+     "profit_factor": 1.123,
+     "max_dd": 8.69
+    },
+    "CL_F_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -1.0337,
+     "total_r": -1.03,
+     "profit_factor": 0.0,
+     "max_dd": 1.03
+    },
+    "ES_F_1h": {
+     "tf": "1h",
+     "trades": 5,
+     "win_rate": 0.0,
+     "expectancy": -1.1502,
+     "total_r": -5.75,
+     "profit_factor": 0.0,
+     "max_dd": 5.75
+    },
+    "NQ_F_1h": {
+     "tf": "1h",
+     "trades": 3,
+     "win_rate": 33.33,
+     "expectancy": 2.658,
+     "total_r": 7.97,
+     "profit_factor": 4.955,
+     "max_dd": 2.02
+    },
+    "ADAUSDT_5m": {
+     "tf": "5m",
+     "trades": 15,
+     "win_rate": 20.0,
+     "expectancy": 0.2288,
+     "total_r": 3.43,
+     "profit_factor": 1.224,
+     "max_dd": 8.76
+    },
+    "AVAXUSDT_5m": {
+     "tf": "5m",
+     "trades": 14,
+     "win_rate": 7.14,
+     "expectancy": -0.52,
+     "total_r": -7.28,
+     "profit_factor": 0.572,
+     "max_dd": 13.08
+    },
+    "BNBUSDT_5m": {
+     "tf": "5m",
+     "trades": 39,
+     "win_rate": 12.82,
+     "expectancy": -0.8378,
+     "total_r": -32.68,
+     "profit_factor": 0.395,
+     "max_dd": 39.58
+    },
+    "BTCUSDT_5m": {
+     "tf": "5m",
+     "trades": 39,
+     "win_rate": 20.51,
+     "expectancy": 0.5094,
+     "total_r": 19.87,
+     "profit_factor": 1.43,
+     "max_dd": 13.58
+    },
+    "DOGEUSDT_5m": {
+     "tf": "5m",
+     "trades": 13,
+     "win_rate": 7.69,
+     "expectancy": -0.4568,
+     "total_r": -5.94,
+     "profit_factor": 0.619,
+     "max_dd": 12.9
+    },
+    "ETHUSDT_5m": {
+     "tf": "5m",
+     "trades": 41,
+     "win_rate": 17.07,
+     "expectancy": -0.0641,
+     "total_r": -2.63,
+     "profit_factor": 0.946,
+     "max_dd": 23.83
+    },
+    "LINKUSDT_5m": {
+     "tf": "5m",
+     "trades": 14,
+     "win_rate": 7.14,
+     "expectancy": -0.5111,
+     "total_r": -7.16,
+     "profit_factor": 0.577,
+     "max_dd": 12.98
+    },
+    "LTCUSDT_5m": {
+     "tf": "5m",
+     "trades": 16,
+     "win_rate": 6.25,
+     "expectancy": -1.1933,
+     "total_r": -19.09,
+     "profit_factor": 0.035,
+     "max_dd": 19.78
+    },
+    "SOLUSDT_5m": {
+     "tf": "5m",
+     "trades": 34,
+     "win_rate": 11.76,
+     "expectancy": -0.0724,
+     "total_r": -2.46,
+     "profit_factor": 0.94,
+     "max_dd": 16.99
+    },
+    "XRPUSDT_5m": {
+     "tf": "5m",
+     "trades": 12,
+     "win_rate": 16.67,
+     "expectancy": 0.2837,
+     "total_r": 3.4,
+     "profit_factor": 1.259,
+     "max_dd": 9.15
+    },
+    "CL_F_5m": {
+     "tf": "5m",
+     "trades": 24,
+     "win_rate": 25.0,
+     "expectancy": 0.5524,
+     "total_r": 13.26,
+     "profit_factor": 1.683,
+     "max_dd": 6.53
+    },
+    "ES_F_5m": {
+     "tf": "5m",
+     "trades": 27,
+     "win_rate": 18.52,
+     "expectancy": 0.563,
+     "total_r": 15.2,
+     "profit_factor": 1.661,
+     "max_dd": 10.36
+    },
+    "GC_F_5m": {
+     "tf": "5m",
+     "trades": 26,
+     "win_rate": 26.92,
+     "expectancy": 0.3616,
+     "total_r": 9.4,
+     "profit_factor": 1.406,
+     "max_dd": 11.21
+    },
+    "NQ_F_5m": {
+     "tf": "5m",
+     "trades": 27,
+     "win_rate": 14.81,
+     "expectancy": 0.3641,
+     "total_r": 9.83,
+     "profit_factor": 1.423,
+     "max_dd": 10.11
+    },
+    "EURUSD_X_5m": {
+     "tf": "5m",
+     "trades": 25,
+     "win_rate": 24.0,
+     "expectancy": -0.0149,
+     "total_r": -0.37,
+     "profit_factor": 0.988,
+     "max_dd": 18.43
+    },
+    "GBPUSD_X_5m": {
+     "tf": "5m",
+     "trades": 29,
+     "win_rate": 24.14,
+     "expectancy": 0.2208,
+     "total_r": 6.4,
+     "profit_factor": 1.162,
+     "max_dd": 24.79
+    }
+   },
+   "datasets_traded": 35,
+   "passed": true,
+   "top": [
+    {
+     "id": 4257,
+     "params": {
+      "first_min": 5,
+      "entry_mode": "stop_break",
+      "stop_mode": "atr1.0",
+      "rr": 10.0,
+      "stop_buf": 0.0,
+      "trend": "ema200",
+      "day": "skip_mon",
+      "cutoff": 660
+     },
+     "sim": {
+      "max_hold": 100,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 520,
+      "win_rate": 19.81,
+      "expectancy": 0.3783,
+      "total_r": 196.71,
+      "profit_factor": 1.355,
+      "max_dd": 375.57,
+      "avg_win": 7.285,
+      "avg_loss": -1.328
+     },
+     "test": {
+      "trades": 294,
+      "win_rate": 17.35,
+      "expectancy": 0.21,
+      "total_r": 61.72,
+      "profit_factor": 1.21,
+      "max_dd": 188.05,
+      "avg_win": 6.978,
+      "avg_loss": -1.21
+     },
+     "all": {
+      "trades": 814,
+      "win_rate": 18.92,
+      "expectancy": 0.3175,
+      "total_r": 258.45,
+      "profit_factor": 1.305,
+      "max_dd": 420.41,
+      "avg_win": 7.184,
+      "avg_loss": -1.285
+     },
+     "positive_datasets_pct": 65.7,
+     "score": 1.6235,
+     "datasets_traded": 35
+    },
+    {
+     "id": 4269,
+     "params": {
+      "first_min": 5,
+      "entry_mode": "stop_break",
+      "stop_mode": "atr1.0",
+      "rr": 10.0,
+      "stop_buf": 0.1,
+      "trend": "ema200",
+      "day": "skip_mon",
+      "cutoff": 660
+     },
+     "sim": {
+      "max_hold": 100,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 510,
+      "win_rate": 19.41,
+      "expectancy": 0.3611,
+      "total_r": 184.16,
+      "profit_factor": 1.338,
+      "max_dd": 371.09,
+      "avg_win": 7.358,
+      "avg_loss": -1.324
+     },
+     "test": {
+      "trades": 291,
+      "win_rate": 17.18,
+      "expectancy": 0.1835,
+      "total_r": 53.37,
+      "profit_factor": 1.183,
+      "max_dd": 193.17,
+      "avg_win": 6.917,
+      "avg_loss": -1.213
+     },
+     "all": {
+      "trades": 801,
+      "win_rate": 18.6,
+      "expectancy": 0.2966,
+      "total_r": 237.58,
+      "profit_factor": 1.284,
+      "max_dd": 414.92,
+      "avg_win": 7.21,
+      "avg_loss": -1.283
+     },
+     "positive_datasets_pct": 65.7,
+     "score": 1.4146,
+     "datasets_traded": 35
+    },
+    {
+     "id": 4053,
+     "params": {
+      "first_min": 5,
+      "entry_mode": "stop_break",
+      "stop_mode": "candle",
+      "rr": 5.0,
+      "stop_buf": 0.1,
+      "trend": "ema200",
+      "day": "skip_mon",
+      "cutoff": 660
+     },
+     "sim": {
+      "max_hold": 100,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 506,
+      "win_rate": 37.15,
+      "expectancy": 0.2285,
+      "total_r": 115.62,
+      "profit_factor": 1.339,
+      "max_dd": 196.49,
+      "avg_win": 2.428,
+      "avg_loss": -1.072
+     },
+     "test": {
+      "trades": 287,
+      "win_rate": 34.84,
+      "expectancy": 0.1642,
+      "total_r": 47.14,
+      "profit_factor": 1.255,
+      "max_dd": 114.67,
+      "avg_win": 2.317,
+      "avg_loss": -0.987
+     },
+     "all": {
+      "trades": 793,
+      "win_rate": 36.32,
+      "expectancy": 0.2052,
+      "total_r": 162.73,
+      "profit_factor": 1.31,
+      "max_dd": 225.98,
+      "avg_win": 2.389,
+      "avg_loss": -1.04
+     },
+     "positive_datasets_pct": 62.9,
+     "score": 1.235,
+     "datasets_traded": 35
+    },
+    {
+     "id": 4041,
+     "params": {
+      "first_min": 5,
+      "entry_mode": "stop_break",
+      "stop_mode": "candle",
+      "rr": 5.0,
+      "stop_buf": 0.0,
+      "trend": "ema200",
+      "day": "skip_mon",
+      "cutoff": 660
+     },
+     "sim": {
+      "max_hold": 100,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 515,
+      "win_rate": 37.28,
+      "expectancy": 0.2451,
+      "total_r": 126.22,
+      "profit_factor": 1.363,
+      "max_dd": 199.46,
+      "avg_win": 2.468,
+      "avg_loss": -1.076
+     },
+     "test": {
+      "trades": 290,
+      "win_rate": 34.48,
+      "expectancy": 0.1558,
+      "total_r": 45.17,
+      "profit_factor": 1.241,
+      "max_dd": 115.7,
+      "avg_win": 2.33,
+      "avg_loss": -0.988
+     },
+     "all": {
+      "trades": 805,
+      "win_rate": 36.27,
+      "expectancy": 0.2129,
+      "total_r": 171.38,
+      "profit_factor": 1.32,
+      "max_dd": 229.71,
+      "avg_win": 2.421,
+      "avg_loss": -1.044
+     },
+     "positive_datasets_pct": 65.7,
+     "score": 1.2035,
+     "datasets_traded": 35
+    },
+    {
+     "id": 5697,
+     "params": {
+      "first_min": 15,
+      "entry_mode": "stop_break",
+      "stop_mode": "atr1.0",
+      "rr": 10.0,
+      "stop_buf": 0.0,
+      "trend": "ema200",
+      "day": "skip_mon",
+      "cutoff": 660
+     },
+     "sim": {
+      "max_hold": 100,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 490,
+      "win_rate": 20.0,
+      "expectancy": 0.3576,
+      "total_r": 175.21,
+      "profit_factor": 1.352,
+      "max_dd": 310.23,
+      "avg_win": 6.871,
+      "avg_loss": -1.271
+     },
+     "test": {
+      "trades": 301,
+      "win_rate": 15.95,
+      "expectancy": 0.0764,
+      "total_r": 23.02,
+      "profit_factor": 1.075,
+      "max_dd": 211.67,
+      "avg_win": 6.843,
+      "avg_loss": -1.207
+     },
+     "all": {
+      "trades": 791,
+      "win_rate": 18.46,
+      "expectancy": 0.2506,
+      "total_r": 198.21,
+      "profit_factor": 1.247,
+      "max_dd": 379.59,
+      "avg_win": 6.862,
+      "avg_loss": -1.246
+     },
+     "positive_datasets_pct": 62.9,
+     "score": 0.5709,
+     "datasets_traded": 35
+    }
+   ]
+  },
+  "pre_ny_range_fade": {
+   "mode": "pre_ny_range_fade",
+   "timeframe": "5m",
+   "params": {
+    "range_end": 780,
+    "win_end": 1080,
+    "stop_fib": 0.25,
+    "target_fib": 0.5,
+    "day": "skip_wed",
+    "trend": "ema200",
+    "entry_start": 870
+   },
+   "sim": {
+    "max_hold": 240,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 1
+   },
+   "train": {
+    "trades": 933,
+    "win_rate": 50.38,
+    "expectancy": -0.0609,
+    "total_r": -56.82,
+    "profit_factor": 0.781,
+    "max_dd": 147.74,
+    "avg_win": 0.43,
+    "avg_loss": -0.559
+   },
+   "test": {
+    "trades": 394,
+    "win_rate": 51.78,
+    "expectancy": -0.0393,
+    "total_r": -15.48,
+    "profit_factor": 0.843,
+    "max_dd": 70.46,
+    "avg_win": 0.409,
+    "avg_loss": -0.521
+   },
+   "all": {
+    "trades": 1327,
+    "win_rate": 50.79,
+    "expectancy": -0.0545,
+    "total_r": -72.26,
+    "profit_factor": 0.798,
+    "max_dd": 188.37,
+    "avg_win": 0.424,
+    "avg_loss": -0.548
+   },
+   "positive_datasets_pct": 38.2,
+   "datasets": {
+    "ADAUSDT_15m": {
+     "tf": "15m",
+     "trades": 6,
+     "win_rate": 33.33,
+     "expectancy": -0.2937,
+     "total_r": -1.76,
+     "profit_factor": 0.29,
+     "max_dd": 2.2
+    },
+    "AVAXUSDT_15m": {
+     "tf": "15m",
+     "trades": 8,
+     "win_rate": 75.0,
+     "expectancy": 0.3586,
+     "total_r": 2.87,
+     "profit_factor": 3.274,
+     "max_dd": 1.23
+    },
+    "BNBUSDT_15m": {
+     "tf": "15m",
+     "trades": 8,
+     "win_rate": 50.0,
+     "expectancy": 0.0284,
+     "total_r": 0.23,
+     "profit_factor": 1.101,
+     "max_dd": 1.28
+    },
+    "BTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 7,
+     "win_rate": 57.14,
+     "expectancy": 0.2268,
+     "total_r": 1.59,
+     "profit_factor": 1.856,
+     "max_dd": 1.82
+    },
+    "DOGEUSDT_15m": {
+     "tf": "15m",
+     "trades": 10,
+     "win_rate": 40.0,
+     "expectancy": -0.1427,
+     "total_r": -1.43,
+     "profit_factor": 0.66,
+     "max_dd": 3.49
+    },
+    "ETHUSDT_15m": {
+     "tf": "15m",
+     "trades": 5,
+     "win_rate": 40.0,
+     "expectancy": -0.0542,
+     "total_r": -0.27,
+     "profit_factor": 0.82,
+     "max_dd": 1.1
+    },
+    "LINKUSDT_15m": {
+     "tf": "15m",
+     "trades": 11,
+     "win_rate": 45.45,
+     "expectancy": -0.1376,
+     "total_r": -1.51,
+     "profit_factor": 0.684,
+     "max_dd": 2.25
+    },
+    "LTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 7,
+     "win_rate": 42.86,
+     "expectancy": -0.1473,
+     "total_r": -1.03,
+     "profit_factor": 0.611,
+     "max_dd": 2.55
+    },
+    "SOLUSDT_15m": {
+     "tf": "15m",
+     "trades": 10,
+     "win_rate": 80.0,
+     "expectancy": 0.2149,
+     "total_r": 2.15,
+     "profit_factor": 2.179,
+     "max_dd": 1.27
+    },
+    "XRPUSDT_15m": {
+     "tf": "15m",
+     "trades": 5,
+     "win_rate": 60.0,
+     "expectancy": 0.1944,
+     "total_r": 0.97,
+     "profit_factor": 2.359,
+     "max_dd": 0.72
+    },
+    "CL_F_15m": {
+     "tf": "15m",
+     "trades": 6,
+     "win_rate": 50.0,
+     "expectancy": -0.2702,
+     "total_r": -1.62,
+     "profit_factor": 0.408,
+     "max_dd": 2.1
+    },
+    "ES_F_15m": {
+     "tf": "15m",
+     "trades": 9,
+     "win_rate": 55.56,
+     "expectancy": -0.1257,
+     "total_r": -1.13,
+     "profit_factor": 0.641,
+     "max_dd": 2.14
+    },
+    "GC_F_15m": {
+     "tf": "15m",
+     "trades": 4,
+     "win_rate": 75.0,
+     "expectancy": 0.262,
+     "total_r": 1.05,
+     "profit_factor": 2.627,
+     "max_dd": 0.64
+    },
+    "NQ_F_15m": {
+     "tf": "15m",
+     "trades": 11,
+     "win_rate": 54.55,
+     "expectancy": -0.0304,
+     "total_r": -0.33,
+     "profit_factor": 0.922,
+     "max_dd": 2.25
+    },
+    "EURUSD_X_15m": {
+     "tf": "15m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 0.6487,
+     "total_r": 0.65,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "GBPUSD_X_15m": {
+     "tf": "15m",
+     "trades": 3,
+     "win_rate": 33.33,
+     "expectancy": 0.0692,
+     "total_r": 0.21,
+     "profit_factor": 1.169,
+     "max_dd": 1.23
+    },
+    "ADAUSDT_1h": {
+     "tf": "1h",
+     "trades": 10,
+     "win_rate": 60.0,
+     "expectancy": 0.0478,
+     "total_r": 0.48,
+     "profit_factor": 1.297,
+     "max_dd": 1.24
+    },
+    "AVAXUSDT_1h": {
+     "tf": "1h",
+     "trades": 12,
+     "win_rate": 50.0,
+     "expectancy": 0.0143,
+     "total_r": 0.17,
+     "profit_factor": 1.065,
+     "max_dd": 1.33
+    },
+    "BNBUSDT_1h": {
+     "tf": "1h",
+     "trades": 7,
+     "win_rate": 28.57,
+     "expectancy": -0.1453,
+     "total_r": -1.02,
+     "profit_factor": 0.613,
+     "max_dd": 1.74
+    },
+    "BTCUSDT_1h": {
+     "tf": "1h",
+     "trades": 8,
+     "win_rate": 75.0,
+     "expectancy": 0.0549,
+     "total_r": 0.44,
+     "profit_factor": 1.24,
+     "max_dd": 1.17
+    },
+    "DOGEUSDT_1h": {
+     "tf": "1h",
+     "trades": 13,
+     "win_rate": 38.46,
+     "expectancy": -0.1901,
+     "total_r": -2.47,
+     "profit_factor": 0.391,
+     "max_dd": 2.47
+    },
+    "ETHUSDT_1h": {
+     "tf": "1h",
+     "trades": 12,
+     "win_rate": 58.33,
+     "expectancy": -0.048,
+     "total_r": -0.58,
+     "profit_factor": 0.828,
+     "max_dd": 2.23
+    },
+    "LINKUSDT_1h": {
+     "tf": "1h",
+     "trades": 17,
+     "win_rate": 47.06,
+     "expectancy": -0.2578,
+     "total_r": -4.38,
+     "profit_factor": 0.371,
+     "max_dd": 5.64
+    },
+    "LTCUSDT_1h": {
+     "tf": "1h",
+     "trades": 10,
+     "win_rate": 30.0,
+     "expectancy": 0.0061,
+     "total_r": 0.06,
+     "profit_factor": 1.029,
+     "max_dd": 1.44
+    },
+    "SOLUSDT_1h": {
+     "tf": "1h",
+     "trades": 16,
+     "win_rate": 50.0,
+     "expectancy": 0.0928,
+     "total_r": 1.48,
+     "profit_factor": 1.478,
+     "max_dd": 2.25
+    },
+    "XRPUSDT_1h": {
+     "tf": "1h",
+     "trades": 7,
+     "win_rate": 71.43,
+     "expectancy": 0.3847,
+     "total_r": 2.69,
+     "profit_factor": 14.347,
+     "max_dd": 0.14
+    },
+    "CL_F_1h": {
+     "tf": "1h",
+     "trades": 84,
+     "win_rate": 39.29,
+     "expectancy": -0.1716,
+     "total_r": -14.41,
+     "profit_factor": 0.588,
+     "max_dd": 15.02
+    },
+    "ES_F_1h": {
+     "tf": "1h",
+     "trades": 86,
+     "win_rate": 52.33,
+     "expectancy": -0.072,
+     "total_r": -6.19,
+     "profit_factor": 0.806,
+     "max_dd": 11.79
+    },
+    "GC_F_1h": {
+     "tf": "1h",
+     "trades": 64,
+     "win_rate": 59.38,
+     "expectancy": -0.0495,
+     "total_r": -3.17,
+     "profit_factor": 0.808,
+     "max_dd": 4.64
+    },
+    "NQ_F_1h": {
+     "tf": "1h",
+     "trades": 95,
+     "win_rate": 52.63,
+     "expectancy": -0.0721,
+     "total_r": -6.85,
+     "profit_factor": 0.803,
+     "max_dd": 9.34
+    },
+    "EURUSD_X_1h": {
+     "tf": "1h",
+     "trades": 68,
+     "win_rate": 45.59,
+     "expectancy": -0.1219,
+     "total_r": -8.29,
+     "profit_factor": 0.576,
+     "max_dd": 12.85
+    },
+    "GBPUSD_X_1h": {
+     "tf": "1h",
+     "trades": 80,
+     "win_rate": 50.0,
+     "expectancy": -0.0984,
+     "total_r": -7.87,
+     "profit_factor": 0.736,
+     "max_dd": 12.04
+    },
+    "ADAUSDT_4h": {
+     "tf": "4h",
+     "trades": 32,
+     "win_rate": 53.12,
+     "expectancy": -0.1232,
+     "total_r": -3.94,
+     "profit_factor": 0.589,
+     "max_dd": 6.68
+    },
+    "AVAXUSDT_4h": {
+     "tf": "4h",
+     "trades": 30,
+     "win_rate": 60.0,
+     "expectancy": -0.0458,
+     "total_r": -1.37,
+     "profit_factor": 0.786,
+     "max_dd": 4.92
+    },
+    "BNBUSDT_4h": {
+     "tf": "4h",
+     "trades": 23,
+     "win_rate": 26.09,
+     "expectancy": -0.1635,
+     "total_r": -3.76,
+     "profit_factor": 0.472,
+     "max_dd": 5.0
+    },
+    "BTCUSDT_4h": {
+     "tf": "4h",
+     "trades": 29,
+     "win_rate": 44.83,
+     "expectancy": -0.0738,
+     "total_r": -2.14,
+     "profit_factor": 0.648,
+     "max_dd": 3.67
+    },
+    "DOGEUSDT_4h": {
+     "tf": "4h",
+     "trades": 26,
+     "win_rate": 73.08,
+     "expectancy": 0.0316,
+     "total_r": 0.82,
+     "profit_factor": 1.165,
+     "max_dd": 3.03
+    },
+    "ETHUSDT_4h": {
+     "tf": "4h",
+     "trades": 29,
+     "win_rate": 58.62,
+     "expectancy": 0.1184,
+     "total_r": 3.43,
+     "profit_factor": 1.858,
+     "max_dd": 1.71
+    },
+    "LINKUSDT_4h": {
+     "tf": "4h",
+     "trades": 26,
+     "win_rate": 46.15,
+     "expectancy": -0.2464,
+     "total_r": -6.41,
+     "profit_factor": 0.347,
+     "max_dd": 7.14
+    },
+    "LTCUSDT_4h": {
+     "tf": "4h",
+     "trades": 36,
+     "win_rate": 55.56,
+     "expectancy": -0.0726,
+     "total_r": -2.61,
+     "profit_factor": 0.762,
+     "max_dd": 6.84
+    },
+    "SOLUSDT_4h": {
+     "tf": "4h",
+     "trades": 28,
+     "win_rate": 71.43,
+     "expectancy": 0.2353,
+     "total_r": 6.59,
+     "profit_factor": 3.964,
+     "max_dd": 1.21
+    },
+    "XRPUSDT_4h": {
+     "tf": "4h",
+     "trades": 23,
+     "win_rate": 82.61,
+     "expectancy": 0.2218,
+     "total_r": 5.1,
+     "profit_factor": 3.617,
+     "max_dd": 1.16
+    },
+    "CL_F_4h": {
+     "tf": "4h",
+     "trades": 51,
+     "win_rate": 49.02,
+     "expectancy": 0.0594,
+     "total_r": 3.03,
+     "profit_factor": 1.507,
+     "max_dd": 1.36
+    },
+    "ES_F_4h": {
+     "tf": "4h",
+     "trades": 75,
+     "win_rate": 42.67,
+     "expectancy": -0.1086,
+     "total_r": -8.15,
+     "profit_factor": 0.477,
+     "max_dd": 9.86
+    },
+    "GC_F_4h": {
+     "tf": "4h",
+     "trades": 32,
+     "win_rate": 62.5,
+     "expectancy": 0.0089,
+     "total_r": 0.28,
+     "profit_factor": 1.064,
+     "max_dd": 1.64
+    },
+    "NQ_F_4h": {
+     "tf": "4h",
+     "trades": 67,
+     "win_rate": 44.78,
+     "expectancy": -0.1228,
+     "total_r": -8.22,
+     "profit_factor": 0.466,
+     "max_dd": 9.28
+    },
+    "EURUSD_X_4h": {
+     "tf": "4h",
+     "trades": 51,
+     "win_rate": 41.18,
+     "expectancy": -0.0744,
+     "total_r": -3.79,
+     "profit_factor": 0.572,
+     "max_dd": 5.68
+    },
+    "GBPUSD_X_4h": {
+     "tf": "4h",
+     "trades": 57,
+     "win_rate": 40.35,
+     "expectancy": -0.0957,
+     "total_r": -5.45,
+     "profit_factor": 0.529,
+     "max_dd": 6.29
+    },
+    "AVAXUSDT_5m": {
+     "tf": "5m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 0.0014,
+     "total_r": 0.0,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "DOGEUSDT_5m": {
+     "tf": "5m",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -0.4445,
+     "total_r": -0.44,
+     "profit_factor": 0.0,
+     "max_dd": 0.44
+    },
+    "ETHUSDT_5m": {
+     "tf": "5m",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": -0.0874,
+     "total_r": -0.17,
+     "profit_factor": 0.386,
+     "max_dd": 0.28
+    },
+    "LTCUSDT_5m": {
+     "tf": "5m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 0.3108,
+     "total_r": 0.31,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "ES_F_5m": {
+     "tf": "5m",
+     "trades": 3,
+     "win_rate": 100.0,
+     "expectancy": 0.6383,
+     "total_r": 1.91,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "GC_F_5m": {
+     "tf": "5m",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -0.577,
+     "total_r": -0.58,
+     "profit_factor": 0.0,
+     "max_dd": 0.58
+    },
+    "NQ_F_5m": {
+     "tf": "5m",
+     "trades": 3,
+     "win_rate": 100.0,
+     "expectancy": 0.8561,
+     "total_r": 2.57,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    }
+   },
+   "datasets_traded": 55,
+   "passed": false,
+   "top": [
+    {
+     "id": 5862,
+     "params": {
+      "range_end": 780,
+      "win_end": 1080,
+      "stop_fib": 0.25,
+      "target_fib": 0.5,
+      "day": "skip_wed",
+      "trend": "ema200",
+      "entry_start": 870
+     },
+     "sim": {
+      "max_hold": 240,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 933,
+      "win_rate": 50.38,
+      "expectancy": -0.0609,
+      "total_r": -56.82,
+      "profit_factor": 0.781,
+      "max_dd": 147.74,
+      "avg_win": 0.43,
+      "avg_loss": -0.559
+     },
+     "test": {
+      "trades": 394,
+      "win_rate": 51.78,
+      "expectancy": -0.0393,
+      "total_r": -15.48,
+      "profit_factor": 0.843,
+      "max_dd": 70.46,
+      "avg_win": 0.409,
+      "avg_loss": -0.521
+     },
+     "all": {
+      "trades": 1327,
+      "win_rate": 50.79,
+      "expectancy": -0.0545,
+      "total_r": -72.26,
+      "profit_factor": 0.798,
+      "max_dd": 188.37,
+      "avg_win": 0.424,
+      "avg_loss": -0.548
+     },
+     "positive_datasets_pct": 38.2,
+     "score": -0.0787,
+     "datasets_traded": 55
+    },
+    {
+     "id": 5784,
+     "params": {
+      "range_end": 780,
+      "win_end": 1080,
+      "stop_fib": 0.1,
+      "target_fib": 0.5,
+      "day": "all",
+      "trend": "ema200",
+      "entry_start": 870
+     },
+     "sim": {
+      "max_hold": 240,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 1180,
+      "win_rate": 45.25,
+      "expectancy": -0.1038,
+      "total_r": -122.54,
+      "profit_factor": 0.756,
+      "max_dd": 284.6,
+      "avg_win": 0.71,
+      "avg_loss": -0.776
+     },
+     "test": {
+      "trades": 514,
+      "win_rate": 46.89,
+      "expectancy": -0.096,
+      "total_r": -49.33,
+      "profit_factor": 0.773,
+      "max_dd": 141.51,
+      "avg_win": 0.695,
+      "avg_loss": -0.794
+     },
+     "all": {
+      "trades": 1694,
+      "win_rate": 45.75,
+      "expectancy": -0.1015,
+      "total_r": -171.87,
+      "profit_factor": 0.761,
+      "max_dd": 374.67,
+      "avg_win": 0.705,
+      "avg_loss": -0.782
+     },
+     "positive_datasets_pct": 28.6,
+     "score": -0.1235,
+     "datasets_traded": 56
+    },
+    {
+     "id": 5808,
+     "params": {
+      "range_end": 780,
+      "win_end": 1080,
+      "stop_fib": 0.1,
+      "target_fib": 0.75,
+      "day": "skip_wed",
+      "trend": "ema200",
+      "entry_start": 870
+     },
+     "sim": {
+      "max_hold": 240,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 940,
+      "win_rate": 42.98,
+      "expectancy": -0.1037,
+      "total_r": -97.43,
+      "profit_factor": 0.767,
+      "max_dd": 243.74,
+      "avg_win": 0.796,
+      "avg_loss": -0.782
+     },
+     "test": {
+      "trades": 396,
+      "win_rate": 46.72,
+      "expectancy": -0.0491,
+      "total_r": -19.44,
+      "profit_factor": 0.878,
+      "max_dd": 109.21,
+      "avg_win": 0.756,
+      "avg_loss": -0.755
+     },
+     "all": {
+      "trades": 1336,
+      "win_rate": 44.09,
+      "expectancy": -0.0875,
+      "total_r": -116.92,
+      "profit_factor": 0.798,
+      "max_dd": 312.4,
+      "avg_win": 0.784,
+      "avg_loss": -0.774
+     },
+     "positive_datasets_pct": 32.7,
+     "score": -0.1258,
+     "datasets_traded": 55
+    },
+    {
+     "id": 5790,
+     "params": {
+      "range_end": 780,
+      "win_end": 1080,
+      "stop_fib": 0.1,
+      "target_fib": 0.5,
+      "day": "skip_wed",
+      "trend": "ema200",
+      "entry_start": 870
+     },
+     "sim": {
+      "max_hold": 240,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 933,
+      "win_rate": 46.09,
+      "expectancy": -0.1027,
+      "total_r": -95.81,
+      "profit_factor": 0.76,
+      "max_dd": 232.22,
+      "avg_win": 0.705,
+      "avg_loss": -0.793
+     },
+     "test": {
+      "trades": 394,
+      "win_rate": 48.98,
+      "expectancy": -0.0623,
+      "total_r": -24.57,
+      "profit_factor": 0.84,
+      "max_dd": 107.04,
+      "avg_win": 0.67,
+      "avg_loss": -0.765
+     },
+     "all": {
+      "trades": 1327,
+      "win_rate": 46.95,
+      "expectancy": -0.0907,
+      "total_r": -120.4,
+      "profit_factor": 0.782,
+      "max_dd": 298.73,
+      "avg_win": 0.694,
+      "avg_loss": -0.785
+     },
+     "positive_datasets_pct": 38.2,
+     "score": -0.1325,
+     "datasets_traded": 55
+    },
+    {
+     "id": 5789,
+     "params": {
+      "range_end": 780,
+      "win_end": 1080,
+      "stop_fib": 0.1,
+      "target_fib": 0.5,
+      "day": "skip_wed",
+      "trend": "ema200",
+      "entry_start": 840
+     },
+     "sim": {
+      "max_hold": 240,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 1
+     },
+     "train": {
+      "trades": 1126,
+      "win_rate": 45.83,
+      "expectancy": -0.1284,
+      "total_r": -144.58,
+      "profit_factor": 0.715,
+      "max_dd": 285.13,
+      "avg_win": 0.705,
+      "avg_loss": -0.833
+     },
+     "test": {
+      "trades": 465,
+      "win_rate": 52.04,
+      "expectancy": -0.0079,
+      "total_r": -3.66,
+      "profit_factor": 0.98,
+      "max_dd": 117.5,
+      "avg_win": 0.757,
+      "avg_loss": -0.838
+     },
+     "all": {
+      "trades": 1591,
+      "win_rate": 47.64,
+      "expectancy": -0.0932,
+      "total_r": -148.25,
+      "profit_factor": 0.787,
+      "max_dd": 361.87,
+      "avg_win": 0.721,
+      "avg_loss": -0.834
+     },
+     "positive_datasets_pct": 40.0,
+     "score": -0.1727,
+     "datasets_traded": 55
+    }
+   ]
+  },
+  "rsi2_15m_pullback": {
+   "mode": "rsi2_15m_pullback",
+   "timeframe": "15m",
+   "params": {
+    "rsi_p": 4,
+    "entry_th": 10,
+    "exit_th": 70,
+    "trend": "ema100",
+    "stop_atr": 0.0,
+    "max_hold": 32,
+    "day": "all"
+   },
+   "sim": {
+    "max_hold": 32,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 0
+   },
+   "train": {
+    "trades": 94,
+    "win_rate": 54.25,
+    "expectancy": 0.0527,
+    "total_r": 4.95,
+    "profit_factor": 1.151,
+    "max_dd": 29.39,
+    "avg_win": 0.742,
+    "avg_loss": -0.765
+   },
+   "test": {
+    "trades": 39,
+    "win_rate": 38.46,
+    "expectancy": -0.2494,
+    "total_r": -9.75,
+    "profit_factor": 0.537,
+    "max_dd": 20.97,
+    "avg_win": 0.751,
+    "avg_loss": -0.874
+   },
+   "all": {
+    "trades": 133,
+    "win_rate": 49.62,
+    "expectancy": -0.0359,
+    "total_r": -4.79,
+    "profit_factor": 0.911,
+    "max_dd": 47.62,
+    "avg_win": 0.744,
+    "avg_loss": -0.804
+   },
+   "positive_datasets_pct": 34.9,
+   "datasets": {
+    "ADAUSDT_15m": {
+     "tf": "15m",
+     "trades": 2,
+     "win_rate": 0.0,
+     "expectancy": -0.5607,
+     "total_r": -1.12,
+     "profit_factor": 0.0,
+     "max_dd": 1.12
+    },
+    "AVAXUSDT_15m": {
+     "tf": "15m",
+     "trades": 2,
+     "win_rate": 100.0,
+     "expectancy": 0.9415,
+     "total_r": 1.88,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "BNBUSDT_15m": {
+     "tf": "15m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 0.1726,
+     "total_r": 0.17,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "DOGEUSDT_15m": {
+     "tf": "15m",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": -0.1962,
+     "total_r": -0.39,
+     "profit_factor": 0.039,
+     "max_dd": 0.41
+    },
+    "LINKUSDT_15m": {
+     "tf": "15m",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": -1.0008,
+     "total_r": -2.0,
+     "profit_factor": 0.206,
+     "max_dd": 2.52
+    },
+    "XRPUSDT_15m": {
+     "tf": "15m",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -1.3552,
+     "total_r": -1.36,
+     "profit_factor": 0.0,
+     "max_dd": 1.36
+    },
+    "EURUSD_X_15m": {
+     "tf": "15m",
+     "trades": 2,
+     "win_rate": 0.0,
+     "expectancy": -0.568,
+     "total_r": -1.14,
+     "profit_factor": 0.0,
+     "max_dd": 1.14
+    },
+    "GBPUSD_X_15m": {
+     "tf": "15m",
+     "trades": 4,
+     "win_rate": 100.0,
+     "expectancy": 1.0326,
+     "total_r": 4.13,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "ADAUSDT_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -0.4923,
+     "total_r": -0.49,
+     "profit_factor": 0.0,
+     "max_dd": 0.49
+    },
+    "LINKUSDT_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 0.3004,
+     "total_r": 0.3,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "SOLUSDT_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -0.6433,
+     "total_r": -0.64,
+     "profit_factor": 0.0,
+     "max_dd": 0.64
+    },
+    "CL_F_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.4772,
+     "total_r": 1.48,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "ES_F_1h": {
+     "tf": "1h",
+     "trades": 14,
+     "win_rate": 42.86,
+     "expectancy": -0.2897,
+     "total_r": -4.06,
+     "profit_factor": 0.516,
+     "max_dd": 5.61
+    },
+    "GC_F_1h": {
+     "tf": "1h",
+     "trades": 4,
+     "win_rate": 75.0,
+     "expectancy": 0.4698,
+     "total_r": 1.88,
+     "profit_factor": 25.265,
+     "max_dd": 0.08
+    },
+    "NQ_F_1h": {
+     "tf": "1h",
+     "trades": 11,
+     "win_rate": 36.36,
+     "expectancy": 0.04,
+     "total_r": 0.44,
+     "profit_factor": 1.106,
+     "max_dd": 2.13
+    },
+    "GBPUSD_X_1h": {
+     "tf": "1h",
+     "trades": 3,
+     "win_rate": 66.67,
+     "expectancy": 0.3822,
+     "total_r": 1.15,
+     "profit_factor": 2.623,
+     "max_dd": 0.71
+    },
+    "AVAXUSDT_4h": {
+     "tf": "4h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -0.7688,
+     "total_r": -0.77,
+     "profit_factor": 0.0,
+     "max_dd": 0.77
+    },
+    "BNBUSDT_4h": {
+     "tf": "4h",
+     "trades": 2,
+     "win_rate": 100.0,
+     "expectancy": 0.2303,
+     "total_r": 0.46,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "ETHUSDT_4h": {
+     "tf": "4h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -0.2821,
+     "total_r": -0.28,
+     "profit_factor": 0.0,
+     "max_dd": 0.28
+    },
+    "LINKUSDT_4h": {
+     "tf": "4h",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": -0.0324,
+     "total_r": -0.06,
+     "profit_factor": 0.724,
+     "max_dd": 0.23
+    },
+    "LTCUSDT_4h": {
+     "tf": "4h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -0.051,
+     "total_r": -0.05,
+     "profit_factor": 0.0,
+     "max_dd": 0.05
+    },
+    "CL_F_4h": {
+     "tf": "4h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -0.2331,
+     "total_r": -0.23,
+     "profit_factor": 0.0,
+     "max_dd": 0.23
+    },
+    "ES_F_4h": {
+     "tf": "4h",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": -0.0,
+     "total_r": -0.0,
+     "profit_factor": 1.0,
+     "max_dd": 0.77
+    },
+    "GC_F_4h": {
+     "tf": "4h",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": 0.355,
+     "total_r": 0.71,
+     "profit_factor": 18.031,
+     "max_dd": 0.04
+    },
+    "NQ_F_4h": {
+     "tf": "4h",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": -0.1297,
+     "total_r": -0.26,
+     "profit_factor": 0.067,
+     "max_dd": 0.28
+    },
+    "EURUSD_X_4h": {
+     "tf": "4h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -0.2074,
+     "total_r": -0.21,
+     "profit_factor": 0.0,
+     "max_dd": 0.21
+    },
+    "GBPUSD_X_4h": {
+     "tf": "4h",
+     "trades": 3,
+     "win_rate": 0.0,
+     "expectancy": -0.0926,
+     "total_r": -0.28,
+     "profit_factor": 0.0,
+     "max_dd": 0.28
+    },
+    "ADAUSDT_5m": {
+     "tf": "5m",
+     "trades": 2,
+     "win_rate": 0.0,
+     "expectancy": -0.9081,
+     "total_r": -1.82,
+     "profit_factor": 0.0,
+     "max_dd": 1.82
+    },
+    "AVAXUSDT_5m": {
+     "tf": "5m",
+     "trades": 3,
+     "win_rate": 66.67,
+     "expectancy": -0.0563,
+     "total_r": -0.17,
+     "profit_factor": 0.571,
+     "max_dd": 0.39
+    },
+    "BNBUSDT_5m": {
+     "tf": "5m",
+     "trades": 2,
+     "win_rate": 100.0,
+     "expectancy": 0.5152,
+     "total_r": 1.03,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "BTCUSDT_5m": {
+     "tf": "5m",
+     "trades": 3,
+     "win_rate": 33.33,
+     "expectancy": -0.1059,
+     "total_r": -0.32,
+     "profit_factor": 0.761,
+     "max_dd": 1.13
+    },
+    "DOGEUSDT_5m": {
+     "tf": "5m",
+     "trades": 3,
+     "win_rate": 33.33,
+     "expectancy": -0.6352,
+     "total_r": -1.91,
+     "profit_factor": 0.014,
+     "max_dd": 1.91
+    },
+    "ETHUSDT_5m": {
+     "tf": "5m",
+     "trades": 7,
+     "win_rate": 57.14,
+     "expectancy": 0.5187,
+     "total_r": 3.63,
+     "profit_factor": 3.146,
+     "max_dd": 1.46
+    },
+    "LINKUSDT_5m": {
+     "tf": "5m",
+     "trades": 3,
+     "win_rate": 33.33,
+     "expectancy": -0.6599,
+     "total_r": -1.98,
+     "profit_factor": 0.024,
+     "max_dd": 2.03
+    },
+    "LTCUSDT_5m": {
+     "tf": "5m",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -2.4007,
+     "total_r": -2.4,
+     "profit_factor": 0.0,
+     "max_dd": 2.4
+    },
+    "SOLUSDT_5m": {
+     "tf": "5m",
+     "trades": 9,
+     "win_rate": 66.67,
+     "expectancy": 0.0777,
+     "total_r": 0.7,
+     "profit_factor": 1.176,
+     "max_dd": 3.6
+    },
+    "XRPUSDT_5m": {
+     "tf": "5m",
+     "trades": 2,
+     "win_rate": 0.0,
+     "expectancy": -2.0685,
+     "total_r": -4.14,
+     "profit_factor": 0.0,
+     "max_dd": 4.14
+    },
+    "CL_F_5m": {
+     "tf": "5m",
+     "trades": 4,
+     "win_rate": 75.0,
+     "expectancy": 0.5436,
+     "total_r": 2.17,
+     "profit_factor": 5.236,
+     "max_dd": 0.51
+    },
+    "ES_F_5m": {
+     "tf": "5m",
+     "trades": 3,
+     "win_rate": 66.67,
+     "expectancy": 0.295,
+     "total_r": 0.89,
+     "profit_factor": 3.27,
+     "max_dd": 0.39
+    },
+    "GC_F_5m": {
+     "tf": "5m",
+     "trades": 4,
+     "win_rate": 75.0,
+     "expectancy": 0.0184,
+     "total_r": 0.07,
+     "profit_factor": 1.036,
+     "max_dd": 2.03
+    },
+    "NQ_F_5m": {
+     "tf": "5m",
+     "trades": 6,
+     "win_rate": 66.67,
+     "expectancy": 0.4978,
+     "total_r": 2.99,
+     "profit_factor": 4.225,
+     "max_dd": 0.56
+    },
+    "EURUSD_X_5m": {
+     "tf": "5m",
+     "trades": 6,
+     "win_rate": 33.33,
+     "expectancy": -0.5995,
+     "total_r": -3.6,
+     "profit_factor": 0.313,
+     "max_dd": 5.21
+    },
+    "GBPUSD_X_5m": {
+     "tf": "5m",
+     "trades": 5,
+     "win_rate": 60.0,
+     "expectancy": 0.1628,
+     "total_r": 0.81,
+     "profit_factor": 1.862,
+     "max_dd": 0.69
+    }
+   },
+   "datasets_traded": 43,
+   "passed": false,
+   "top": [
+    {
+     "id": 9113,
+     "params": {
+      "rsi_p": 4,
+      "entry_th": 10,
+      "exit_th": 70,
+      "trend": "ema100",
+      "stop_atr": 0.0,
+      "max_hold": 32,
+      "day": "all"
+     },
+     "sim": {
+      "max_hold": 32,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 94,
+      "win_rate": 54.25,
+      "expectancy": 0.0527,
+      "total_r": 4.95,
+      "profit_factor": 1.151,
+      "max_dd": 29.39,
+      "avg_win": 0.742,
+      "avg_loss": -0.765
+     },
+     "test": {
+      "trades": 39,
+      "win_rate": 38.46,
+      "expectancy": -0.2494,
+      "total_r": -9.75,
+      "profit_factor": 0.537,
+      "max_dd": 20.97,
+      "avg_win": 0.751,
+      "avg_loss": -0.874
+     },
+     "all": {
+      "trades": 133,
+      "win_rate": 49.62,
+      "expectancy": -0.0359,
+      "total_r": -4.79,
+      "profit_factor": 0.911,
+      "max_dd": 47.62,
+      "avg_win": 0.744,
+      "avg_loss": -0.804
+     },
+     "positive_datasets_pct": 34.9,
+     "score": 0.0402,
+     "datasets_traded": 43
+    },
+    {
+     "id": 9114,
+     "params": {
+      "rsi_p": 4,
+      "entry_th": 10,
+      "exit_th": 70,
+      "trend": "ema100",
+      "stop_atr": 0.0,
+      "max_hold": 32,
+      "day": "skip_mon"
+     },
+     "sim": {
+      "max_hold": 32,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 73,
+      "win_rate": 50.69,
+      "expectancy": 0.0567,
+      "total_r": 4.14,
+      "profit_factor": 1.159,
+      "max_dd": 23.34,
+      "avg_win": 0.815,
+      "avg_loss": -0.723
+     },
+     "test": {
+      "trades": 34,
+      "win_rate": 38.24,
+      "expectancy": -0.2367,
+      "total_r": -8.07,
+      "profit_factor": 0.554,
+      "max_dd": 18.05,
+      "avg_win": 0.77,
+      "avg_loss": -0.86
+     },
+     "all": {
+      "trades": 107,
+      "win_rate": 46.73,
+      "expectancy": -0.0366,
+      "total_r": -3.93,
+      "profit_factor": 0.911,
+      "max_dd": 38.85,
+      "avg_win": 0.804,
+      "avg_loss": -0.774
+     },
+     "positive_datasets_pct": 31.7,
+     "score": 0.0397,
+     "datasets_traded": 41
+    },
+    {
+     "id": 9181,
+     "params": {
+      "rsi_p": 4,
+      "entry_th": 10,
+      "exit_th": 80,
+      "trend": "ema100",
+      "stop_atr": 0.0,
+      "max_hold": 8,
+      "day": "all"
+     },
+     "sim": {
+      "max_hold": 8,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 95,
+      "win_rate": 48.42,
+      "expectancy": 0.0535,
+      "total_r": 5.11,
+      "profit_factor": 1.153,
+      "max_dd": 28.75,
+      "avg_win": 0.834,
+      "avg_loss": -0.679
+     },
+     "test": {
+      "trades": 42,
+      "win_rate": 38.09,
+      "expectancy": -0.3542,
+      "total_r": -14.89,
+      "profit_factor": 0.427,
+      "max_dd": 25.94,
+      "avg_win": 0.692,
+      "avg_loss": -0.998
+     },
+     "all": {
+      "trades": 137,
+      "win_rate": 45.26,
+      "expectancy": -0.0714,
+      "total_r": -9.78,
+      "profit_factor": 0.835,
+      "max_dd": 51.34,
+      "avg_win": 0.798,
+      "avg_loss": -0.79
+     },
+     "positive_datasets_pct": 30.2,
+     "score": 0.0385,
+     "datasets_traded": 43
+    },
+    {
+     "id": 8106,
+     "params": {
+      "rsi_p": 3,
+      "entry_th": 5,
+      "exit_th": 80,
+      "trend": "ema100",
+      "stop_atr": 0.0,
+      "max_hold": 32,
+      "day": "skip_mon"
+     },
+     "sim": {
+      "max_hold": 32,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 68,
+      "win_rate": 50.0,
+      "expectancy": 0.0151,
+      "total_r": 1.03,
+      "profit_factor": 1.046,
+      "max_dd": 19.54,
+      "avg_win": 0.679,
+      "avg_loss": -0.649
+     },
+     "test": {
+      "trades": 28,
+      "win_rate": 35.71,
+      "expectancy": -0.3543,
+      "total_r": -9.93,
+      "profit_factor": 0.435,
+      "max_dd": 17.33,
+      "avg_win": 0.765,
+      "avg_loss": -0.976
+     },
+     "all": {
+      "trades": 96,
+      "win_rate": 45.83,
+      "expectancy": -0.0926,
+      "total_r": -8.88,
+      "profit_factor": 0.776,
+      "max_dd": 35.26,
+      "avg_win": 0.698,
+      "avg_loss": -0.762
+     },
+     "positive_datasets_pct": 23.7,
+     "score": 0.0065,
+     "datasets_traded": 38
+    },
+    {
+     "id": 9199,
+     "params": {
+      "rsi_p": 4,
+      "entry_th": 10,
+      "exit_th": 80,
+      "trend": "ema200",
+      "stop_atr": 0.0,
+      "max_hold": 8,
+      "day": "all"
+     },
+     "sim": {
+      "max_hold": 8,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 191,
+      "win_rate": 46.07,
+      "expectancy": -0.0284,
+      "total_r": -5.41,
+      "profit_factor": 0.928,
+      "max_dd": 60.16,
+      "avg_win": 0.793,
+      "avg_loss": -0.73
+     },
+     "test": {
+      "trades": 82,
+      "win_rate": 46.34,
+      "expectancy": -0.3678,
+      "total_r": -30.15,
+      "profit_factor": 0.438,
+      "max_dd": 52.58,
+      "avg_win": 0.618,
+      "avg_loss": -1.219
+     },
+     "all": {
+      "trades": 273,
+      "win_rate": 46.15,
+      "expectancy": -0.1303,
+      "total_r": -35.55,
+      "profit_factor": 0.724,
+      "max_dd": 99.87,
+      "avg_win": 0.74,
+      "avg_loss": -0.876
+     },
+     "positive_datasets_pct": 29.8,
+     "score": -0.0291,
+     "datasets_traded": 57
+    }
+   ]
+  },
+  "vwap_sd2_reversion": {
+   "mode": "vwap_sd2_reversion",
+   "timeframe": "5m",
+   "params": {
+    "vp": 100,
+    "dev": 2.5,
+    "confirm": "close_up",
+    "stop_atr": 1.5,
+    "target": "rr2.0",
+    "session": "london",
+    "max_hold": 24,
+    "side": "long"
+   },
+   "sim": {
+    "max_hold": 24,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 0
+   },
+   "train": {
+    "trades": 195,
+    "win_rate": 38.97,
+    "expectancy": -0.0782,
+    "total_r": -15.22,
+    "profit_factor": 0.89,
+    "max_dd": 107.23,
+    "avg_win": 1.625,
+    "avg_loss": -1.166
+   },
+   "test": {
+    "trades": 105,
+    "win_rate": 39.05,
+    "expectancy": -0.0288,
+    "total_r": -3.03,
+    "profit_factor": 0.955,
+    "max_dd": 60.86,
+    "avg_win": 1.564,
+    "avg_loss": -1.049
+   },
+   "all": {
+    "trades": 300,
+    "win_rate": 39.0,
+    "expectancy": -0.0609,
+    "total_r": -18.24,
+    "profit_factor": 0.911,
+    "max_dd": 145.51,
+    "avg_win": 1.603,
+    "avg_loss": -1.125
+   },
+   "positive_datasets_pct": 35.0,
+   "datasets": {
+    "ADAUSDT_15m": {
+     "tf": "15m",
+     "trades": 3,
+     "win_rate": 33.33,
+     "expectancy": 0.0644,
+     "total_r": 0.19,
+     "profit_factor": 1.114,
+     "max_dd": 1.7
+    },
+    "AVAXUSDT_15m": {
+     "tf": "15m",
+     "trades": 2,
+     "win_rate": 0.0,
+     "expectancy": -1.0899,
+     "total_r": -2.18,
+     "profit_factor": 0.0,
+     "max_dd": 2.18
+    },
+    "BNBUSDT_15m": {
+     "tf": "15m",
+     "trades": 4,
+     "win_rate": 50.0,
+     "expectancy": 0.2977,
+     "total_r": 1.19,
+     "profit_factor": 1.51,
+     "max_dd": 1.21
+    },
+    "BTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 4,
+     "win_rate": 75.0,
+     "expectancy": 0.8094,
+     "total_r": 3.24,
+     "profit_factor": 3.944,
+     "max_dd": 1.1
+    },
+    "DOGEUSDT_15m": {
+     "tf": "15m",
+     "trades": 3,
+     "win_rate": 33.33,
+     "expectancy": -0.3659,
+     "total_r": -1.1,
+     "profit_factor": 0.51,
+     "max_dd": 2.24
+    },
+    "ETHUSDT_15m": {
+     "tf": "15m",
+     "trades": 2,
+     "win_rate": 0.0,
+     "expectancy": -1.1006,
+     "total_r": -2.2,
+     "profit_factor": 0.0,
+     "max_dd": 2.2
+    },
+    "LINKUSDT_15m": {
+     "tf": "15m",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": 0.3834,
+     "total_r": 0.77,
+     "profit_factor": 1.688,
+     "max_dd": 1.11
+    },
+    "LTCUSDT_15m": {
+     "tf": "15m",
+     "trades": 3,
+     "win_rate": 0.0,
+     "expectancy": -1.1629,
+     "total_r": -3.49,
+     "profit_factor": 0.0,
+     "max_dd": 3.49
+    },
+    "SOLUSDT_15m": {
+     "tf": "15m",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": 0.3926,
+     "total_r": 0.79,
+     "profit_factor": 1.722,
+     "max_dd": 1.09
+    },
+    "XRPUSDT_15m": {
+     "tf": "15m",
+     "trades": 4,
+     "win_rate": 0.0,
+     "expectancy": -0.9607,
+     "total_r": -3.84,
+     "profit_factor": 0.0,
+     "max_dd": 3.84
+    },
+    "CL_F_15m": {
+     "tf": "15m",
+     "trades": 3,
+     "win_rate": 33.33,
+     "expectancy": -0.0383,
+     "total_r": -0.11,
+     "profit_factor": 0.945,
+     "max_dd": 2.08
+    },
+    "GC_F_15m": {
+     "tf": "15m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.985,
+     "total_r": 1.99,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "EURUSD_X_15m": {
+     "tf": "15m",
+     "trades": 3,
+     "win_rate": 0.0,
+     "expectancy": -1.1853,
+     "total_r": -3.56,
+     "profit_factor": 0.0,
+     "max_dd": 3.56
+    },
+    "GBPUSD_X_15m": {
+     "tf": "15m",
+     "trades": 9,
+     "win_rate": 33.33,
+     "expectancy": -0.3433,
+     "total_r": -3.09,
+     "profit_factor": 0.634,
+     "max_dd": 7.29
+    },
+    "ADAUSDT_1h": {
+     "tf": "1h",
+     "trades": 2,
+     "win_rate": 100.0,
+     "expectancy": 1.9232,
+     "total_r": 3.85,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "AVAXUSDT_1h": {
+     "tf": "1h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -1.0613,
+     "total_r": -1.06,
+     "profit_factor": 0.0,
+     "max_dd": 1.06
+    },
+    "BNBUSDT_1h": {
+     "tf": "1h",
+     "trades": 4,
+     "win_rate": 50.0,
+     "expectancy": 0.4022,
+     "total_r": 1.61,
+     "profit_factor": 1.728,
+     "max_dd": 1.13
+    },
+    "BTCUSDT_1h": {
+     "tf": "1h",
+     "trades": 3,
+     "win_rate": 33.33,
+     "expectancy": -0.0857,
+     "total_r": -0.26,
+     "profit_factor": 0.883,
+     "max_dd": 2.19
+    },
+    "DOGEUSDT_1h": {
+     "tf": "1h",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": 0.4357,
+     "total_r": 0.87,
+     "profit_factor": 1.824,
+     "max_dd": 1.06
+    },
+    "ETHUSDT_1h": {
+     "tf": "1h",
+     "trades": 2,
+     "win_rate": 100.0,
+     "expectancy": 1.9302,
+     "total_r": 3.86,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "LINKUSDT_1h": {
+     "tf": "1h",
+     "trades": 3,
+     "win_rate": 100.0,
+     "expectancy": 1.9363,
+     "total_r": 5.81,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "LTCUSDT_1h": {
+     "tf": "1h",
+     "trades": 2,
+     "win_rate": 0.0,
+     "expectancy": -1.0858,
+     "total_r": -2.17,
+     "profit_factor": 0.0,
+     "max_dd": 2.17
+    },
+    "SOLUSDT_1h": {
+     "tf": "1h",
+     "trades": 2,
+     "win_rate": 100.0,
+     "expectancy": 0.6001,
+     "total_r": 1.2,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "XRPUSDT_1h": {
+     "tf": "1h",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": 0.4139,
+     "total_r": 0.83,
+     "profit_factor": 1.767,
+     "max_dd": 1.08
+    },
+    "CL_F_1h": {
+     "tf": "1h",
+     "trades": 4,
+     "win_rate": 0.0,
+     "expectancy": -1.0149,
+     "total_r": -4.06,
+     "profit_factor": 0.0,
+     "max_dd": 4.06
+    },
+    "ES_F_1h": {
+     "tf": "1h",
+     "trades": 9,
+     "win_rate": 44.44,
+     "expectancy": 0.3218,
+     "total_r": 2.9,
+     "profit_factor": 1.571,
+     "max_dd": 3.04
+    },
+    "GC_F_1h": {
+     "tf": "1h",
+     "trades": 5,
+     "win_rate": 40.0,
+     "expectancy": -0.0537,
+     "total_r": -0.27,
+     "profit_factor": 0.911,
+     "max_dd": 3.02
+    },
+    "NQ_F_1h": {
+     "tf": "1h",
+     "trades": 4,
+     "win_rate": 25.0,
+     "expectancy": -0.2537,
+     "total_r": -1.01,
+     "profit_factor": 0.663,
+     "max_dd": 2.01
+    },
+    "EURUSD_X_1h": {
+     "tf": "1h",
+     "trades": 9,
+     "win_rate": 22.22,
+     "expectancy": -0.3949,
+     "total_r": -3.55,
+     "profit_factor": 0.523,
+     "max_dd": 3.55
+    },
+    "GBPUSD_X_1h": {
+     "tf": "1h",
+     "trades": 13,
+     "win_rate": 38.46,
+     "expectancy": -0.0143,
+     "total_r": -0.19,
+     "profit_factor": 0.978,
+     "max_dd": 3.21
+    },
+    "ADAUSDT_4h": {
+     "tf": "4h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -1.0243,
+     "total_r": -1.02,
+     "profit_factor": 0.0,
+     "max_dd": 1.02
+    },
+    "AVAXUSDT_4h": {
+     "tf": "4h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -1.0353,
+     "total_r": -1.04,
+     "profit_factor": 0.0,
+     "max_dd": 1.04
+    },
+    "BNBUSDT_4h": {
+     "tf": "4h",
+     "trades": 2,
+     "win_rate": 0.0,
+     "expectancy": -1.0407,
+     "total_r": -2.08,
+     "profit_factor": 0.0,
+     "max_dd": 2.08
+    },
+    "BTCUSDT_4h": {
+     "tf": "4h",
+     "trades": 4,
+     "win_rate": 25.0,
+     "expectancy": -0.292,
+     "total_r": -1.17,
+     "profit_factor": 0.625,
+     "max_dd": 2.07
+    },
+    "DOGEUSDT_4h": {
+     "tf": "4h",
+     "trades": 3,
+     "win_rate": 0.0,
+     "expectancy": -1.0316,
+     "total_r": -3.09,
+     "profit_factor": 0.0,
+     "max_dd": 3.09
+    },
+    "ETHUSDT_4h": {
+     "tf": "4h",
+     "trades": 4,
+     "win_rate": 0.0,
+     "expectancy": -1.049,
+     "total_r": -4.2,
+     "profit_factor": 0.0,
+     "max_dd": 4.2
+    },
+    "LINKUSDT_4h": {
+     "tf": "4h",
+     "trades": 1,
+     "win_rate": 0.0,
+     "expectancy": -1.0201,
+     "total_r": -1.02,
+     "profit_factor": 0.0,
+     "max_dd": 1.02
+    },
+    "LTCUSDT_4h": {
+     "tf": "4h",
+     "trades": 2,
+     "win_rate": 0.0,
+     "expectancy": -1.0307,
+     "total_r": -2.06,
+     "profit_factor": 0.0,
+     "max_dd": 2.06
+    },
+    "SOLUSDT_4h": {
+     "tf": "4h",
+     "trades": 2,
+     "win_rate": 50.0,
+     "expectancy": -0.2375,
+     "total_r": -0.48,
+     "profit_factor": 0.536,
+     "max_dd": 1.02
+    },
+    "CL_F_4h": {
+     "tf": "4h",
+     "trades": 3,
+     "win_rate": 33.33,
+     "expectancy": -0.2618,
+     "total_r": -0.79,
+     "profit_factor": 0.61,
+     "max_dd": 1.01
+    },
+    "ES_F_4h": {
+     "tf": "4h",
+     "trades": 6,
+     "win_rate": 50.0,
+     "expectancy": 0.4944,
+     "total_r": 2.97,
+     "profit_factor": 1.981,
+     "max_dd": 3.02
+    },
+    "GC_F_4h": {
+     "tf": "4h",
+     "trades": 3,
+     "win_rate": 33.33,
+     "expectancy": -0.3117,
+     "total_r": -0.94,
+     "profit_factor": 0.534,
+     "max_dd": 2.01
+    },
+    "NQ_F_4h": {
+     "tf": "4h",
+     "trades": 3,
+     "win_rate": 66.67,
+     "expectancy": 0.9989,
+     "total_r": 3.0,
+     "profit_factor": 3.992,
+     "max_dd": 1.0
+    },
+    "EURUSD_X_4h": {
+     "tf": "4h",
+     "trades": 4,
+     "win_rate": 50.0,
+     "expectancy": 0.2158,
+     "total_r": 0.86,
+     "profit_factor": 1.415,
+     "max_dd": 1.05
+    },
+    "GBPUSD_X_4h": {
+     "tf": "4h",
+     "trades": 6,
+     "win_rate": 33.33,
+     "expectancy": -0.293,
+     "total_r": -1.76,
+     "profit_factor": 0.572,
+     "max_dd": 2.7
+    },
+    "ADAUSDT_5m": {
+     "tf": "5m",
+     "trades": 4,
+     "win_rate": 25.0,
+     "expectancy": -0.4423,
+     "total_r": -1.77,
+     "profit_factor": 0.504,
+     "max_dd": 3.57
+    },
+    "BNBUSDT_5m": {
+     "tf": "5m",
+     "trades": 9,
+     "win_rate": 55.56,
+     "expectancy": -0.0009,
+     "total_r": -0.01,
+     "profit_factor": 0.999,
+     "max_dd": 2.7
+    },
+    "BTCUSDT_5m": {
+     "tf": "5m",
+     "trades": 9,
+     "win_rate": 55.56,
+     "expectancy": -0.0084,
+     "total_r": -0.08,
+     "profit_factor": 0.985,
+     "max_dd": 2.84
+    },
+    "DOGEUSDT_5m": {
+     "tf": "5m",
+     "trades": 7,
+     "win_rate": 28.57,
+     "expectancy": -0.4438,
+     "total_r": -3.11,
+     "profit_factor": 0.378,
+     "max_dd": 4.99
+    },
+    "ETHUSDT_5m": {
+     "tf": "5m",
+     "trades": 8,
+     "win_rate": 75.0,
+     "expectancy": 1.0324,
+     "total_r": 8.26,
+     "profit_factor": 5.937,
+     "max_dd": 1.32
+    },
+    "LINKUSDT_5m": {
+     "tf": "5m",
+     "trades": 6,
+     "win_rate": 33.33,
+     "expectancy": -0.2256,
+     "total_r": -1.35,
+     "profit_factor": 0.722,
+     "max_dd": 4.88
+    },
+    "LTCUSDT_5m": {
+     "tf": "5m",
+     "trades": 1,
+     "win_rate": 100.0,
+     "expectancy": 1.6605,
+     "total_r": 1.66,
+     "profit_factor": 999.0,
+     "max_dd": 0.0
+    },
+    "SOLUSDT_5m": {
+     "tf": "5m",
+     "trades": 8,
+     "win_rate": 37.5,
+     "expectancy": -0.0363,
+     "total_r": -0.29,
+     "profit_factor": 0.935,
+     "max_dd": 3.21
+    },
+    "XRPUSDT_5m": {
+     "tf": "5m",
+     "trades": 5,
+     "win_rate": 20.0,
+     "expectancy": -0.5183,
+     "total_r": -2.59,
+     "profit_factor": 0.391,
+     "max_dd": 2.59
+    },
+    "CL_F_5m": {
+     "tf": "5m",
+     "trades": 11,
+     "win_rate": 45.45,
+     "expectancy": 0.295,
+     "total_r": 3.25,
+     "profit_factor": 1.512,
+     "max_dd": 3.14
+    },
+    "ES_F_5m": {
+     "tf": "5m",
+     "trades": 7,
+     "win_rate": 42.86,
+     "expectancy": 0.2496,
+     "total_r": 1.75,
+     "profit_factor": 1.421,
+     "max_dd": 2.1
+    },
+    "GC_F_5m": {
+     "tf": "5m",
+     "trades": 3,
+     "win_rate": 33.33,
+     "expectancy": -0.0179,
+     "total_r": -0.05,
+     "profit_factor": 0.974,
+     "max_dd": 2.04
+    },
+    "NQ_F_5m": {
+     "tf": "5m",
+     "trades": 7,
+     "win_rate": 71.43,
+     "expectancy": 1.1352,
+     "total_r": 7.95,
+     "profit_factor": 4.946,
+     "max_dd": 1.01
+    },
+    "EURUSD_X_5m": {
+     "tf": "5m",
+     "trades": 24,
+     "win_rate": 45.83,
+     "expectancy": 0.0142,
+     "total_r": 0.34,
+     "profit_factor": 1.021,
+     "max_dd": 5.72
+    },
+    "GBPUSD_X_5m": {
+     "tf": "5m",
+     "trades": 34,
+     "win_rate": 32.35,
+     "expectancy": -0.4807,
+     "total_r": -16.34,
+     "profit_factor": 0.475,
+     "max_dd": 16.34
+    }
+   },
+   "datasets_traded": 60,
+   "passed": false,
+   "top": [
+    {
+     "id": 11229,
+     "params": {
+      "vp": 100,
+      "dev": 2.5,
+      "confirm": "close_up",
+      "stop_atr": 1.5,
+      "target": "rr2.0",
+      "session": "london",
+      "max_hold": 24,
+      "side": "long"
+     },
+     "sim": {
+      "max_hold": 24,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 195,
+      "win_rate": 38.97,
+      "expectancy": -0.0782,
+      "total_r": -15.22,
+      "profit_factor": 0.89,
+      "max_dd": 107.23,
+      "avg_win": 1.625,
+      "avg_loss": -1.166
+     },
+     "test": {
+      "trades": 105,
+      "win_rate": 39.05,
+      "expectancy": -0.0288,
+      "total_r": -3.03,
+      "profit_factor": 0.955,
+      "max_dd": 60.86,
+      "avg_win": 1.564,
+      "avg_loss": -1.049
+     },
+     "all": {
+      "trades": 300,
+      "win_rate": 39.0,
+      "expectancy": -0.0609,
+      "total_r": -18.24,
+      "profit_factor": 0.911,
+      "max_dd": 145.51,
+      "avg_win": 1.603,
+      "avg_loss": -1.125
+     },
+     "positive_datasets_pct": 35.0,
+     "score": -0.0807,
+     "datasets_traded": 60
+    },
+    {
+     "id": 11208,
+     "params": {
+      "vp": 100,
+      "dev": 2.5,
+      "confirm": "close_up",
+      "stop_atr": 1.5,
+      "target": "mean",
+      "session": "london",
+      "max_hold": 48,
+      "side": "both"
+     },
+     "sim": {
+      "max_hold": 48,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 347,
+      "win_rate": 27.95,
+      "expectancy": -0.1007,
+      "total_r": -34.92,
+      "profit_factor": 0.878,
+      "max_dd": 215.74,
+      "avg_win": 2.586,
+      "avg_loss": -1.143
+     },
+     "test": {
+      "trades": 173,
+      "win_rate": 28.9,
+      "expectancy": -0.1348,
+      "total_r": -23.27,
+      "profit_factor": 0.834,
+      "max_dd": 113.26,
+      "avg_win": 2.331,
+      "avg_loss": -1.137
+     },
+     "all": {
+      "trades": 520,
+      "win_rate": 28.27,
+      "expectancy": -0.112,
+      "total_r": -58.26,
+      "profit_factor": 0.863,
+      "max_dd": 285.46,
+      "avg_win": 2.499,
+      "avg_loss": -1.141
+     },
+     "positive_datasets_pct": 40.3,
+     "score": -0.1193,
+     "datasets_traded": 62
+    },
+    {
+     "id": 11172,
+     "params": {
+      "vp": 100,
+      "dev": 2.5,
+      "confirm": "close_up",
+      "stop_atr": 1.0,
+      "target": "mean",
+      "session": "london",
+      "max_hold": 48,
+      "side": "both"
+     },
+     "sim": {
+      "max_hold": 48,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 340,
+      "win_rate": 20.29,
+      "expectancy": -0.1496,
+      "total_r": -50.86,
+      "profit_factor": 0.844,
+      "max_dd": 257.08,
+      "avg_win": 3.984,
+      "avg_loss": -1.202
+     },
+     "test": {
+      "trades": 176,
+      "win_rate": 21.02,
+      "expectancy": -0.2183,
+      "total_r": -38.43,
+      "profit_factor": 0.771,
+      "max_dd": 137.3,
+      "avg_win": 3.482,
+      "avg_loss": -1.203
+     },
+     "all": {
+      "trades": 516,
+      "win_rate": 20.54,
+      "expectancy": -0.173,
+      "total_r": -89.27,
+      "profit_factor": 0.819,
+      "max_dd": 339.94,
+      "avg_win": 3.808,
+      "avg_loss": -1.202
+     },
+     "positive_datasets_pct": 35.5,
+     "score": -0.1664,
+     "datasets_traded": 62
+    },
+    {
+     "id": 11388,
+     "params": {
+      "vp": 100,
+      "dev": 3.0,
+      "confirm": "close_up",
+      "stop_atr": 1.0,
+      "target": "mean",
+      "session": "london",
+      "max_hold": 48,
+      "side": "both"
+     },
+     "sim": {
+      "max_hold": 48,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 108,
+      "win_rate": 19.44,
+      "expectancy": -0.1037,
+      "total_r": -11.22,
+      "profit_factor": 0.893,
+      "max_dd": 85.94,
+      "avg_win": 4.455,
+      "avg_loss": -1.204
+     },
+     "test": {
+      "trades": 57,
+      "win_rate": 28.07,
+      "expectancy": 0.1571,
+      "total_r": 8.94,
+      "profit_factor": 1.183,
+      "max_dd": 48.79,
+      "avg_win": 3.608,
+      "avg_loss": -1.19
+     },
+     "all": {
+      "trades": 165,
+      "win_rate": 22.42,
+      "expectancy": -0.0136,
+      "total_r": -2.24,
+      "profit_factor": 0.985,
+      "max_dd": 122.0,
+      "avg_win": 4.089,
+      "avg_loss": -1.199
+     },
+     "positive_datasets_pct": 25.5,
+     "score": -0.4076,
+     "datasets_traded": 51
+    },
+    {
+     "id": 11231,
+     "params": {
+      "vp": 100,
+      "dev": 2.5,
+      "confirm": "close_up",
+      "stop_atr": 1.5,
+      "target": "rr2.0",
+      "session": "london",
+      "max_hold": 48,
+      "side": "long"
+     },
+     "sim": {
+      "max_hold": 48,
+      "trail_atr": 0.0,
+      "trail_after_r": 1.0,
+      "max_trades_day": 0
+     },
+     "train": {
+      "trades": 195,
+      "win_rate": 35.9,
+      "expectancy": -0.1116,
+      "total_r": -21.74,
+      "profit_factor": 0.851,
+      "max_dd": 115.9,
+      "avg_win": 1.78,
+      "avg_loss": -1.171
+     },
+     "test": {
+      "trades": 105,
+      "win_rate": 40.0,
+      "expectancy": 0.0116,
+      "total_r": 1.22,
+      "profit_factor": 1.018,
+      "max_dd": 64.55,
+      "avg_win": 1.709,
+      "avg_loss": -1.12
+     },
+     "all": {
+      "trades": 300,
+      "win_rate": 37.33,
+      "expectancy": -0.0684,
+      "total_r": -20.47,
+      "profit_factor": 0.905,
+      "max_dd": 156.16,
+      "avg_win": 1.754,
+      "avg_loss": -1.154
+     },
+     "positive_datasets_pct": 36.7,
+     "score": -0.5574,
+     "datasets_traded": 60
+    }
+   ]
+  }
+ },
+ "notes": [
+  "Entry at next bar open after signal close; stop checked before target; fees from cost_frac/cost_abs.",
+  "70/30 chronological train/test split per dataset; aggregated metrics weighted by trades.",
+  "Extended Binance caches in /tmp/desk_cache_a: 15m 12,000 bars for 10 symbols (~125 days) and 5m 12,000/30,000 bars (~42/104 days).",
+  "Full evaluation uses every cached dataset with timeframe 5m/15m/1h/4h/1d.",
+  "passed = total trades>=30, train expectancy>0, test expectancy>0, PF>=1.05, positive datasets>=35%."
+ ]
+}

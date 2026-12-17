@@ -689,6 +689,44 @@ STRATEGY_PRESETS: dict[str, dict[str, float | int | bool | str]] = {
         "daily_target_mode": "pct", "daily_target_value": 3.0,
     },
 }
+# Public desk strategies (research_desk_a/b/c/d, data/desk_research_results.json).
+# The live bot runs on its tick stream; the research timeframes are in the cards.
+_DESK_PRESET_CONFIG: dict[str, dict[str, float | int | str]] = {
+    "orb15_breakout": {"timeframe_seconds": 15, "orb_range_min": 10, "asset_class": "indices"},
+    "orb5_first_candle": {"timeframe_seconds": 15, "asset_class": "indices"},
+    "ema_stack_atr_trail": {"timeframe_seconds": 15},
+    "bollinger_5m_reversion": {"timeframe_seconds": 15},
+    "asia_range_sweep": {"timeframe_seconds": 15},
+    "silver_bullet_fvg": {"timeframe_seconds": 15},
+    "turtle_soup_15m": {"timeframe_seconds": 15},
+    "volume_breakout_15m": {"timeframe_seconds": 15},
+    "macd_ema200": {"timeframe_seconds": 15},
+    "turn_of_month": {"timeframe_seconds": 30},
+    "ath_turnaround_tuesday": {"timeframe_seconds": 30},
+    "ath_morning_range_breakout": {"timeframe_seconds": 30},
+    "ath_morning_range_both": {"timeframe_seconds": 30},
+    "chandelier_trend": {"timeframe_seconds": 15},
+    "ath_internal_bar_strength": {"timeframe_seconds": 15},
+}
+for _desk_mode, _desk_cfg in _DESK_PRESET_CONFIG.items():
+    _preset: dict[str, float | int | bool | str] = {
+        "strategy_mode": _desk_mode,
+        "ema_fast_period": 9, "ema_slow_period": 21, "sma_period": 100,
+        "atr_period": 14, "atr_multiplier": 2.0, "use_wilder": True,
+        "timeframe_seconds": int(_desk_cfg["timeframe_seconds"]),
+        "min_risk": 1.0, "max_risk": 2.0,
+        "cooldown_seconds": 30, "max_trades": 20,
+        "stop_loss_points": 0.0, "take_profit_points": 0.0,
+        "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
+        "trailing_lock_in_points": 0.0,
+        "max_trades_per_day": 2, "loss_streak_pause": 2, "loss_streak_pause_minutes": 0,
+        "daily_loss_mode": "pct", "daily_loss_value": 2.0,
+        "daily_target_mode": "pct", "daily_target_value": 3.0,
+    }
+    for _k in ("orb_range_min", "orb_start_utc_min", "asset_class"):
+        if _k in _desk_cfg:
+            _preset[_k] = _desk_cfg[_k]
+    STRATEGY_PRESETS[_desk_mode] = _preset
 STRATEGY_QUICK_SETUPS: dict[str, dict[str, float | str]] = {
     "fx_eurusd": {
         "label": "FX EURUSD One-Tap",
@@ -892,6 +930,34 @@ STRATEGY_MODE_ALIASES.update({
     "ronin_range_choch_slow": "ronin_range_choch_slow",
     "range_choch_tight": "ronin_range_choch_tight",
     "ronin_range_choch_tight": "ronin_range_choch_tight",
+})
+_DESK_MODE_NAMES = {
+    "orb15_breakout": "📐 ORB 15m Breakout (NY Open)",
+    "orb5_first_candle": "🕯 First 5m Candle Breakout",
+    "ema_stack_atr_trail": "📈 EMA Stack Pullback + ATR Stop",
+    "bollinger_5m_reversion": "🌊 Bollinger Lower-Band Reversion 5m",
+    "asia_range_sweep": "🌏 Asian Range Sweep + CHoCH",
+    "silver_bullet_fvg": "🔫 Silver Bullet FVG (10-11 ET)",
+    "turtle_soup_15m": "🐢 Turtle Soup Failed Breakout 15m",
+    "volume_breakout_15m": "📊 Price + Volume Breakout 15m",
+    "macd_ema200": "⚡ MACD Pullback + EMA Trend (1h)",
+    "turn_of_month": "📅 Turn-of-the-Month (Daily)",
+    "ath_turnaround_tuesday": "🔄 Turnaround Tuesday (Day-of-Week)",
+    "ath_morning_range_breakout": "🌅 Morning Range Breakout (Short)",
+    "ath_morning_range_both": "🌅 Morning Range Breakout (Both)",
+    "chandelier_trend": "🕯 EMA Cross + Chandelier ATR Trail",
+    "ath_internal_bar_strength": "🌙 Internal Bar Strength: Weak Close",
+}
+STRATEGY_MODE_NAMES.update(_DESK_MODE_NAMES)
+STRATEGY_MODE_ALIASES.update({
+    "orb15": "orb15_breakout", "orb5": "orb5_first_candle",
+    "ema_stack": "ema_stack_atr_trail", "bollinger5": "bollinger_5m_reversion",
+    "asia_sweep": "asia_range_sweep", "silver_bullet": "silver_bullet_fvg",
+    "turtle_soup": "turtle_soup_15m", "volume_breakout": "volume_breakout_15m",
+    "macd_ema": "macd_ema200", "tom": "turn_of_month",
+    "turnaround": "ath_turnaround_tuesday", "morning_range": "ath_morning_range_breakout",
+    "morning_range_both": "ath_morning_range_both", "chandelier": "chandelier_trend",
+    "ibs": "ath_internal_bar_strength", "weak_close": "ath_internal_bar_strength",
 })
 
 
@@ -2356,6 +2422,14 @@ class TelegramTradingBot:
         for key in ("risk_value", "daily_loss_value", "daily_target_value", "max_daily_loss"):
             if key in preset:
                 setattr(strategy, key, max(0.0, float(preset[key])))
+        for key in ("orb_range_min", "orb_start_utc_min", "swing_lookback", "bollinger_period",
+                    "macd_fast", "macd_slow", "macd_signal", "donchian_period", "vwap_period"):
+            if key in preset:
+                setattr(strategy, key, int(preset[key]))
+        if "bollinger_std" in preset:
+            strategy.bollinger_std = float(preset["bollinger_std"])
+        if "asset_class" in preset:
+            strategy.asset_class = str(preset["asset_class"])
 
     @staticmethod
     def _apply_trailing_preset(strategy: Any, preset: dict[str, float]) -> None:

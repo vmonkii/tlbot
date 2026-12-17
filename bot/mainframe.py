@@ -743,12 +743,22 @@ def make_app():
     def api_desk_doc():
         try:
             from bot import desk
-            doc = desk.read_doc(str(request.args.get("key", "")))
+            key = str(request.args.get("key", ""))
+            doc = desk.read_doc_soft(key) if hasattr(desk, "read_doc_soft") else desk.read_doc(key)
             if not doc:
                 return jsonify({"error": "not found"}), 404
             return jsonify(doc)
         except Exception as exc:  # noqa: BLE001
             return jsonify({"error": str(exc)[:160]}), 400
+
+    @app.get("/mf/api/desk/job")
+    @guard
+    def api_desk_job():
+        try:
+            from bot import desk
+            return jsonify(desk.job_status(str(request.args.get("id", ""))))
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "status": "error", "error": str(exc)[:160]})
 
     @app.post("/mf/api/desk/run")
     @guard
@@ -758,6 +768,11 @@ def make_app():
             d = request.get_json(silent=True) or {}
             role = str(d.get("role", "all")).strip().lower()
             topic = str(d.get("topic", ""))[:240]
+            want_async = bool(d.get("async") or d.get("background") or
+                              str(request.args.get("async", "")).lower() in ("1", "true", "yes"))
+            if want_async and hasattr(desk, "start_desk_job"):
+                res = desk.start_desk_job(role, topic)
+                return jsonify(res if isinstance(res, dict) else {"ok": False, "error": "bad result"})
             if role in ("", "all", "swarm", "desk"):
                 res = desk.run_swarm(topic)
             else:

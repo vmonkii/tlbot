@@ -13,6 +13,7 @@ from bot import desk
 def pipe(tmp_path, monkeypatch):
     monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
     monkeypatch.setenv("ATH_DESK_PIPELINE", str(tmp_path / "desk" / "pipeline"))
+    monkeypatch.setenv("ATH_DESK_SEED_LEADS", "0")
     path = tmp_path / "desk" / "pipeline"
     desk.ensure_layout()
     return path
@@ -34,7 +35,7 @@ def _move_out_of_library(pipe, card_id: str, dest: str) -> None:
 def test_layout_seeds_active_strategies_once(pipe):
     b = desk.board()
     assert b["ok"]
-    assert b["counts"]["library"] == 5
+    assert b["counts"]["library"] == 20
     assert {r["name"] for r in b["library"]} == set(desk._active_modes()[0])
     assert (pipe / "4-validate" / "waiting").is_dir()
     assert (pipe / "parked").is_dir() and (pipe / "retired").is_dir()
@@ -45,15 +46,28 @@ def test_layout_seeds_active_strategies_once(pipe):
     assert any("seeded" in l["text"] for l in b["activity"])
 
 
+def test_seed_leads_creates_research_cards(pipe, monkeypatch):
+    from bot.desk_strategies import LEAD_MODES
+    monkeypatch.setenv("ATH_DESK_SEED_LEADS", "1")
+    created = desk.seed_strategies()
+    assert len(created) == len(LEAD_MODES)
+    for cid in created:
+        card = desk.get_card(cid)
+        assert card and card["location"] == "1-research/ready"
+        assert card["mode"] in LEAD_MODES
+    assert desk.seed_strategies() == []
+
+
 def test_lead_docs_and_board(pipe):
     lead = desk.create_lead("Turn of month", "Buy the last day and sell the first.", "owner")
-    assert lead["ok"] and lead["card"] == "Q-0006"
-    assert list((pipe / "1-research" / "ready").glob("Q-0006-*"))
-    card = desk.get_card("Q-0006")
+    cid = lead["card"]
+    assert lead["ok"] and cid
+    assert list((pipe / "1-research" / "ready").glob(f"{cid}-*"))
+    card = desk.get_card(cid)
     assert card and "Turn of month" in card["lead"] and card["location"] == "1-research/ready"
     assert desk.read_doc("charter")["title"] == "Charter: the rules"
     assert desk.read_doc("role/analyst")["title"].startswith("Playbook")
-    assert desk.read_doc("card/Q-0006/lead")["text"]
+    assert desk.read_doc(f"card/{cid}/lead")["text"]
     assert desk.read_doc("../../etc/passwd") is None
     assert desk.resolve_doc_key("quant") == "role/quant"
     assert desk.resolve_doc_key("head of desk") == "role/head-of-desk"
@@ -64,16 +78,16 @@ def test_lead_docs_and_board(pipe):
 
 
 def test_analyst_pass_moves_card_and_writes_it(pipe, monkeypatch):
-    desk.create_lead("Turn of month", "Buy the last day and sell the first.", "owner")
+    cid = desk.create_lead("Turn of month", "Buy the last day and sell the first.", "owner")["card"]
     reply = {
         "verdict": "pass", "move": "next", "log": "gate R passed; rules fixed before tests",
-        "warning": "2026-12-17 · R · costs not yet checked on live spreads · gate R", "card_md": _card_md("Q-0006", "Turn of month"),
+        "warning": "2026-12-17 · R · costs not yet checked on live spreads · gate R", "card_md": _card_md(cid, "Turn of month"),
     }
     monkeypatch.setattr(desk, "_ai", lambda system, prompt, **kw: json.dumps(reply))
     res = desk.run_role("analyst")
     assert res["ok"] and res["verdict"] == "pass"
     assert any("→ 2-build/ready" in a for a in res["actions"])
-    moved = list((pipe / "2-build" / "ready").glob("Q-0006-*"))
+    moved = list((pipe / "2-build" / "ready").glob(f"{cid}-*"))
     assert moved, "card did not move to 2-build/ready"
     card = (moved[0] / "card.md").read_text(encoding="utf-8")
     assert "## Rules" in card and "costs not yet checked" in card
@@ -84,22 +98,22 @@ def test_analyst_pass_moves_card_and_writes_it(pipe, monkeypatch):
 
 
 def test_bad_ai_reply_leaves_card_ready(pipe, monkeypatch):
-    desk.create_lead("Bad reply idea", "Test.", "owner")
+    cid = desk.create_lead("Bad reply idea", "Test.", "owner")["card"]
     monkeypatch.setattr(desk, "_ai", lambda system, prompt, **kw: "sorry, I cannot reply in JSON")
     res = desk.run_role("analyst")
     assert not res["ok"] and "JSON" in res["error"]
-    assert list((pipe / "1-research" / "ready").glob("Q-0006-*"))
+    assert list((pipe / "1-research" / "ready").glob(f"{cid}-*"))
     assert not list((pipe / "1-research" / "working").iterdir())
 
 
 def test_ai_failure_does_not_move(pipe, monkeypatch):
-    desk.create_lead("No AI idea", "Test.", "owner")
+    cid = desk.create_lead("No AI idea", "Test.", "owner")["card"]
     def boom(*a, **k):
         raise RuntimeError("no provider key")
     monkeypatch.setattr(desk, "_ai", boom)
     res = desk.run_role("analyst")
     assert not res["ok"] and "AI unavailable" in res["error"]
-    assert list((pipe / "1-research" / "ready").glob("Q-0006-*"))
+    assert list((pipe / "1-research" / "ready").glob(f"{cid}-*"))
 
 
 def test_quant_wait_parks_in_waiting_with_gap(pipe, monkeypatch):
@@ -133,7 +147,7 @@ def test_holdout_pass_returns_card_to_library(pipe, monkeypatch):
     assert res["ok"]
     moved = list((pipe / "7-library").glob("Q-0003-*"))
     assert moved and "→ 7-library" in (moved[0] / "log.md").read_text(encoding="utf-8")
-    assert desk.board()["counts"]["library"] == 5
+    assert desk.board()["counts"]["library"] == 20
 
 
 def test_scout_needs_sources_and_writes_lead(pipe, monkeypatch):
@@ -145,10 +159,11 @@ def test_scout_needs_sources_and_writes_lead(pipe, monkeypatch):
              "lead_md": "# Overnight drift\n\n## The idea in two sentences\n\nDrift after close.", "log": "lead drafted"}
     monkeypatch.setattr(desk, "_ai", lambda system, prompt, **kw: json.dumps(reply))
     res = desk.run_role("scout", "overnight momentum")
-    assert res["ok"] and res["card"] == "Q-0006"
-    lead = desk.get_card("Q-0006")
+    cid = res["card"]
+    assert res["ok"] and cid
+    lead = desk.get_card(cid)
     assert lead["location"] == "1-research/ready" and "Drift after close" in lead["lead"]
-    assert "id: Q-0006" in lead["lead"]
+    assert f"id: {cid}" in lead["lead"]
 
 
 def test_advisory_roles_write_notes(pipe, monkeypatch):
@@ -199,16 +214,83 @@ def test_swarm_runs_every_role_and_collects_actions(pipe, monkeypatch):
     assert res2["ok"] and "head-of-desk" in res2["roles"]
 
 
+def test_swarm_progress_callback(pipe, monkeypatch):
+    seen: list[str] = []
+
+    def fake_run_role(role_key, topic="", use_ai=True):
+        return {"ok": True, "role": role_key, "actions": [f"{role_key} ok"], "summary": "", "error": ""}
+
+    monkeypatch.setattr(desk, "run_role", fake_run_role)
+    res = desk.run_swarm("", progress=lambda k, r: seen.append(k))
+    assert res["ok"]
+    assert set(seen) == {"analyst", "builder", "verifier", "quant", "portfolio-manager",
+                         "prop-strategist", "head-of-desk"}
+
+
+def test_board_survives_bad_card(pipe, monkeypatch):
+    orig = desk._card_info
+
+    def flaky(entry):
+        if entry["id"] == "Q-0001":
+            raise RuntimeError("bad card")
+        return orig(entry)
+
+    monkeypatch.setattr(desk, "_card_info", flaky)
+    b = desk.board()
+    assert b["ok"] is True
+    assert b["counts"]["library"] == 19
+    assert all(r["card_id"] != "Q-0001" for r in b["library"])
+
+
+def test_read_doc_soft_missing_card_file(pipe):
+    lead = desk.create_lead("Soft doc idea", "Test.", "owner")
+    cid = lead["card"]
+    doc = desk.read_doc_soft(f"card/{cid}/card")
+    assert doc and doc["missing"] is True and doc["text"] == ""
+    assert desk.read_doc_soft("card/Q-9999/card") is None
+    assert desk.read_doc_soft("does/not/exist") is None
+
+
+def test_background_job_dedupes_and_reports(pipe, monkeypatch):
+    import threading
+    import time
+
+    gate = threading.Event()
+
+    def fake_swarm(topic="", use_ai=True, progress=None):
+        if progress:
+            progress("analyst", {"ok": True, "actions": ["a"]})
+        gate.wait(2)
+        return {"ok": True, "actions": ["done"], "roles": {}, "errors": [], "summary": "swarm done"}
+
+    monkeypatch.setattr(desk, "run_swarm", fake_swarm)
+    first = desk.start_desk_job("all")
+    assert first["ok"] and first["status"] == "running" and first["job_id"]
+    second = desk.start_desk_job("all")
+    assert second["already_running"] is True and second["job_id"] == first["job_id"]
+    gate.set()
+    st = {}
+    for _ in range(150):
+        st = desk.job_status(first["job_id"])
+        if st["status"] == "done":
+            break
+        time.sleep(0.02)
+    assert st["status"] == "done" and st["result"]["summary"] == "swarm done"
+    assert "analyst" in st["completed"]
+    assert desk.job_status("J-9999")["status"] == "missing"
+    assert desk.start_desk_job("wizard")["ok"] is False
+
+
 def test_wip_limit_stops_before_claim(pipe, monkeypatch):
     pipe_settings = pipe / "settings.json"
     desk.ensure_layout()
     pipe_settings.write_text(json.dumps({"wip": {"cards_waiting_build": 1}}), encoding="utf-8")
     desk.create_lead("Idea one", "Test.", "owner")
-    desk.create_lead("Idea two", "Test.", "owner")
+    cid2 = desk.create_lead("Idea two", "Test.", "owner")["card"]
     monkeypatch.setattr(desk, "_ai", lambda *a, **k: json.dumps({"verdict": "note", "move": "stay", "log": "holding"}))
     # Fill 2-build/ready with one card
     _move_out_of_library(pipe, "Q-0001", "2-build/ready")
     res = desk.run_role("analyst")
     assert res["ok"] and "full" in res["summary"]
-    assert list((pipe / "1-research" / "ready").glob("Q-0007-*"))
+    assert list((pipe / "1-research" / "ready").glob(f"{cid2}-*"))
     assert not list((pipe / "1-research" / "working").iterdir())

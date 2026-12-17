@@ -2,11 +2,15 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import calendar
 import math
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from statistics import pstdev
+from typing import Any
 from zoneinfo import ZoneInfo
+
+from bot.desk_strategies import DESK_STRATEGIES
 
 from bot.indicators import (
     atr_from_closes,
@@ -120,6 +124,236 @@ def _coh_close_signal(mode: str, prices: list[float], atr_value: float | None) -
     return None
 
 
+def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, now: float,
+                       settings: StrategySettings, *, orb: tuple[float, float] | None = None,
+                       first5: tuple[float, float, float, float] | None = None,
+                       asia: tuple[float, float] | None = None,
+                       kz: tuple[float, float] | None = None,
+                       buch: dict[int, tuple[float, float]] | None = None,
+                       rth: tuple[float, float] | None = None) -> tuple[int, float, float, str] | None:
+    """Close-only live signal for the public desk strategies.
+
+    The research sweeps use OHLC bars; the live bot only sees closes, so these
+    rules use close-based approximations of the same levels. Every mode returns
+    (side, stop, target, note) or None. Missing data means no trade.
+    """
+    if len(prices) < 2:
+        return None
+    c = float(prices[-1])
+    prev = float(prices[-2])
+    atr = float(atr_value) if atr_value and atr_value > 0 else c * 0.0005
+    et = datetime.fromtimestamp(now, ZoneInfo("America/New_York"))
+    utc = datetime.fromtimestamp(now, timezone.utc)
+    minute = et.hour * 60 + et.minute
+    wd = et.weekday()
+    skip_mon = wd == 0
+
+    def _ema(n: int) -> float | None:
+        return ema(prices, n) if len(prices) >= n else None
+
+    def _sma(n: int) -> float | None:
+        return sma(prices, n) if len(prices) >= n else None
+
+    def _long(stop: float, rr: float, note: str) -> tuple[int, float, float, str] | None:
+        risk = c - stop
+        if risk <= 0:
+            return None
+        return 1, stop, c + rr * risk, note
+
+    def _short(stop: float, rr: float, note: str) -> tuple[int, float, float, str] | None:
+        risk = stop - c
+        if risk <= 0:
+            return None
+        return -1, stop, c - rr * risk, note
+
+    if mode == "orb15_breakout":
+        if orb is None or skip_mon or minute >= 900:
+            return None
+        lo, hi = orb
+        e200 = _ema(200)
+        if e200 is None:
+            return None
+        if prev <= hi < c and c > e200:
+            return _long(lo, 3.0, "ORB15 long: range break above EMA200")
+        if prev >= lo > c and c < e200:
+            return _short(hi, 3.0, "ORB15 short: range break below EMA200")
+        return None
+
+    if mode == "orb5_first_candle":
+        if first5 is None or skip_mon or minute >= 660:
+            return None
+        o, hi, lo, fc = first5
+        e200 = _ema(200)
+        if e200 is None:
+            return None
+        if fc > o and c >= hi and c > e200:
+            return _long(c - 1.0 * atr, 10.0, "ORB5 long: first candle up, stop break")
+        if fc < o and c <= lo and c < e200:
+            return _short(c + 1.0 * atr, 10.0, "ORB5 short: first candle down, stop break")
+        return None
+
+    if mode == "ema_stack_atr_trail":
+        if not (13 <= utc.hour < 16):
+            return None
+        e10, e100, e200 = _ema(10), _ema(100), _ema(200)
+        if e10 is None or e100 is None or e200 is None:
+            return None
+        e200_prev = ema(prices[:-5], 200) if len(prices) >= 205 else e200
+        e10_prev = ema(prices[:-1], 10)
+        if c > e200 and e100 > e200 and e200 > e200_prev and min(prices[-6:-1]) <= e10_prev and c > e10 and c > prev:
+            return _long(c - 1.5 * atr, 3.0, "EMA stack pullback long")
+        if c < e200 and e100 < e200 and e200 < e200_prev and max(prices[-6:-1]) >= e10_prev and c < e10 and c < prev:
+            return _short(c + 1.5 * atr, 3.0, "EMA stack pullback short")
+        return None
+
+    if mode == "bollinger_5m_reversion":
+        if skip_mon or not (13 <= utc.hour < 16):
+            return None
+        e200 = _ema(200)
+        if e200 is None or c <= e200:
+            return None
+        lower, _mid, _upper = bollinger_bands(prices, 50, 2.5)
+        if c < lower:
+            return _long(c - 1.5 * atr, 2.0, "Bollinger lower-band long")
+        return None
+
+    if mode == "asia_range_sweep":
+        if skip_mon or not (120 <= minute < 300) or asia is None or kz is None:
+            return None
+        e200 = _ema(200)
+        if e200 is None:
+            return None
+        alo, ahi = asia
+        klo, khi = kz
+        if klo < alo and c > alo and c > max(prices[-9:-1]) and c > e200:
+            return _long(klo - 0.25 * atr, 4.0, "Asia range sweep long")
+        if khi > ahi and c < ahi and c < min(prices[-9:-1]) and c < e200:
+            return _short(khi + 0.25 * atr, 4.0, "Asia range sweep short")
+        return None
+
+    if mode == "silver_bullet_fvg":
+        if skip_mon or not (600 <= minute < 660):
+            return None
+        e200 = _ema(200)
+        if e200 is None:
+            return None
+        sw_lo = min(prices[-21:-1])
+        sw_hi = max(prices[-21:-1])
+        if prev <= sw_lo and c > sw_lo and c > e200 and _recent_fvg_zone(prices, 20, atr, "bull") is not None:
+            return _long(min(prices[-2:]) - 0.1 * atr, 1.5, "Silver Bullet FVG long")
+        if prev >= sw_hi and c < sw_hi and c < e200 and _recent_fvg_zone(prices, 20, atr, "bear") is not None:
+            return _short(max(prices[-2:]) + 0.1 * atr, 1.5, "Silver Bullet FVG short")
+        return None
+
+    if mode == "turtle_soup_15m":
+        if skip_mon or not (13 <= utc.hour < 16):
+            return None
+        e200 = _ema(200)
+        if e200 is None:
+            return None
+        prior_lo = min(prices[-22:-2])
+        prior_hi = max(prices[-22:-2])
+        if prev <= prior_lo and c > prior_lo and c > e200:
+            return _long(min(prices[-2:]) - 0.25 * atr, 3.0, "Turtle Soup long")
+        if prev >= prior_hi and c < prior_hi and c < e200:
+            return _short(max(prices[-2:]) + 0.25 * atr, 3.0, "Turtle Soup short")
+        return None
+
+    if mode == "volume_breakout_15m":
+        s200 = _sma(200)
+        if s200 is None:
+            return None
+        hi60 = max(prices[-61:-1])
+        lo60 = min(prices[-61:-1])
+        if c > hi60 and c > s200:
+            return _long(c - 1.5 * atr, 3.0, "60-bar breakout long (price-only live)")
+        if c < lo60 and c < s200:
+            return _short(c + 1.5 * atr, 3.0, "60-bar breakout short (price-only live)")
+        return None
+
+    if mode == "macd_ema200":
+        e100 = _ema(100)
+        if e100 is None or len(prices) < 50:
+            return None
+        line, _sig, hist = macd(prices, 8, 34, 9)
+        _line0, _sig0, prev_hist = macd(prices[:-1], 8, 34, 9)
+        if hist > 0 and prev_hist <= 0 and line < 0 and c > e100:
+            return _long(c - 2.0 * atr, 3.0, "MACD cross up below zero + EMA100")
+        if hist < 0 and prev_hist >= 0 and line > 0 and c < e100:
+            return _short(c + 2.0 * atr, 3.0, "MACD cross down above zero - EMA100")
+        return None
+
+    if mode == "turn_of_month":
+        if et.month not in (11, 12, 1, 2, 3, 4):
+            return None
+        dim = calendar.monthrange(et.year, et.month)[1]
+        if et.day < dim - 1:
+            return None
+        s50 = _sma(50)
+        if s50 is None or c <= s50:
+            return None
+        return _long(c - 2.0 * atr, 3.0, "Turn-of-month long above SMA50")
+
+    if mode == "ath_turnaround_tuesday":
+        if wd != 1 or minute < 545:
+            return None
+        n = 960 if len(prices) >= 960 else 200
+        s = _sma(n)
+        if s is None or c >= s:
+            return None
+        return _long(c - 2.0 * atr, 3.0, "Turnaround Tuesday long below SMA")
+
+    if mode in ("ath_morning_range_breakout", "ath_morning_range_both"):
+        if buch is None:
+            return None
+        bt = datetime.fromtimestamp(now, ZoneInfo("Europe/Bucharest"))
+        if not (6 <= bt.hour < 21):
+            return None
+        rh = 6 if mode == "ath_morning_range_breakout" else 4
+        rng = buch.get(rh)
+        if rng is None:
+            return None
+        hi, lo = rng
+        e200 = _ema(200)
+        if e200 is None:
+            return None
+        if mode == "ath_morning_range_breakout":
+            if c < lo and c < e200:
+                return _short(hi, 3.0, "Morning range short")
+            return None
+        buf = 0.1 * atr
+        if c > hi + buf and c > e200:
+            return _long(lo, 3.0, "Morning range long")
+        if c < lo - buf and c < e200:
+            return _short(hi, 3.0, "Morning range short")
+        return None
+
+    if mode == "chandelier_trend":
+        e20, e100, e200 = _ema(20), _ema(100), _ema(200)
+        if e20 is None or e100 is None or e200 is None:
+            return None
+        pe20 = ema(prices[:-1], 20)
+        pe100 = ema(prices[:-1], 100)
+        if e20 > e100 and pe20 <= pe100 and c > e200:
+            return _long(c - 4.0 * atr, 4.0, "Chandelier trend long")
+        if e20 < e100 and pe20 >= pe100 and c < e200:
+            return _short(c + 4.0 * atr, 4.0, "Chandelier trend short")
+        return None
+
+    if mode == "ath_internal_bar_strength":
+        if rth is None or not (955 <= minute < 960):
+            return None
+        hi, lo = rth
+        if hi <= lo:
+            return None
+        ibs = (c - lo) / (hi - lo)
+        if ibs < 0.05:
+            return _long(c - 2.0 * atr, 3.0, "Weak-close IBS long")
+        return None
+
+    return None
+
+
 @dataclass
 class StrategySignal:
     entry_signal: int = 0
@@ -146,11 +380,19 @@ class ScalpStrategy:
         self._last_tick_price: float | None = None
         self._cur_delta: int = 0
         self._delta_hist: deque[int] = deque(maxlen=self._prices.maxlen)
+        # Session trackers for the public desk strategies (close-only live feed).
+        self._first5: tuple[object, float, float, float, float] | None = None
+        self._asia: tuple[object, float, float] | None = None
+        self._kz_date: object = None
+        self._kz_low: float | None = None
+        self._kz_high: float | None = None
+        self._buch: dict[int, tuple[object, float, float]] = {}
+        self._rth: tuple[object, float, float] | None = None
 
     @staticmethod
     def _required_history(settings: StrategySettings) -> int:
         return max(
-            600,
+            1200,
             settings.sma_period * 5,
             settings.supertrend_atr_period * 20,
             max(settings.ema_fast_period, settings.ema_slow_period) * 30,
@@ -173,6 +415,8 @@ class ScalpStrategy:
         mode now arms on its own requirement.
         """
         st = self._settings
+        if mode in DESK_STRATEGIES:
+            return 220
         coh = COH_MODE_PARAMS.get(mode)
         if coh is not None:
             return max(
@@ -390,6 +634,70 @@ class ScalpStrategy:
                 return lo, hi
         return None
 
+    def _update_desk_trackers(self, price: float, now: float) -> None:
+        """Track session ranges the close-only desk strategies need."""
+        et = datetime.fromtimestamp(now, ZoneInfo("America/New_York"))
+        d = et.date()
+        minute = et.hour * 60 + et.minute
+        if et.weekday() < 5 and 570 <= minute < 575:
+            if self._first5 and self._first5[0] == d:
+                o, h, l, _c = self._first5[1:5]
+                self._first5 = (d, o, max(h, price), min(l, price), price)
+            else:
+                self._first5 = (d, price, price, price, price)
+        if 1200 <= minute < 1440:
+            if self._asia and self._asia[0] == d:
+                self._asia = (d, max(self._asia[1], price), min(self._asia[2], price))
+            else:
+                self._asia = (d, price, price)
+        if 120 <= minute < 300:
+            if self._kz_date != d:
+                self._kz_date = d
+                self._kz_low = price
+                self._kz_high = price
+            else:
+                lo = self._kz_low if self._kz_low is not None else price
+                hi = self._kz_high if self._kz_high is not None else price
+                self._kz_low = min(lo, price)
+                self._kz_high = max(hi, price)
+        bt = datetime.fromtimestamp(now, ZoneInfo("Europe/Bucharest"))
+        bd = bt.date()
+        for rh in (4, 6):
+            if bt.hour < rh:
+                cur = self._buch.get(rh)
+                if cur and cur[0] == bd:
+                    self._buch[rh] = (bd, max(cur[1], price), min(cur[2], price))
+                else:
+                    self._buch[rh] = (bd, price, price)
+        if et.weekday() < 5 and 570 <= minute < 960:
+            if self._rth and self._rth[0] == d:
+                self._rth = (d, max(self._rth[1], price), min(self._rth[2], price))
+            else:
+                self._rth = (d, price, price)
+
+    def _desk_context(self, now: float) -> dict[str, Any]:
+        et = datetime.fromtimestamp(now, ZoneInfo("America/New_York"))
+        d = et.date()
+        minute = et.hour * 60 + et.minute
+        out: dict[str, Any] = {}
+        if self._first5 and self._first5[0] == d and minute >= 575:
+            out["first5"] = self._first5[1:5]
+        if self._asia and self._asia[0] == d - timedelta(days=1):
+            out["asia"] = (self._asia[2], self._asia[1])
+        if self._kz_date == d and self._kz_low is not None and self._kz_high is not None:
+            out["kz"] = (self._kz_low, self._kz_high)
+        bt = datetime.fromtimestamp(now, ZoneInfo("Europe/Bucharest"))
+        bd = bt.date()
+        buch: dict[int, tuple[float, float]] = {}
+        for rh, cur in self._buch.items():
+            if cur[0] == bd:
+                buch[rh] = (cur[1], cur[2])
+        if buch:
+            out["buch"] = buch
+        if self._rth and self._rth[0] == d:
+            out["rth"] = (self._rth[1], self._rth[2])
+        return out
+
     def update_price(self, price: float, *, event_timestamp: float | None = None) -> StrategySignal:
         mode = self._settings.strategy_mode
         return self.update_modes(price, (mode,), event_timestamp=event_timestamp)[mode]
@@ -419,7 +727,9 @@ class ScalpStrategy:
             elif tick_px < self._last_tick_price:
                 self._cur_delta -= 1
         self._last_tick_price = tick_px
-        orb = self._orb_range(tick_px, now) if "orb_ma_trend" in modes else None
+        self._update_desk_trackers(tick_px, now)
+        orb_modes = ("orb_ma_trend", "orb15_breakout")
+        orb = self._orb_range(tick_px, now) if any(m in orb_modes for m in modes) else None
         if once_per_bucket and not new_bucket:
             return {}
 
@@ -498,6 +808,7 @@ class ScalpStrategy:
             previous_ema_fast_value >= previous_ema_slow_value
             and ema_fast_value < ema_slow_value
         )
+        desk_ctx = self._desk_context(now) if any(m in DESK_STRATEGIES for m in modes) else {}
         results: dict[str, StrategySignal] = {}
         for mode in modes:
             if mode not in warm_modes:
@@ -531,6 +842,12 @@ class ScalpStrategy:
                     coh_sig = _coh_close_signal(mode, prices, atr_value)
                     if coh_sig is not None:
                         entry_signal, stop_reference, target, note = coh_sig
+
+            if mode in DESK_STRATEGIES:
+                desk_sig = _desk_close_signal(mode, prices, atr_value, now, self._settings,
+                                              orb=orb, **desk_ctx)
+                if desk_sig is not None:
+                    entry_signal, stop_reference, target, note = desk_sig
 
             if mode == "supertrend_flip_sma_filter":
                 if current_direction > 0 and current_price > sma_value and previous_direction < 0:

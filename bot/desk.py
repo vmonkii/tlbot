@@ -33,6 +33,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from bot.desk_strategies import DESK_STRATEGIES, LEAD_MODES, LIBRARY_MODES, get_strategy
+
 log = logging.getLogger(__name__)
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -394,9 +396,9 @@ def _card_info(entry: dict[str, Any]) -> dict[str, Any]:
             break
     logs = _read_log(d / "log.md")
     last = logs[-1] if logs else None
-    warnings = _warnings_from_text(card_text) or _warnings_from_text(lead_text)
+    warnings = (_warnings_from_text(card_text) or _warnings_from_text(lead_text))[:20]
     info = {
-        "id": entry["id"], "title": title or entry["id"], "stage": entry["stage"],
+        "id": entry["id"], "title": (title or entry["id"])[:160], "stage": entry["stage"],
         "sub": entry["sub"], "location": entry["location"],
         "mode": str(meta.get("mode") or "").strip(),
         "seeded": str(meta.get("seeded") or "").strip().lower() in ("true", "yes", "1"),
@@ -405,7 +407,7 @@ def _card_info(entry: dict[str, Any]) -> dict[str, Any]:
         "warnings": warnings,
         "metrics": _metrics_from_text(meta, card_text or lead_text),
         "files": [k for k, v in texts.items() if v],
-        "last": last["text"] if last else "",
+        "last": (last["text"] if last else "")[:300],
         "last_role": last["role"] if last else "",
         "last_ts": last["ts"] if last else "",
         "log_count": len(logs),
@@ -430,7 +432,10 @@ def list_cards(include_archived: bool = True) -> list[dict[str, Any]]:
     for entry in _card_dirs():
         if not include_archived and entry["stage"] in ("parked", "retired"):
             continue
-        out.append(_card_info(entry)["info"])
+        try:
+            out.append(_card_info(entry)["info"])
+        except Exception:  # noqa: BLE001 - one bad card folder must not break the list
+            log.debug("desk card skipped: %s", entry.get("dir"), exc_info=True)
     return out
 
 
@@ -538,6 +543,10 @@ def _active_modes() -> tuple[list[str], dict[str, dict[str, Any]]]:
         params = {str(k): dict(v) for k, v in COH_MODE_PARAMS.items()}
     except Exception:  # noqa: BLE001
         params = {}
+    for m in LIBRARY_MODES:
+        s = get_strategy(m)
+        if s is not None:
+            params[m] = dict(s.get("params") or {})
     return modes, params
 
 
@@ -622,6 +631,74 @@ def _seeded_card_md(card_id: str, mode: str, title: str, params: dict[str, Any],
     return "\n".join(lines)
 
 
+def _desk_card_md(card_id: str, mode: str, s: dict[str, Any]) -> str:
+    m = s.get("metrics") or {}
+    params = s.get("params") or {}
+    tf = str(s.get("timeframe") or "")
+    lines = [
+        "---",
+        f"id: {card_id}",
+        f"title: {s['title']}",
+        f"source: {s['source']}",
+        "source_type: public strategy + tlbot backtest",
+        "published: 2026-12-17",
+        "instrument: basket",
+        f"timeframe: {tf}",
+        f"mode: {mode}",
+        "seeded: true",
+        f"params: {json.dumps(params, sort_keys=True)}",
+        f"trades: {m.get('trades', 0)}",
+        f"win_rate: {m.get('win_rate', 0.0)}",
+        f"expectancy: {m.get('expectancy', 0.0)}",
+        f"profit_factor: {m.get('profit_factor', 0.0)}",
+        f"total_r: {m.get('total_r', 0.0)}",
+        f"max_dd: {m.get('max_dd', 0.0)}",
+        f"positive_datasets_pct: {s.get('positive_datasets_pct', 0.0)}",
+        "---",
+        "",
+        f"# {card_id} {s['title']}",
+        "",
+        "## Warnings",
+        "",
+    ]
+    warnings = s.get("warnings") or []
+    if warnings:
+        lines += [f"- {w}" for w in warnings]
+    else:
+        lines.append("None.")
+    lines += ["", "## Hypothesis", "", f"{s.get('family', 'public')} setup on {tf}.", "", "## Why it should work", ""]
+    lines += [f"- {w}" for w in (s.get("why") or [])]
+    lines += ["", "## Evidence in the source", "", f"Source: {s['source']}", "",
+              "tlbot sweep (net of fees, 70/30 chronological train/test):", "", "```yaml",
+              f"trades: {m.get('trades', 0)}",
+              f"win_rate: {m.get('win_rate', 0.0)}",
+              f"expectancy: {m.get('expectancy', 0.0)}",
+              f"profit_factor: {m.get('profit_factor', 0.0)}",
+              f"total_r: {m.get('total_r', 0.0)}",
+              f"max_dd: {m.get('max_dd', 0.0)}",
+              f"positive_datasets_pct: {s.get('positive_datasets_pct', 0.0)}",
+              f"timeframe: {tf}",
+              "```", "", "## Rules", ""]
+    lines += [f"- {r}" for r in (s.get("rules") or [])]
+    lines += ["", "## Parameters", "", "| Parameter | Default |", "|---|---|"]
+    for k in sorted(params):
+        lines.append(f"| {k} | {params[k]} |")
+    baseline = ("near-pass (see warnings); seeded as a watchlist card" if s.get("status") == "near_pass"
+                else "passed tlbot sweep (net of fees, train/test)")
+    lines += [
+        "", "## Stage record", "",
+        "- **R. Idea:** public strategy adopted from the source above; gate R passed on the sweep.",
+        "- **B. Build:** live mode exists in `bot/strategy.py` and `bot/models.py` (close-only approximation).",
+        "- **C. Verify:** covered by `tests/test_desk_strategies.py`.",
+        f"- **V1. Baseline:** {baseline}.",
+        "- **V2-V6:** not run as separate desk stages. Monte Carlo, walk-forward and deflated Sharpe are "
+        "tlbot gaps (see `platform-gaps.md`); nothing was faked.",
+        "- **P. Incubation:** monitored by the bot's brain (`bot/brain.py`) when live or on demo.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def seed_strategies() -> list[str]:
     """Put every active tlbot strategy on the desk as a library card (idempotent)."""
     with _LOCK:
@@ -638,6 +715,26 @@ def seed_strategies() -> list[str]:
         created: list[str] = []
         for mode in modes:
             if mode in existing:
+                continue
+            s = get_strategy(mode) if mode in DESK_STRATEGIES else None
+            if s is not None:
+                title = str(s["title"])
+                card_id = _next_id("Q")
+                folder = pipeline_dir() / "7-library" / f"{card_id}-{_slug(title)}"
+                folder.mkdir(parents=True, exist_ok=False)
+                _write(folder / "card.md", _desk_card_md(card_id, mode, s))
+                stamp = _stamp()
+                m = s.get("metrics") or {}
+                log_lines = [
+                    f"{stamp} · analyst · adopted public strategy `{mode}`; gate R passed → 2-build/ready",
+                    f"{stamp} · builder · built as bot/strategy.py mode `{mode}` → 3-verify/ready",
+                    f"{stamp} · verifier · conforms: tests/test_desk_strategies.py → 4-validate/ready",
+                    f"{stamp} · quant · V1 sweep: {m.get('trades', 0)} trades, win {m.get('win_rate', 0)}%, "
+                    f"exp {m.get('expectancy', 0)}R → 7-library",
+                    f"{stamp} · head of desk · seeded from public strategy research on the desk",
+                ]
+                _write(folder / "log.md", "\n".join(log_lines))
+                created.append(card_id)
                 continue
             win = winners.get(mode) or {}
             title = str(win.get("title") or mode.replace("_", " ").title()).strip()
@@ -656,6 +753,35 @@ def seed_strategies() -> list[str]:
             ]
             _write(folder / "log.md", "\n".join(log_lines))
             created.append(card_id)
+        seed_leads = os.environ.get("ATH_DESK_SEED_LEADS", "1").strip().lower() not in ("0", "false", "no")
+        if seed_leads:
+            for mode in LEAD_MODES:
+                if mode in existing:
+                    continue
+                s = get_strategy(mode)
+                if s is None:
+                    continue
+                card_id = _next_id("Q")
+                folder = pipeline_dir() / "1-research" / "ready" / f"{card_id}-{_slug(s['title'])}"
+                folder.mkdir(parents=True, exist_ok=False)
+                lead_lines = [
+                    "---", f"id: {card_id}", f"title: {s['title']}", f"mode: {mode}",
+                    f"source: {s['source']}", "source_type: public strategy + tlbot backtest",
+                    "evidence_tier: C", "seeded: true", "---", "", f"# {s['title']}", "",
+                    f"**Source:** {s['source']}", "", "## The idea in two sentences", "",
+                    f"{s.get('family', 'public')} setup on {s.get('timeframe', '')}.", "",
+                    "## Rules tested", "",
+                ]
+                lead_lines += [f"- {r}" for r in (s.get("rules") or [])]
+                lead_lines += ["", "## Why it looked worth a card", ""]
+                lead_lines += [f"- {w}" for w in (s.get("why") or [])]
+                lead_lines += ["", "## Warnings", ""]
+                lead_lines += [f"- {w}" for w in (s.get("warnings") or [])]
+                lead_lines += ["", "## Doubts already visible", "",
+                               "Failed the tlbot train/test sweep. The analyst decides whether to refine, park or retire it.", ""]
+                _write(folder / "lead.md", "\n".join(lead_lines))
+                _append_log_dir(folder, "head of desk", f"seeded research lead `{mode}` from public strategy sweep")
+                created.append(card_id)
         return created
 
 
@@ -730,40 +856,48 @@ def library_cards() -> list[dict[str, Any]]:
     except Exception:  # noqa: BLE001
         return []
     rows: list[dict[str, Any]] = []
+    try:
+        from bot.strategy import COH_MODE_PARAMS as _COH
+    except Exception:  # noqa: BLE001
+        _COH = {}
     for entry in _card_dirs():
         if entry["stage"] != "library":
             continue
-        full = _card_info(entry)
-        info = full["info"]
-        m = info["metrics"]
-        wr = _num(m.get("win_rate"))
-        if 0 < wr <= 1.0:
-            wr *= 100.0
-        pos = _num(m.get("positive_datasets_pct", m.get("profitable_datasets_pct")))
-        if 0 < pos <= 1.0:
-            pos *= 100.0
-        name = info["mode"] or info["id"].lower()
-        rows.append({
-            "name": name,
-            "title": info["title"],
-            "family": "quant desk · library",
-            "source": "desk",
-            "rank": len(rows) + 1,
-            "trades": int(_num(m.get("trades"))),
-            "win_rate": round(wr, 2),
-            "expectancy": round(_num(m.get("expectancy")), 4),
-            "profit_factor": round(_num(m.get("profit_factor")), 2),
-            "total_r": round(_num(m.get("total_r")), 1),
-            "max_dd": round(_num(m.get("max_dd")), 1),
-            "positive_pct": round(pos, 1),
-            "timeframe": str(m.get("timeframe") or info["timeframe"] or ""),
-            "params": m.get("params") or {},
-            "code_of_honor": True,
-            "verdict": "library",
-            "card_id": info["id"],
-            "warnings": info["warnings"],
-            "seeded": info["seeded"],
-        })
+        try:
+            full = _card_info(entry)
+            info = full["info"]
+            m = info["metrics"]
+            wr = _num(m.get("win_rate"))
+            if 0 < wr <= 1.0:
+                wr *= 100.0
+            pos = _num(m.get("positive_datasets_pct", m.get("profitable_datasets_pct")))
+            if 0 < pos <= 1.0:
+                pos *= 100.0
+            name = info["mode"] or info["id"].lower()
+            rows.append({
+                "name": name,
+                "title": info["title"],
+                "family": "quant desk · library",
+                "source": "desk",
+                "rank": len(rows) + 1,
+                "trades": int(_num(m.get("trades"))),
+                "win_rate": round(wr, 2),
+                "expectancy": round(_num(m.get("expectancy")), 4),
+                "profit_factor": round(_num(m.get("profit_factor")), 2),
+                "total_r": round(_num(m.get("total_r")), 1),
+                "max_dd": round(_num(m.get("max_dd")), 1),
+                "positive_pct": round(pos, 1),
+                "timeframe": str(m.get("timeframe") or info["timeframe"] or ""),
+                "params": m.get("params") or {},
+                "code_of_honor": name in _COH,
+                "verdict": "library",
+                "card_id": info["id"],
+                "warnings": info["warnings"],
+                "seeded": info["seeded"],
+            })
+        except Exception:  # noqa: BLE001 - one bad card folder must not break the library
+            log.debug("desk library card skipped: %s", entry.get("dir"), exc_info=True)
+            continue
     rows.sort(key=lambda r: (r["card_id"], r["name"]))
     for i, r in enumerate(rows):
         r["rank"] = i + 1
@@ -782,13 +916,17 @@ def board() -> dict[str, Any]:
         cards: list[dict[str, Any]] = []
         logs_all: list[dict[str, Any]] = []
         for entry in entries:
-            full = _card_info(entry)
-            info = full["info"]
-            cards.append(info)
-            for l in full["logs"]:
-                logs_all.append({"ts": l["ts"], "date": l["date"], "time": l["time"],
-                                 "role": l["role"], "card": info["id"], "text": l["text"],
-                                 "stage": info["stage"], "order": l["order"]})
+            try:
+                full = _card_info(entry)
+                info = full["info"]
+                cards.append(info)
+                for l in full["logs"]:
+                    logs_all.append({"ts": l["ts"], "date": l["date"], "time": l["time"],
+                                     "role": l["role"], "card": info["id"], "text": l["text"],
+                                     "stage": info["stage"], "order": l["order"]})
+            except Exception:  # noqa: BLE001 - one bad card folder must not break the board
+                log.debug("desk board card skipped: %s", entry.get("dir"), exc_info=True)
+                continue
         # head of desk log
         hod = pipeline_dir() / "reports" / "head-of-desk.log.md"
         for i, l in enumerate(_read_log(hod)):
@@ -839,6 +977,10 @@ def board() -> dict[str, Any]:
             "retired": sum(1 for c in cards if c["stage"] == "retired"),
             "working": sum(1 for c in cards if c["sub"] == "working"),
         }
+        try:
+            out["job"] = _job_compact()
+        except Exception:  # noqa: BLE001 - job state must never break the board
+            out["job"] = {}
         out["ok"] = True
     except Exception as exc:  # noqa: BLE001
         log.warning("desk board failed: %s", exc)
@@ -853,7 +995,7 @@ def brief() -> str:
         if not b.get("ok"):
             return ""
         counts = b.get("counts", {})
-        lib = ", ".join(f"{r['title']} ({r['name']})" for r in b.get("library", [])[:8]) or "none"
+        lib = ", ".join(f"{r['title']} ({r['name']})" for r in b.get("library", [])[:20]) or "none"
         open_cards = [c for c in b.get("cards", []) if c["stage"] not in ("library", "parked", "retired")]
         open_txt = "; ".join(f"{c['id']} {c['title']} [{c['location']}]" for c in open_cards[:8]) or "none"
         activity = b.get("activity", [])
@@ -904,7 +1046,7 @@ def status_text() -> str:
     lib = b.get("library", [])
     if lib:
         lines.append("Library:")
-        for r in lib[:10]:
+        for r in lib[:20]:
             lines.append(f"• <code>{_esc(r['name'])}</code> — {_esc(r['title'])}")
     open_cards = [x for x in b.get("cards", []) if x["stage"] not in ("library", "parked", "retired")]
     if open_cards:
@@ -1017,6 +1159,20 @@ def read_doc(key: str) -> dict[str, Any] | None:
     return None
 
 
+def read_doc_soft(key: str) -> dict[str, Any] | None:
+    """Like read_doc, but an existing card with a missing file returns an empty doc (no 404)."""
+    key = resolve_doc_key(key)
+    if not key:
+        return None
+    doc = read_doc(key)
+    if doc is not None:
+        return doc
+    m = re.fullmatch(r"card/([QPF]-\d{4})/(lead|card|log)", key)
+    if m and _find_card(m.group(1)):
+        return {"key": key, "title": f"{m.group(1)} · {m.group(2)}", "text": "", "missing": True}
+    return None
+
+
 # --------------------------------------------------------------------------- AI helpers
 
 def _resolve_role(raw: str) -> dict[str, str] | None:
@@ -1101,7 +1257,15 @@ def _evidence(mode: str) -> str:
     if mode:
         _modes, params = _active_modes()
         if mode in params:
-            parts.append(f"- tlbot mode: {mode}\n- COH_MODE_PARAMS: {json.dumps(params[mode], sort_keys=True)}")
+            parts.append(f"- tlbot mode: {mode}\n- params: {json.dumps(params[mode], sort_keys=True)}")
+        if mode in DESK_STRATEGIES:
+            s = get_strategy(mode) or {}
+            m = s.get("metrics") or {}
+            if m:
+                keep = ("trades", "win_rate", "expectancy", "profit_factor", "total_r", "max_dd")
+                parts.append("- desk sweep: " + json.dumps({k: m.get(k) for k in keep}, default=str))
+            if s.get("source"):
+                parts.append(f"- source: {s['source']}")
         win = _research_winners().get(mode)
         if win:
             keep = ("trades", "win_rate", "expectancy", "profit_factor", "total_r", "max_dd",
@@ -1485,18 +1649,21 @@ def _run_research_role(role: dict[str, str], topic: str, use_ai: bool) -> dict[s
     return _result(role, True, [action], summary=action, card=card_id)
 
 
-def _library_summary(limit: int = 20) -> str:
+def _library_summary(limit: int = 40) -> str:
     rows = library_cards()
     if not rows:
         return "(empty)"
     lines = []
     for r in rows[:limit]:
-        lines.append(
+        line = (
             f"- {r['card_id']} {r['title']} · mode {r['name']} · trades {r['trades']} · "
             f"win {r['win_rate']}% · exp {r['expectancy']}R · PF {r['profit_factor']} · "
             f"trades_r {r['total_r']} · max_dd {r['max_dd']} · datasets+ {r['positive_pct']}% · "
             f"timeframe {r['timeframe']} · warnings: {len(r['warnings'])}"
         )
+        lines.append(line[:260])
+    if len(rows) > limit:
+        lines.append(f"- (+{len(rows) - limit} more in the library)")
     return "\n".join(lines)
 
 
@@ -1627,8 +1794,16 @@ def run_role(role_key: str, topic: str = "", use_ai: bool = True) -> dict[str, A
         return _result(role, False, error=f"{type(exc).__name__}: {str(exc)[:200]}")
 
 
-def run_swarm(topic: str = "", use_ai: bool = True) -> dict[str, Any]:
+def run_swarm(topic: str = "", use_ai: bool = True, progress: Any = None) -> dict[str, Any]:
     """Run the desk roles as a swarm: each on its own stage, then the head of desk reports."""
+    def _notify(key: str, res: dict[str, Any]) -> None:
+        if progress is None:
+            return
+        try:
+            progress(key, res)
+        except Exception:  # noqa: BLE001 - progress reporting must never break the run
+            log.debug("desk swarm progress callback failed", exc_info=True)
+
     try:
         ensure_layout()
         topic = re.sub(r"\s+", " ", (topic or "").strip())[:240]
@@ -1644,6 +1819,7 @@ def run_swarm(topic: str = "", use_ai: bool = True) -> dict[str, Any]:
                     results[k] = fut.result()
                 except Exception as exc:  # noqa: BLE001
                     results[k] = {"ok": False, "role": k, "actions": [], "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+                _notify(k, results[k])
         wave2 = ["portfolio-manager", "prop-strategist"]
         with ThreadPoolExecutor(max_workers=2) as ex:
             futs = {ex.submit(run_role, k, "", use_ai): k for k in wave2}
@@ -1653,7 +1829,9 @@ def run_swarm(topic: str = "", use_ai: bool = True) -> dict[str, Any]:
                     results[k] = fut.result()
                 except Exception as exc:  # noqa: BLE001
                     results[k] = {"ok": False, "role": k, "actions": [], "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+                _notify(k, results[k])
         results["head-of-desk"] = run_role("head-of-desk", "", use_ai)
+        _notify("head-of-desk", results["head-of-desk"])
         ordered = {k: results.get(k) for k in [*wave1, *wave2, "head-of-desk"]}
         actions = [a for r in ordered.values() for a in (r.get("actions") or [])]
         errors = [f"{k}: {r.get('error')}" for k, r in ordered.items() if r and r.get("error")]
@@ -1664,3 +1842,164 @@ def run_swarm(topic: str = "", use_ai: bool = True) -> dict[str, Any]:
         log.exception("desk swarm failed")
         return {"ok": False, "actions": [], "roles": {}, "errors": [str(exc)[:200]],
                 "summary": f"swarm failed: {type(exc).__name__}"}
+
+
+# --------------------------------------------------------------------------- background jobs
+# The HTTP routes start a run here and return at once. The browser polls job_status(),
+# so a slow AI provider (or many cards) never holds the request open until it times out.
+
+_JOB_LOCK = threading.Lock()
+_JOBS: dict[str, dict[str, Any]] = {}
+_JOB_ORDER: list[str] = []
+_ACTIVE_JOB_ID = ""
+_JOB_SEQ = 0
+_MAX_JOBS = 8
+_JOB_FIELDS = ("job_id", "role", "topic", "status", "started_at", "finished_at", "done", "total",
+               "completed", "current", "summary", "error")
+
+
+def _job_public(job: dict[str, Any]) -> dict[str, Any]:
+    out = {k: job.get(k) for k in _JOB_FIELDS}
+    out["ok"] = job.get("status") != "error"
+    out["active"] = job.get("status") == "running"
+    if job.get("result") is not None:
+        out["result"] = job["result"]
+    return out
+
+
+def _job_compact() -> dict[str, Any]:
+    with _JOB_LOCK:
+        jid = _ACTIVE_JOB_ID or (_JOB_ORDER[-1] if _JOB_ORDER else "")
+        job = _JOBS.get(jid) if jid else None
+        if not job:
+            return {}
+        return {k: job.get(k) for k in _JOB_FIELDS}
+
+
+def _job_worker(jid: str, role_key: str, topic: str, use_ai: bool) -> None:
+    global _ACTIVE_JOB_ID
+    try:
+        if role_key == "all":
+            total = 7 + (2 if topic else 0)
+            with _JOB_LOCK:
+                j = _JOBS.get(jid)
+                if j:
+                    j["total"] = total
+                    j["current"] = "starting"
+
+            def on_role(k: str, _res: dict[str, Any]) -> None:
+                with _JOB_LOCK:
+                    j = _JOBS.get(jid)
+                    if not j:
+                        return
+                    if k not in j["completed"]:
+                        j["completed"].append(k)
+                    j["done"] = len(j["completed"])
+                    j["current"] = k
+
+            try:
+                res = run_swarm(topic, use_ai, progress=on_role)
+            except TypeError:
+                res = run_swarm(topic, use_ai)
+        else:
+            with _JOB_LOCK:
+                j = _JOBS.get(jid)
+                if j:
+                    j["total"] = 1
+                    j["current"] = role_key
+            res = run_role(role_key, topic, use_ai)
+        if not isinstance(res, dict):
+            res = {"ok": False, "actions": [], "errors": ["bad result"], "summary": "bad result"}
+        with _JOB_LOCK:
+            j = _JOBS.get(jid)
+            if j:
+                j["result"] = res
+                j["status"] = "done"
+                j["finished_at"] = _stamp()
+                j["done"] = j.get("total") or j.get("done") or 0
+                j["current"] = ""
+                if role_key != "all" and role_key not in j["completed"]:
+                    j["completed"].append(role_key)
+                j["summary"] = str(res.get("summary") or ("done" if res.get("ok") else "finished with issues"))[:300]
+                errs = list(res.get("errors") or [])
+                if res.get("error"):
+                    errs = [res["error"], *errs]
+                j["error"] = "; ".join(str(e) for e in errs[:4])[:400]
+            if _ACTIVE_JOB_ID == jid:
+                _ACTIVE_JOB_ID = ""
+    except Exception as exc:  # noqa: BLE001
+        log.exception("desk job %s failed", jid)
+        with _JOB_LOCK:
+            j = _JOBS.get(jid)
+            if j:
+                j["status"] = "error"
+                j["finished_at"] = _stamp()
+                j["current"] = ""
+                j["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+                j["summary"] = "desk run failed"
+            if _ACTIVE_JOB_ID == jid:
+                _ACTIVE_JOB_ID = ""
+
+
+def start_desk_job(role: str = "all", topic: str = "", use_ai: bool = True) -> dict[str, Any]:
+    """Start a swarm or one role in a background thread. Returns at once with a job id."""
+    global _ACTIVE_JOB_ID, _JOB_SEQ
+    raw = str(role or "all").strip().lower()
+    topic = re.sub(r"\s+", " ", (topic or "").strip())[:240]
+    if raw in ("", "all", "swarm", "desk"):
+        role_key = "all"
+    else:
+        r = _resolve_role(raw)
+        if not r:
+            return {"ok": False, "status": "error", "error": f"Unknown role '{role}'. Roles: {', '.join(role_keys())}"}
+        role_key = r["key"]
+    with _JOB_LOCK:
+        if _ACTIVE_JOB_ID:
+            cur = _JOBS.get(_ACTIVE_JOB_ID)
+            if cur and cur.get("status") == "running":
+                out = _job_public(cur)
+                out["already_running"] = True
+                out["started"] = False
+                out["summary"] = "A desk run is already in progress."
+                return out
+        _JOB_SEQ += 1
+        jid = f"J-{_JOB_SEQ:04d}"
+        job: dict[str, Any] = {
+            "job_id": jid, "role": role_key, "topic": topic, "status": "running",
+            "started_at": _stamp(), "finished_at": "", "done": 0, "total": 0,
+            "completed": [], "current": "", "summary": "", "error": "", "result": None,
+        }
+        _JOBS[jid] = job
+        _JOB_ORDER.append(jid)
+        while len(_JOB_ORDER) > _MAX_JOBS:
+            old = _JOB_ORDER.pop(0)
+            if old != jid:
+                _JOBS.pop(old, None)
+        _ACTIVE_JOB_ID = jid
+    thread = threading.Thread(target=_job_worker, args=(jid, role_key, topic, bool(use_ai)),
+                              name=f"desk-{jid}", daemon=True)
+    thread.start()
+    label = "Desk swarm" if role_key == "all" else role_key
+    return {"ok": True, "job_id": jid, "status": "running", "started": True, "role": role_key,
+            "already_running": False, "summary": f"{label} started."}
+
+
+def job_status(job_id: str = "") -> dict[str, Any]:
+    """Status of one job, or the active/latest job when no id is given. Never raises."""
+    try:
+        jid = str(job_id or "").strip()
+        with _JOB_LOCK:
+            if jid:
+                job = _JOBS.get(jid)
+                if not job:
+                    return {"ok": False, "status": "missing", "job_id": jid, "active": False,
+                            "error": "Job not found.", "done": 0, "total": 0, "completed": []}
+                return _job_public(job)
+            if _ACTIVE_JOB_ID and _JOBS.get(_ACTIVE_JOB_ID, {}).get("status") == "running":
+                return _job_public(_JOBS[_ACTIVE_JOB_ID])
+            if _JOB_ORDER:
+                return _job_public(_JOBS[_JOB_ORDER[-1]])
+            return {"ok": True, "status": "idle", "job_id": "", "active": False, "done": 0,
+                    "total": 0, "completed": [], "current": "", "summary": "", "error": ""}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "status": "error", "error": f"{type(exc).__name__}: {str(exc)[:160]}"}

@@ -702,6 +702,7 @@ let pollTimer = null;
 let refreshing = false;
 let lastGood = 0;
 let authShown = false;
+let deskJobId = '', deskJobTimer = null;
 
 function toast(msg){
   const el = $('#toast');
@@ -713,10 +714,25 @@ function toast(msg){
 }
 
 async function api(url, opts){
-  const res = await fetch(url, opts || {});
+  opts = Object.assign({}, opts || {});
+  let timer = null;
+  if ((!opts.method || opts.method === 'GET') && typeof AbortController !== 'undefined') {
+    const ctl = new AbortController();
+    opts.signal = ctl.signal;
+    timer = setTimeout(() => ctl.abort(), opts.timeout || 20000);
+    delete opts.timeout;
+  }
+  let res;
+  try { res = await fetch(url, opts); }
+  catch (e) { throw new Error(e && e.name === 'AbortError' ? 'request timed out' : 'connection lost'); }
+  finally { if (timer) clearTimeout(timer); }
   if (res.status === 401) { showLogin(); throw new Error('unauthorized'); }
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  return res.json();
+  if (!res.ok) {
+    let msg = 'HTTP ' + res.status;
+    try { const j = await res.json(); if (j && j.error) msg = String(j.error); } catch (e) {}
+    throw new Error(msg);
+  }
+  try { return await res.json(); } catch (e) { throw new Error('bad response'); }
 }
 
 function showLogin(){
@@ -1145,8 +1161,11 @@ function renderDesk(){
   board.dataset.loaded = '1';
   if (meta) {
     const c = d.counts || {};
-    meta.textContent = ['Nine AI roles work every strategy through one pipeline', (c.library || 0) + ' in library', (c.open || 0) + ' open', (c.working || 0) + ' in hand', (c.parked || 0) + ' parked', (c.retired || 0) + ' retired'].join(' · ');
+    const job = d.job || {};
+    const jobTxt = job.status === 'running' ? (' · swarm running' + (job.total ? ' ' + (job.done || 0) + '/' + job.total : '')) : '';
+    meta.textContent = ['Nine AI roles work every strategy through one pipeline', (c.library || 0) + ' in library', (c.open || 0) + ' open', (c.working || 0) + ' in hand', (c.parked || 0) + ' parked', (c.retired || 0) + ' retired'].join(' · ') + jobTxt;
   }
+  resumeDeskJob(d.job);
   const stages = Array.isArray(d.stages) ? d.stages : [];
   board.innerHTML = stages.map(st => {
     const cards = Array.isArray(st.cards) ? st.cards : [];
@@ -1600,6 +1619,55 @@ function initNav(){
   }
 }
 
+/* ---------- desk swarm job ---------- */
+function deskJobText(job){
+  const res = job.result || {};
+  if (job.status === 'running') {
+    const done = job.done || 0, total = job.total || 0;
+    const comp = (job.completed || []).join(', ');
+    return 'Swarm running' + (total ? ' (' + done + '/' + total + ')' : '') + '… ' + (comp || 'starting');
+  }
+  const acts = Array.isArray(res.actions) ? res.actions : [];
+  const errs = Array.isArray(res.errors) ? res.errors.slice() : [];
+  if (res.error) errs.push(res.error);
+  return [res.summary || (res.ok ? 'Desk pass done.' : 'Desk pass failed.')].concat(acts.slice(0, 6).map(a => '• ' + a)).concat(errs.slice(0, 4).map(e => '⚠ ' + e)).join('\n');
+}
+function stopDeskJobPoll(){ if (deskJobTimer) { clearInterval(deskJobTimer); deskJobTimer = null; } }
+function pollDeskJob(id, dr, out, old){
+  let misses = 0;
+  const tick = async () => {
+    try {
+      const job = await api('/mf/api/desk/job?id=' + encodeURIComponent(id));
+      misses = 0;
+      if (!job || job.status === 'missing') throw new Error('job not found');
+      if (out) out.textContent = deskJobText(job);
+      if (job.status === 'running') return;
+      stopDeskJobPoll();
+      const res = job.result || {};
+      toast(res.ok ? ('Quant Desk: ' + (res.summary || 'done')) : ('Quant Desk: ' + (res.error || res.summary || 'failed')));
+      if (dr) { dr.disabled = false; dr.textContent = old || '▶ Run swarm'; }
+      await refreshAll(true);
+    } catch (e) {
+      misses += 1;
+      if (misses >= 8) {
+        stopDeskJobPoll();
+        if (out) out.textContent = 'Lost contact with the desk run. The desk may still finish; refresh in a moment.';
+        if (dr) { dr.disabled = false; dr.textContent = old || '▶ Run swarm'; }
+      }
+    }
+  };
+  stopDeskJobPoll();
+  deskJobTimer = setInterval(tick, 2000);
+  tick();
+}
+function resumeDeskJob(job){
+  if (!job || job.status !== 'running' || !job.job_id || deskJobTimer) return;
+  const dr = $('#desk-run-btn'), out = $('#desk-result');
+  if (dr) { dr.disabled = true; dr.textContent = '⏳ Running…'; }
+  if (out) out.textContent = deskJobText(job);
+  pollDeskJob(job.job_id, dr, out, '▶ Run swarm');
+}
+
 /* ---------- wiring ---------- */
 function bind(){
   const lb = $('#login-btn'); if (lb) lb.addEventListener('click', doLogin);
@@ -1613,17 +1681,23 @@ function bind(){
     const old = dr.textContent;
     dr.disabled = true;
     dr.textContent = '⏳ Running…';
-    if (out) out.textContent = 'The desk swarm is working: each role checks its own stage.';
+    if (out) out.textContent = 'Starting the desk swarm…';
     try {
-      const res = await api('/mf/api/desk/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({role:'all'})});
+      const res = await api('/mf/api/desk/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({role:'all', async:true})});
+      if (res && res.job_id) {
+        if (out) out.textContent = res.already_running ? 'A desk swarm is already running…' : 'The desk swarm is working: each role checks its own stage.';
+        pollDeskJob(res.job_id, dr, out, old);
+        return;
+      }
       const acts = Array.isArray(res.actions) ? res.actions : [];
       const errs = Array.isArray(res.errors) ? res.errors : [];
       if (out) out.textContent = [res.summary || (res.ok ? 'Desk pass done.' : 'Desk pass failed.')].concat(acts.slice(0, 6).map(a => '• ' + a)).concat(errs.slice(0, 4).map(e => '⚠ ' + e)).join('\n');
       toast(res.ok ? ('Quant Desk: ' + (res.summary || 'done')) : ('Quant Desk: ' + (res.error || res.summary || 'failed')));
+      dr.disabled = false;
+      dr.textContent = old;
       await refreshAll(true);
     } catch (e) {
       if (out) out.textContent = 'Desk run failed: ' + (e && e.message ? e.message : e);
-    } finally {
       dr.disabled = false;
       dr.textContent = old;
     }
@@ -1668,7 +1742,7 @@ function bind(){
     sendChat();
   }));
   window.addEventListener('resize', () => { drawEquity(); });
-  window.addEventListener('beforeunload', () => { if (pollTimer) clearInterval(pollTimer); });
+  window.addEventListener('beforeunload', () => { if (pollTimer) clearInterval(pollTimer); if (deskJobTimer) clearInterval(deskJobTimer); });
 }
 
 async function boot(){
