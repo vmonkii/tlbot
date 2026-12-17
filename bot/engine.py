@@ -6,7 +6,7 @@ import math
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from bot.indicators import structure_stop
@@ -79,6 +79,21 @@ SYMBOL_META = {
     "SI": {"tick_size": 0.005, "tick_value": 25.0},
 }
 
+
+# Modes whose trade thesis is trend continuation: they exit when Supertrend
+# flips or price crosses the Supertrend line. Mean-reversion / SMC / profile /
+# order-flow / trinity setups exit only on their own stop, target or trail.
+TREND_EXIT_MODES = frozenset({
+    "ema_cross_sma_filter",
+    "supertrend_flip_sma_filter",
+    "ema_rsi_momentum",
+    "ema_retest_continuation",
+    "breakout_sma_momentum",
+    "macd_trend_pullback",
+    "donchian_breakout",
+    "orb_ma_trend",
+    "rapid_trend_flip",
+})
 
 _BROKER_SUFFIX = re.compile(r"(\.(PRO|P|X|R|RAW|STD|ECN|CASH|M|C|B)|-(PRO|RAW|ECN)|_P|#|\+)$", re.IGNORECASE)
 
@@ -227,6 +242,10 @@ class UserTradingEngine:
         self._model_tp: float | None = None
         self._cached_account_balance_timestamp: float = 0.0
         self._just_exited: bool = False
+        # Consecutive-loss tracking (Code of Honor: loss-streak prevention).
+        self._loss_streak: int = 0
+        self._loss_streak_day: str = ""
+        self._loss_pause_until: float = 0.0
     def _meta(self, symbol: str) -> tuple[float, float]:
         """Tick size/value, using the broker's own lot value when known."""
         tick_size, tick_value = _symbol_meta(symbol)
@@ -292,6 +311,12 @@ class UserTradingEngine:
         else:
             sl_price = (entry + sl_dist) if sl_dist > 0 else None
             tp_price = (entry - tp_dist) if tp_dist > 0 else None
+        # The bracket computed at entry (user /settargets first, then model
+        # structure, then auto-default) is the one that actually triggers.
+        if self._model_sl and ((side > 0 and self._model_sl < entry) or (side < 0 and self._model_sl > entry)):
+            sl_price = self._model_sl
+        if self._model_tp and ((side > 0 and self._model_tp > entry) or (side < 0 and 0 < self._model_tp < entry)):
+            tp_price = self._model_tp
         trail_price: float | None = None
         if (
             (trail_pts_cfg > 0 or sl_dist > 0)
@@ -353,6 +378,49 @@ class UserTradingEngine:
             self._state.daily_realized_pnl = 0.0
             self._state.daily_fees = 0.0
             self._state.fee_blocked = 0
+            self._loss_streak = 0
+            self._loss_streak_day = today
+            self._loss_pause_until = 0.0
+
+    def _loss_pause_reason(self) -> str:
+        """Reason text when the loss-streak pause is active, else empty."""
+        if self._loss_pause_until and time.time() < self._loss_pause_until:
+            until = datetime.fromtimestamp(self._loss_pause_until, timezone.utc).strftime("%H:%M UTC")
+            return f"Loss-streak pause active until {until}."
+        return ""
+
+    def _record_trade_result(self, net: float) -> None:
+        """Update the consecutive-loss counter from one closed trade (net of fees).
+
+        When `loss_streak_pause` consecutive losing trades close, new entries
+        are paused for `loss_streak_pause_minutes` (0 = rest of the UTC day).
+        A winning trade or a new UTC day clears the streak and the pause.
+        Exits are never blocked.
+        """
+        today = datetime.now(timezone.utc).date().isoformat()
+        if self._loss_streak_day != today:
+            self._loss_streak_day = today
+            self._loss_streak = 0
+        if net is None or not math.isfinite(float(net)):
+            return
+        net = float(net)
+        strategy = self._config.strategy
+        if net < 0:
+            self._loss_streak += 1
+            threshold = int(getattr(strategy, "loss_streak_pause", 0) or 0)
+            if threshold > 0 and self._loss_streak >= threshold:
+                minutes = float(getattr(strategy, "loss_streak_pause_minutes", 0.0) or 0.0)
+                now = time.time()
+                if minutes > 0:
+                    until = now + minutes * 60.0
+                else:
+                    midnight = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
+                        hour=0, minute=0, second=0, microsecond=0)
+                    until = midnight.timestamp()
+                self._loss_pause_until = max(self._loss_pause_until, until)
+        elif net > 0:
+            self._loss_streak = 0
+            self._loss_pause_until = 0.0
 
     @staticmethod
     def _extract_balance_value(account: dict[str, object]) -> float | None:
@@ -550,11 +618,11 @@ class UserTradingEngine:
     ) -> tuple[float | None, float | None]:
         """Compute (stop_loss_price, take_profit_price) for the order.
 
-        Distance scales with the configured timeframe so a 1s/3s scalp
-        gets a tight bracket and a 5m/15m setup gets a wider one. Uses:
-          - strategy.stop_loss_points / take_profit_points (raw user cfg)
-          - timeframe scaling factor (>1s widens; <1s narrows)
-          - signal.estimated_stop_price as a sanity floor for SL
+        Precedence (so the bot follows the user's commands):
+          1) /settargets stop_loss_points / take_profit_points when > 0
+             (converted per asset class, used exactly as asked - no scaling)
+          2) the setup's own structural stop / target from the strategy signal
+          3) auto-defaults (timeframe-scaled % of price or ATR)
         Returns (None, None) when entry price is unavailable.
         """
         if entry_price_estimate is None or entry_price_estimate <= 0:
@@ -563,49 +631,41 @@ class UserTradingEngine:
         symbol = strategy.symbol
         entry = float(entry_price_estimate)
 
-        # Base distances (already in user-points). Convert to price units.
         sl_pts_cfg = max(0.0, float(strategy.stop_loss_points))
         tp_pts_cfg = max(0.0, float(strategy.take_profit_points))
-        sl_dist = _points_to_price_distance(sl_pts_cfg, symbol=symbol, reference_price=entry)
-        tp_dist = _points_to_price_distance(tp_pts_cfg, symbol=symbol, reference_price=entry)
 
-        # ---------- Timeframe scaler ----------
-        # 3-second default = 1.0x. 1s -> 0.6x, 15s -> 1.4x, 60s -> 2.0x,
-        # 300s -> 3.0x, 900s -> 4.0x. Logarithmic so it doesn't explode.
+        # ---------- Timeframe scaler (auto-defaults only) ----------
         tf_seconds = max(1.0, float(getattr(strategy, "timeframe_seconds", 3) or 3))
         try:
             tf_scale = max(0.6, min(4.0, 1.0 + math.log10(tf_seconds / 3.0)))
         except ValueError:
             tf_scale = 1.0
-
         asset_class = _asset_class_for(symbol)
+        sig_stop = getattr(signal, "estimated_stop_price", None)
+        sig_tgt = getattr(signal, "target_price", None)
+        atr = float(getattr(signal, "atr", 0.0) or 0.0)
 
-        # ---------- Auto-defaults (% of price) when user left SL/TP at 0 ----------
-        if sl_dist <= 0 and asset_class in {"crypto", "fx", "indices", "metals", "energy"}:
-            # 0.4% SL on the 3s baseline -> scales with timeframe.
+        # ---------- Stop loss ----------
+        if sl_pts_cfg > 0:
+            sl_dist = _points_to_price_distance(sl_pts_cfg, symbol=symbol, reference_price=entry)
+        elif sig_stop is not None and sig_stop > 0 and (entry - float(sig_stop)) * side > 0:
+            sl_dist = abs(entry - float(sig_stop))
+        elif asset_class in {"crypto", "fx", "indices", "metals", "energy"}:
             sl_dist = entry * 0.004 * tf_scale
         else:
-            sl_dist = sl_dist * tf_scale
-        if tp_dist <= 0 and asset_class in {"crypto", "fx", "indices", "metals", "energy"}:
-            # 2:1 reward:risk default.
-            tp_dist = (sl_dist if sl_dist > 0 else entry * 0.004 * tf_scale) * 2.0
-        else:
-            tp_dist = tp_dist * tf_scale
+            sl_dist = (atr * 1.5) if atr > 0 else entry * 0.002 * tf_scale
+        if sl_dist <= 0:
+            sl_dist = entry * 0.004 * tf_scale
 
-        # ---------- Sanity-check SL against the strategy's structural stop ----------
-        # MODEL FIRST: the setup's own structural stop / target win. The manual
-        # SL/TP points are only the fallback when the model gave none.
-        sig_stop = getattr(signal, "estimated_stop_price", None)
-        sig_dist = 0.0
-        if sig_stop is not None and sig_stop > 0:
-            sig_dist = abs(entry - float(sig_stop))
-            if sig_dist > 0:
-                sl_dist = sig_dist
-        sig_tgt = getattr(signal, "target_price", None)
-        if sig_tgt is not None and sig_tgt > 0 and (sig_tgt - entry) * side > 0:
+        # ---------- Take profit ----------
+        if tp_pts_cfg > 0:
+            tp_dist = _points_to_price_distance(tp_pts_cfg, symbol=symbol, reference_price=entry)
+        elif sig_tgt is not None and sig_tgt > 0 and (float(sig_tgt) - entry) * side > 0:
             tp_dist = abs(float(sig_tgt) - entry)
-        elif sig_dist > 0:
-            tp_dist = sl_dist * 2.0       # model stop, no model target: 2R
+        else:
+            tp_dist = sl_dist * 2.0
+        if tp_dist <= 0:
+            tp_dist = sl_dist * 2.0
 
         if side > 0:
             sl_price = entry - sl_dist if sl_dist > 0 else None
@@ -890,6 +950,8 @@ class UserTradingEngine:
         self._state.broker_stop_price = 0.0
         self._state.broker_stop_last_push_ts = 0.0
         self._state.last_exit_reason = reason
+        self._model_sl = None
+        self._model_tp = None
         if not preserve_error:
             self._state.last_error = ""
 
@@ -1144,8 +1206,8 @@ class UserTradingEngine:
             return 1.0
 
     def _brain_note_entry(self, signal: StrategySignal, *, side: int, sl_price: float | None, quantity: float) -> None:
-        if self._brain is None:
-            return
+        # The open-trade context is kept even without a brain so the exact-once
+        # close hook can still update the loss-streak counter.
         try:
             strategy = self._config.strategy
             entry = float(self._state.entry_price or self._last_price or 0.0)
@@ -1170,12 +1232,19 @@ class UserTradingEngine:
 
     def _brain_note_close(self, *, gross_pnl: float, fees: float, reason: str) -> None:
         ctx, self._open_trade = self._open_trade, None
-        if ctx is None or self._brain is None:
+        if ctx is None:
+            return
+        net = float(gross_pnl or 0.0) - float(fees or 0.0)
+        try:
+            self._record_trade_result(net)
+        except Exception:  # noqa: BLE001 - risk math must never break a close
+            pass
+        if self._brain is None:
             return
         try:
             self._brain.record_trade(
                 user_id=self._user_id, closed_at=time.time(), exit=float(self._last_price or 0.0),
-                gross=gross_pnl, fees=fees, net=gross_pnl - fees, exit_reason=reason, **ctx,
+                gross=gross_pnl, fees=fees, net=net, exit_reason=reason, **ctx,
             )
         except Exception:  # noqa: BLE001
             pass
@@ -1268,13 +1337,30 @@ class UserTradingEngine:
                 return
             bypass_cooldown = True
 
-        # 0 means "no limit" for both caps - it used to block every entry,
+        # Daily counters always roll over before any gate is checked, even when
+        # the caller drives _handle_entry directly (tests, manual entry).
+        self._reset_daily_if_needed()
+        # 0 means "no limit" for every cap - it used to block every entry,
         # because 0 >= 0 is true and 0 <= -abs(0) is true on a fresh session.
-        if strategy.max_trades_per_session > 0 and self._state.trade_count >= strategy.max_trades_per_session:
+        daily_cap = int(getattr(strategy, "max_trades_per_day", 0) or 0)
+        if daily_cap > 0 and self._state.trade_count >= daily_cap:
+            self._last_skip_reason = "Daily trade limit reached (resets at 00:00 UTC)."
             return
-        from bot.margin import resolve_daily_limit
+        if strategy.max_trades_per_session > 0 and self._state.trade_count >= strategy.max_trades_per_session:
+            self._last_skip_reason = "Session trade limit reached (resets at 00:00 UTC)."
+            return
+        pause = self._loss_pause_reason()
+        if pause:
+            self._last_skip_reason = pause
+            return
+        from bot.margin import resolve_daily_limit, resolve_daily_target
         _lim = resolve_daily_limit(self._cached_equity or self._cached_account_balance, strategy)
         if _lim > 0 and self._state.daily_realized_pnl <= -abs(_lim):
+            self._last_skip_reason = "Daily loss limit reached (resets at 00:00 UTC)."
+            return
+        _target = resolve_daily_target(self._cached_equity or self._cached_account_balance, strategy)
+        if _target > 0 and self._state.daily_realized_pnl >= _target:
+            self._last_skip_reason = "Daily profit target reached (resets at 00:00 UTC)."
             return
         if (
             not bypass_cooldown
@@ -1505,11 +1591,12 @@ class UserTradingEngine:
             elif take_profit_price is not None and self._last_price >= take_profit_price:
                 should_exit = True
                 reason = "take_profit"
-            elif signal.supertrend_direction < 0:
+            elif strategy.strategy_mode in TREND_EXIT_MODES and signal.supertrend_direction < 0:
                 should_exit = True
                 reason = "supertrend_flip"
             elif (
-                signal.supertrend_line is not None
+                strategy.strategy_mode in TREND_EXIT_MODES
+                and signal.supertrend_line is not None
                 and self._last_price <= signal.supertrend_line
             ):
                 should_exit = True
@@ -1534,11 +1621,12 @@ class UserTradingEngine:
             elif take_profit_price is not None and self._last_price <= take_profit_price:
                 should_exit = True
                 reason = "take_profit"
-            elif signal.supertrend_direction > 0:
+            elif strategy.strategy_mode in TREND_EXIT_MODES and signal.supertrend_direction > 0:
                 should_exit = True
                 reason = "supertrend_flip"
             elif (
-                signal.supertrend_line is not None
+                strategy.strategy_mode in TREND_EXIT_MODES
+                and signal.supertrend_line is not None
                 and self._last_price >= signal.supertrend_line
             ):
                 should_exit = True

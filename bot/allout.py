@@ -213,7 +213,11 @@ def flip_levels(price: float, side: int, signal: StrategySignal, tick: float,
 
 
 def bracket(price: float, side: int, signal: StrategySignal, tick: float,
-            cost: float, min_rr: float, fee_gate_x: float) -> tuple[float, float] | None:
+            cost: float, min_rr: float, fee_gate_x: float, *,
+            sl_points: float = 0.0, tp_points: float = 0.0,
+            symbol: str = "") -> tuple[float, float] | None:
+    """Stop/target for a setup. Precedence: user /settargets points (when > 0),
+    then the setup's own structural stop/target, then ATR / min-RR fallbacks."""
     if side not in (-1, 1) or not all(map(math.isfinite, (price, tick, cost, min_rr, fee_gate_x))):
         return None
     if min(price, tick, min_rr) <= 0 or min(cost, fee_gate_x) < 0:
@@ -223,14 +227,27 @@ def bracket(price: float, side: int, signal: StrategySignal, tick: float,
     tgt_price = getattr(signal, 'target_price', None)
     if any(x is not None and not math.isfinite(x) for x in (est_stop, tgt_price)):
         return None
-    risk = side * (price - (est_stop or price))  # the setup's own stop
-    if risk <= 0:  # setup gave none: place it off recent movement
-        risk = 1.25 * atr
+    from bot.engine import _points_to_price_distance
+    risk = 0.0
+    if sl_points and sl_points > 0:
+        risk = _points_to_price_distance(float(sl_points), symbol=symbol, reference_price=price)
+    else:
+        risk = side * (price - (est_stop or price))  # the setup's own stop
+        if risk <= 0:  # setup gave none: place it off recent movement
+            risk = 1.25 * atr
     if not math.isfinite(risk) or risk <= 0:
         return None
     stop = (math.floor if side > 0 else math.ceil)((price - side * risk) / tick) * tick
     risk = abs(price - stop)
-    target = tgt_price
+    if risk <= 0:
+        return None
+    target = None
+    if tp_points and tp_points > 0:
+        tp_dist = _points_to_price_distance(float(tp_points), symbol=symbol, reference_price=price)
+        if tp_dist > 0:
+            target = price + side * tp_dist
+    if target is None or side * (target - price) <= 0:
+        target = tgt_price
     if target is None or side * (target - price) <= 0:
         target = price + side * risk * max(2.0, min_rr)
     target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
@@ -353,6 +370,10 @@ class AllOutScanner:
         self.day = -1
         self.net = self.fees = self.total_realized = 0.0
         self.count = self.fee_blocked = 0
+        # Consecutive-loss tracking (Code of Honor: loss-streak prevention).
+        self._loss_streak = 0
+        self._loss_streak_day = -1
+        self._loss_pause_until = 0.0
         self.last_error = self.skip = self.last_exit = ''
         self.last_exit_time = 0.0
         self.running = False
@@ -632,6 +653,44 @@ class AllOutScanner:
         if day != self.day:
             self.net, self.fees, self.count, self.total_realized = self.brain.paper_totals(self.uid, day * 86400, self.plan.mode)
             self.day = day
+            self._loss_streak = 0
+            self._loss_streak_day = day
+            self._loss_pause_until = 0.0
+
+    def _loss_pause_reason(self, now: float | None = None) -> str:
+        """Reason text when the loss-streak pause is active, else empty."""
+        now = time.time() if now is None else float(now)
+        if self._loss_pause_until > now:
+            mins = max(1, int((self._loss_pause_until - now + 59) // 60))
+            return f'Loss-streak pause active ({mins}m left).'
+        return ''
+
+    def _record_result(self, net: float, now: float | None = None) -> None:
+        """Track consecutive losing closes (net of fees) and arm the loss-streak pause.
+
+        `loss_streak_pause` losing trades in a row pause new entries for
+        `loss_streak_pause_minutes` (0 = rest of the UTC day). A winning trade
+        or a new UTC day clears the streak and the pause. Exits are never blocked.
+        """
+        now = time.time() if now is None else float(now)
+        day = int(now // 86400)
+        if self._loss_streak_day != day:
+            self._loss_streak_day = day
+            self._loss_streak = 0
+        if net is None or not math.isfinite(float(net)):
+            return
+        net = float(net)
+        base = self.config.strategy
+        if net < 0:
+            self._loss_streak += 1
+            threshold = int(getattr(base, 'loss_streak_pause', 0) or 0)
+            if threshold > 0 and self._loss_streak >= threshold:
+                minutes = float(getattr(base, 'loss_streak_pause_minutes', 0.0) or 0.0)
+                until = now + minutes * 60.0 if minutes > 0 else float((day + 1) * 86400)
+                self._loss_pause_until = max(self._loss_pause_until, until)
+        elif net > 0:
+            self._loss_streak = 0
+            self._loss_pause_until = 0.0
 
     def request_stop(self) -> None:
         self._stop.set()
@@ -938,6 +997,10 @@ class AllOutScanner:
         self.total_realized += gross - p.cost
         self.last_exit, self.last_exit_time = reason, now
         try:
+            self._record_result(gross - p.cost, now)
+        except Exception:
+            pass
+        try:
             await asyncio.to_thread(self.brain.record_trade, user_id=self.uid, allout=True,
                 is_paper=self.plan.is_paper, executed=self.plan.real, broker=self.broker,
                 opened_at=p.opened_at, closed_at=now,
@@ -1138,13 +1201,25 @@ class AllOutScanner:
         if not self.positions:
             if now - self.last_exit_time < max(0, base.cooldown_seconds):
                 return
+            daily_cap = int(getattr(base, 'max_trades_per_day', 0) or 0)
+            if daily_cap > 0 and self.count >= daily_cap:
+                self.skip = 'Daily trade limit reached (resets at 00:00 UTC).'
+                return
             if base.max_trades_per_session > 0 and self.count >= base.max_trades_per_session:
                 self.skip = 'Session trade limit reached (resets at 00:00 UTC).'
                 return
-            from bot.margin import resolve_daily_limit
+            pause = self._loss_pause_reason(now)
+            if pause:
+                self.skip = pause
+                return
+            from bot.margin import resolve_daily_limit, resolve_daily_target
             _lim = resolve_daily_limit(self._equity(), base)
             if _lim > 0 and self.net <= -abs(_lim):
                 self.skip = 'Daily loss limit reached (resets at 00:00 UTC).'
+                return
+            _tgt = resolve_daily_target(self._equity(), base)
+            if _tgt > 0 and self.net >= _tgt:
+                self.skip = 'Daily profit target reached (resets at 00:00 UTC).'
                 return
         if not found:
             if arming and not self.positions:
@@ -1184,7 +1259,12 @@ class AllOutScanner:
                             continue
                 target = None
             else:
-                levels = bracket(price, s.entry_signal, s, tick, cost, self.rr, fee_gate)
+                levels = bracket(
+                    price, s.entry_signal, s, tick, cost, self.rr, fee_gate,
+                    sl_points=float(getattr(base, 'stop_loss_points', 0.0) or 0.0),
+                    tp_points=float(getattr(base, 'take_profit_points', 0.0) or 0.0),
+                    symbol=symbol,
+                )
                 if levels is None:
                     blocked += 1
                     continue
@@ -1239,7 +1319,25 @@ class AllOutScanner:
         """Open the opposite side after a stop-out, using the distance that just
         stopped us out. This is the pending opposite stop order in the videos."""
         from bot.engine import _symbol_meta
+        from bot.margin import resolve_daily_limit, resolve_daily_target
         side = -closed.side
+        base = self.config.strategy
+        daily_cap = int(getattr(base, 'max_trades_per_day', 0) or 0)
+        if daily_cap > 0 and self.count >= daily_cap:
+            self.skip = 'Daily trade limit reached (resets at 00:00 UTC).'
+            return
+        pause = self._loss_pause_reason(now)
+        if pause:
+            self.skip = pause
+            return
+        _lim = resolve_daily_limit(self._equity(), base)
+        if _lim > 0 and self.net <= -abs(_lim):
+            self.skip = 'Daily loss limit reached (resets at 00:00 UTC).'
+            return
+        _tgt = resolve_daily_target(self._equity(), base)
+        if _tgt > 0 and self.net >= _tgt:
+            self.skip = 'Daily profit target reached (resets at 00:00 UTC).'
+            return
         tick, tick_value = _symbol_meta(closed.symbol)
         if not all(math.isfinite(x) and x > 0 for x in (tick, tick_value)):
             return
@@ -1530,7 +1628,7 @@ class AllOutScanner:
 
     async def _take_chart(self, client: Any, symbol: str, side: int, risk: float, rr: float, label: str) -> str:
         from bot.engine import _symbol_meta, _points_to_price_distance as _p2d
-        from bot.margin import resolve_daily_limit
+        from bot.margin import resolve_daily_limit, resolve_daily_target
         now = time.time()
         base = self.config.strategy
         if symbol in self.positions:
@@ -1540,6 +1638,15 @@ class AllOutScanner:
         lim = resolve_daily_limit(self._equity(), base)
         if lim > 0 and self.net <= -abs(lim):
             return 'daily loss limit reached.'
+        tgt = resolve_daily_target(self._equity(), base)
+        if tgt > 0 and self.net >= tgt:
+            return 'daily profit target reached.'
+        daily_cap = int(getattr(base, 'max_trades_per_day', 0) or 0)
+        if daily_cap > 0 and self.count >= daily_cap:
+            return 'daily trade limit reached.'
+        pause = self._loss_pause_reason(now)
+        if pause:
+            return pause
         if base.max_trades_per_session > 0 and self.count >= base.max_trades_per_session:
             return 'session trade limit reached.'
         price = await self._quote(client, symbol)

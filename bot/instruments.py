@@ -132,6 +132,78 @@ CRYPTO_INSTRUMENTS: list[Instrument] = [
         aliases={"default": "DOTUSDT", "crypto_paper": "DOTUSDT",
                  "tradelocker": "DOTUSD", "yahoo": "DOT-USD"},
     ),
+    Instrument(key="atomusdt", label="ATOM / USDT", category="crypto", default_qty=5.0,
+               tick_size=0.001, tick_value=0.001, open_24_7=True,
+               aliases={"default": "ATOMUSDT", "crypto_paper": "ATOMUSDT",
+                        "tradelocker": "ATOMUSD", "yahoo": "ATOM-USD"}),
+    Instrument(key="nearusdt", label="NEAR / USDT", category="crypto", default_qty=10.0,
+               tick_size=0.001, tick_value=0.001, open_24_7=True,
+               aliases={"default": "NEARUSDT", "crypto_paper": "NEARUSDT",
+                        "tradelocker": "NEARUSD", "yahoo": "NEAR-USD"}),
+    Instrument(key="injusdt", label="INJ / USDT", category="crypto", default_qty=1.0,
+               tick_size=0.01, tick_value=0.01, open_24_7=True,
+               aliases={"default": "INJUSDT", "crypto_paper": "INJUSDT",
+                        "tradelocker": "INJUSD", "yahoo": "INJ-USD"}),
+    Instrument(key="suiusdt", label="SUI / USDT", category="crypto", default_qty=20.0,
+               tick_size=0.0001, tick_value=0.0001, open_24_7=True,
+               aliases={"default": "SUIUSDT", "crypto_paper": "SUIUSDT",
+                        "tradelocker": "SUIUSD", "yahoo": "SUI-USD"}),
+    Instrument(key="aptusdt", label="APT / USDT", category="crypto", default_qty=2.0,
+               tick_size=0.01, tick_value=0.01, open_24_7=True,
+               aliases={"default": "APTUSDT", "crypto_paper": "APTUSDT",
+                        "tradelocker": "APTUSD", "yahoo": "APT-USD"}),
+    Instrument(key="arbusdt", label="ARB / USDT", category="crypto", default_qty=20.0,
+               tick_size=0.0001, tick_value=0.0001, open_24_7=True,
+               aliases={"default": "ARBUSDT", "crypto_paper": "ARBUSDT",
+                        "tradelocker": "ARBUSD", "yahoo": "ARB-USD"}),
+    Instrument(key="opusdt", label="OP / USDT", category="crypto", default_qty=10.0,
+               tick_size=0.0001, tick_value=0.0001, open_24_7=True,
+               aliases={"default": "OPUSDT", "crypto_paper": "OPUSDT",
+                        "tradelocker": "OPUSD", "yahoo": "OP-USD"}),
+    Instrument(key="pepeusdt", label="PEPE / USDT", category="crypto", default_qty=1000000.0,
+               tick_size=0.0000001, tick_value=0.0000001, open_24_7=True,
+               aliases={"default": "PEPEUSDT", "crypto_paper": "PEPEUSDT",
+                        "tradelocker": "PEPEUSD", "yahoo": "PEPE-USD"}),
+    Instrument(key="shibusdt", label="SHIB / USDT", category="crypto", default_qty=1000000.0,
+               tick_size=0.00000001, tick_value=0.00000001, open_24_7=True,
+               aliases={"default": "SHIBUSDT", "crypto_paper": "SHIBUSDT",
+                        "tradelocker": "SHIBUSD", "yahoo": "SHIB-USD"}),
+    Instrument(key="tonusdt", label="TON / USDT", category="crypto", default_qty=5.0,
+               tick_size=0.001, tick_value=0.001, open_24_7=True,
+               aliases={"default": "TONUSDT", "crypto_paper": "TONUSDT",
+                        "tradelocker": "TONUSD", "yahoo": "TON-USD"}),
+    Instrument(key="trxusdt", label="TRX / USDT", category="crypto", default_qty=100.0,
+               tick_size=0.00001, tick_value=0.00001, open_24_7=True,
+               aliases={"default": "TRXUSDT", "crypto_paper": "TRXUSDT",
+                        "tradelocker": "TRXUSD", "yahoo": "TRX-USD"}),
+    Instrument(key="bchusdt", label="BCH / USDT", category="crypto", default_qty=0.1,
+               tick_size=0.01, tick_value=0.01, open_24_7=True,
+               aliases={"default": "BCHUSDT", "crypto_paper": "BCHUSDT",
+                        "tradelocker": "BCHUSD", "yahoo": "BCH-USD"}),
+    Instrument(key="etcusdt", label="ETC / USDT", category="crypto", default_qty=1.0,
+               tick_size=0.001, tick_value=0.001, open_24_7=True,
+               aliases={"default": "ETCUSDT", "crypto_paper": "ETCUSDT",
+                        "tradelocker": "ETCUSD", "yahoo": "ETC-USD"}),
+    Instrument(key="filusdt", label="FIL / USDT", category="crypto", default_qty=5.0,
+               tick_size=0.001, tick_value=0.001, open_24_7=True,
+               aliases={"default": "FILUSDT", "crypto_paper": "FILUSDT",
+                        "tradelocker": "FILUSD", "yahoo": "FIL-USD"}),
+    Instrument(key="hbarusdt", label="HBAR / USDT", category="crypto", default_qty=100.0,
+               tick_size=0.00001, tick_value=0.00001, open_24_7=True,
+               aliases={"default": "HBARUSDT", "crypto_paper": "HBARUSDT",
+                        "tradelocker": "HBARUSD", "yahoo": "HBAR-USD"}),
+    Instrument(key="icpusdt", label="ICP / USDT", category="crypto", default_qty=2.0,
+               tick_size=0.001, tick_value=0.001, open_24_7=True,
+               aliases={"default": "ICPUSDT", "crypto_paper": "ICPUSDT",
+                        "tradelocker": "ICPUSD", "yahoo": "ICP-USD"}),
+    Instrument(key="uniusdt", label="UNI / USDT", category="crypto", default_qty=5.0,
+               tick_size=0.001, tick_value=0.001, open_24_7=True,
+               aliases={"default": "UNIUSDT", "crypto_paper": "UNIUSDT",
+                        "tradelocker": "UNIUSD", "yahoo": "UNI-USD"}),
+    Instrument(key="aaveusdt", label="AAVE / USDT", category="crypto", default_qty=0.5,
+               tick_size=0.01, tick_value=0.01, open_24_7=True,
+               aliases={"default": "AAVEUSDT", "crypto_paper": "AAVEUSDT",
+                        "tradelocker": "AAVEUSD", "yahoo": "AAVE-USD"}),
 ]
 
 # ---------------------------------------------------------------- FX -------
@@ -187,6 +259,26 @@ FX_INSTRUMENTS: list[Instrument] = [
                open_24_7=False,
                aliases={"default": "EURGBP", "tradelocker": "EURGBP",
                         "yahoo": "EURGBP=X"}),
+    Instrument(key="audjpy", label="AUD / JPY", category="fx",
+               default_qty=0.01, tick_size=0.001, tick_value=0.10,
+               open_24_7=False,
+               aliases={"default": "AUDJPY", "tradelocker": "AUDJPY",
+                        "yahoo": "AUDJPY=X"}),
+    Instrument(key="nzdjpy", label="NZD / JPY", category="fx",
+               default_qty=0.01, tick_size=0.001, tick_value=0.10,
+               open_24_7=False,
+               aliases={"default": "NZDJPY", "tradelocker": "NZDJPY",
+                        "yahoo": "NZDJPY=X"}),
+    Instrument(key="eurchf", label="EUR / CHF", category="fx",
+               default_qty=0.01, tick_size=0.00001, tick_value=0.10,
+               open_24_7=False,
+               aliases={"default": "EURCHF", "tradelocker": "EURCHF",
+                        "yahoo": "EURCHF=X"}),
+    Instrument(key="gbpchf", label="GBP / CHF", category="fx",
+               default_qty=0.01, tick_size=0.00001, tick_value=0.10,
+               open_24_7=False,
+               aliases={"default": "GBPCHF", "tradelocker": "GBPCHF",
+                        "yahoo": "GBPCHF=X"}),
 ]
 
 # ---------------------------------------------------------------- INDICES --
@@ -222,6 +314,16 @@ INDICES_INSTRUMENTS: list[Instrument] = [
                open_24_7=False,
                aliases={"default": "JP225", "tradelocker": "JP225",
                         "yahoo": "^N225"}),
+    Instrument(key="us2000", label="US2000 (Russell)", category="indices",
+               default_qty=0.10, tick_size=0.25, tick_value=0.25,
+               open_24_7=False,
+               aliases={"default": "US2000", "tradelocker": "US2000",
+                        "yahoo": "^RUT"}),
+    Instrument(key="fra40", label="FRA40 (CAC40)", category="indices",
+               default_qty=0.10, tick_size=0.5, tick_value=0.5,
+               open_24_7=False,
+               aliases={"default": "FRA40", "tradelocker": "FRA40",
+                        "yahoo": "^FCHI"}),
 ]
 
 # ---------------------------------------------------------------- METALS ---
@@ -237,6 +339,16 @@ METALS_INSTRUMENTS: list[Instrument] = [
                open_24_7=False,
                aliases={"default": "XAGUSD", "tradelocker": "XAGUSD",
                         "yahoo": "SI=F"}),
+    Instrument(key="xptusd", label="XPT/USD (Platinum)", category="metals",
+               default_qty=0.01, tick_size=0.01, tick_value=0.10,
+               open_24_7=False,
+               aliases={"default": "XPTUSD", "tradelocker": "XPTUSD",
+                        "yahoo": "PL=F"}),
+    Instrument(key="copper", label="COPPER", category="metals",
+               default_qty=0.10, tick_size=0.0005, tick_value=0.05,
+               open_24_7=False,
+               aliases={"default": "COPPER", "tradelocker": "COPPER",
+                        "yahoo": "HG=F"}),
 ]
 
 # ---------------------------------------------------------------- ENERGY ---
@@ -302,12 +414,42 @@ FUTURES_INSTRUMENTS: list[Instrument] = [
                default_qty=1.0, tick_size=0.01, tick_value=10.0,
                open_24_7=False,
                aliases={"default": "CLM6", "tradovate": "CLM6",
-                        "yahoo": "CL=F"}),
+                        "tradelocker": "USOIL", "yahoo": "CL=F"}),
     Instrument(key="mcl", label="MCL (Micro Crude)", category="futures",
                default_qty=1.0, tick_size=0.01, tick_value=1.0,
                open_24_7=False,
                aliases={"default": "MCLM6", "tradovate": "MCLM6",
-                        "yahoo": "CL=F"}),
+                        "tradelocker": "USOIL", "yahoo": "CL=F"}),
+    Instrument(key="mym", label="MYM (Micro Dow)", category="futures",
+               default_qty=1.0, tick_size=1.0, tick_value=0.50,
+               open_24_7=False,
+               aliases={"default": "MYMM6", "tradovate": "MYMM6",
+                        "tradelocker": "US30", "yahoo": "YM=F"}),
+    Instrument(key="ym", label="YM (Dow)", category="futures",
+               default_qty=1.0, tick_size=1.0, tick_value=5.0,
+               open_24_7=False,
+               aliases={"default": "YMM6", "tradovate": "YMM6",
+                        "tradelocker": "US30", "yahoo": "YM=F"}),
+    Instrument(key="m2k", label="M2K (Micro Russell)", category="futures",
+               default_qty=1.0, tick_size=0.1, tick_value=0.50,
+               open_24_7=False,
+               aliases={"default": "M2KM6", "tradovate": "M2KM6",
+                        "tradelocker": "US2000", "yahoo": "RTY=F"}),
+    Instrument(key="rty", label="RTY (Russell 2000)", category="futures",
+               default_qty=1.0, tick_size=0.1, tick_value=5.0,
+               open_24_7=False,
+               aliases={"default": "RTYM6", "tradovate": "RTYM6",
+                        "tradelocker": "US2000", "yahoo": "RTY=F"}),
+    Instrument(key="si", label="SI (Silver)", category="futures",
+               default_qty=1.0, tick_size=0.005, tick_value=25.0,
+               open_24_7=False,
+               aliases={"default": "SIM6", "tradovate": "SIM6",
+                        "tradelocker": "XAGUSD", "yahoo": "SI=F"}),
+    Instrument(key="ng", label="NG (Nat Gas)", category="futures",
+               default_qty=1.0, tick_size=0.001, tick_value=10.0,
+               open_24_7=False,
+               aliases={"default": "NGM6", "tradovate": "NGM6",
+                        "tradelocker": "NATGAS", "yahoo": "NG=F"}),
 ]
 
 # ---------------------------------------------------------------- INDEX ---
@@ -347,18 +489,28 @@ TRADELOCKER_FUTURES_MAP: dict[str, str] = {
     "MGC": "XAUUSD", "GC": "XAUUSD",
     "MES": "SPX500", "ES": "SPX500",
     "MNQ": "NAS100", "NQ": "NAS100",
+    "MYM": "US30", "YM": "US30",
+    "M2K": "US2000", "RTY": "US2000",
+    "SI": "XAGUSD", "SIL": "XAGUSD",
+    "CL": "USOIL", "MCL": "USOIL",
+    "NG": "NATGAS",
 }
 
 # Names different brokers use for the same CFD, in preference order.
 TRADELOCKER_CFD_NAMES: dict[str, tuple[str, ...]] = {
     "XAUUSD": ("XAUUSD", "GOLD"),
+    "XAGUSD": ("XAGUSD", "SILVER"),
     "SPX500": ("SPX500", "US500"),
     "NAS100": ("NAS100", "US100", "USTEC"),
+    "US30": ("US30", "DJ30", "DOW"),
+    "US2000": ("US2000", "RUT", "RUSSELL2000"),
+    "NATGAS": ("NATGAS", "NGAS", "NATURALGAS"),
+    "USOIL": ("USOIL", "WTI", "CRUDE"),
 }
 
 # Root, optionally followed by: MESZ6 / MESZ26, MES1!, ES=F, MES 12-26.
 _FUTURES_SYMBOL_RE = re.compile(
-    r"^(MGC|GC|MES|ES|MNQ|NQ)(?:[FGHJKMNQUVXZ]\d{1,2}|\d!|=F| \d{2}-\d{2})?$"
+    r"^(MGC|GC|MES|ES|MNQ|NQ|MYM|YM|M2K|RTY|SIL|SI|MCL|CL|NG)(?:[FGHJKMNQUVXZ]\d{1,2}|\d!|=F| \d{2}-\d{2})?$"
 )
 
 
@@ -422,7 +574,7 @@ def find_instrument(symbol: str) -> Instrument | None:
     # Alternate CFD names: US500, US100, USTEC, GOLD
     for canonical, names in TRADELOCKER_CFD_NAMES.items():
         if upper in names:
-            return INSTRUMENTS_BY_KEY[canonical.lower()]
+            return INSTRUMENTS_BY_KEY.get(canonical.lower())
     return None
 
 
@@ -446,6 +598,34 @@ def binance_symbol_for(symbol: str) -> str | None:
     return None
 
 
+# Universal TradeLocker symbol map: every spelling the bot may hold (futures
+# contract code, internal key, default symbol, broker alias) -> the CFD symbol
+# TradeLocker lists for that market.
+TRADELOCKER_SYMBOL_ALIASES: dict[str, str] = {
+    "MES": "SPX500",
+    "ES": "SPX500",
+    "MNQ": "NAS100",
+    "NQ": "NAS100",
+    "MGC": "XAUUSD",
+    "GC": "XAUUSD",
+    "CL": "USOIL",
+    "MCL": "USOIL",
+    "SI": "XAGUSD",
+    "SIL": "XAGUSD",
+    "MYM": "US30",
+    "YM": "US30",
+    "M2K": "US2000",
+    "RTY": "US2000",
+    "NG": "NATGAS",
+    **{i.key.upper(): i.aliases.get("tradelocker", i.default_symbol) for i in ALL_INSTRUMENTS},
+    **{i.default_symbol.upper(): i.aliases.get("tradelocker", i.default_symbol) for i in ALL_INSTRUMENTS},
+    **{alias.upper(): i.aliases.get("tradelocker", i.default_symbol)
+       for i in ALL_INSTRUMENTS for alias in i.aliases.values()},
+    # TradeLocker's own list uses US100 for the Nasdaq CFD.
+    "NAS100": "US100",
+}
+
+
 __all__: Iterable[str] = (
     "Instrument",
     "ALL_INSTRUMENTS",
@@ -463,6 +643,7 @@ __all__: Iterable[str] = (
     "symbol_for_broker",
     "binance_symbol_for",
     "TRADELOCKER_FUTURES_MAP",
+    "TRADELOCKER_SYMBOL_ALIASES",
     "futures_root",
     "tradelocker_names",
 )

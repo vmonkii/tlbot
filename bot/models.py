@@ -21,43 +21,16 @@ SUPPORTED_BROKERS = {
     "crypto_paper",
     "vest",
 }
+# The five Code of Honor winners from the 11,139-variant multi-timeframe research
+# (research.py, data/research_results.json). The 33 old modes were removed from
+# active selection because every one of them lost money after round-trip fees
+# in the 2,000-50,000 trade backtest (see data/backtest_tune_*.json).
 SUPPORTED_STRATEGY_MODES = {
-    "ema_cross_sma_filter",
-    "supertrend_flip_sma_filter",
-    "ema_rsi_momentum",
-    "ema_retest_continuation",
-    "breakout_sma_momentum",
-    "liquidity_sweep_reversal",
-    "order_block_reversal",
-    "bollinger_mean_revert",
-    "macd_trend_pullback",
-    "donchian_breakout",
-    "vwap_reversion",
-    "engulfing_reversal",
-    # --- High-win-rate mean-reversion family (publicly claimed 65%+ WR) ---
-    "rsi2_reversion",
-    "cum_rsi2_reversion",
-    "double_seven_reversion",
-    "williams_r_reversion",
-    "three_bar_pullback",
-    # --- Options-level / profile / order-flow family ---
-    "call_wall_rejection",
-    "put_wall_bounce",
-    "gex_wall_breakout",
-    "gamma_flip_regime",
-    "iv_wall_fade",
-    "value_area_reentry",
-    "poc_magnet",
-    "orderflow_delta_divergence",
-    "orderflow_stacked_imbalance",
-    "confluence_master",
-    # --- "Rapid fire" / session strategies (from the reference videos) ---
-    "rapid_fire_sar",
-    "rapid_fire_pullback",
-    "vwap_gamma_fade",
-    "orb_ma_trend",
-    # --- Always-in stop-and-reverse (the reference videos, implemented directly) ---
-    "rapid_trend_flip",
+    "ronin_fvg_reclaim",        # HTF FVG POI + LTF sweep + reclaim, EMA100 trend
+    "ronin_range_choch",        # HTF range POI + LTF sweep + CHoCH, EMA50 trend
+    "ronin_range_choch_fast",   # same, swing lookback 5
+    "ronin_range_choch_slow",   # same, swing lookback 13
+    "ronin_range_choch_tight",  # same, swing lookback 5, zero stop buffer
 }
 
 # Modes that are "always in the market": they emit a direction on every bar and
@@ -115,7 +88,7 @@ class TradovateCredentials:
 class StrategySettings:
     symbol: str = "MESM6"
     quantity: float = 1.0
-    strategy_mode: str = "ema_cross_sma_filter"
+    strategy_mode: str = "ronin_fvg_reclaim"
     ema_fast_period: int = 5
     ema_slow_period: int = 10
     sma_period: int = 100
@@ -129,6 +102,9 @@ class StrategySettings:
     account_balance_refresh_seconds: float = 15.0
     cooldown_seconds: int = 1
     max_trades_per_session: int = 120
+    max_trades_per_day: int = 0                # 0 = no daily cap (Code of Honor presets use 2)
+    loss_streak_pause: int = 0                 # consecutive losses that pause new entries (0 = off)
+    loss_streak_pause_minutes: int = 0         # pause length in minutes (0 = rest of UTC day)
     max_daily_loss: float = 300.0
     stop_loss_points: float = 10.0
     take_profit_points: float = 20.0
@@ -152,6 +128,7 @@ class StrategySettings:
     gex_call_wall: float = 0.0
     gex_put_wall: float = 0.0
     gex_flip: float = 0.0
+    htf_zone: float = 0.0
     iv_upper: float = 0.0
     iv_lower: float = 0.0
     level_tolerance_pct: float = 0.05
@@ -176,17 +153,19 @@ class StrategySettings:
     risk_value: float = 0.0
     daily_loss_mode: str = "legacy"             # /risk daily: auto | usd | pct | legacy
     daily_loss_value: float = 0.0
+    daily_target_mode: str = "off"              # /risk target: off | usd | pct
+    daily_target_value: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "StrategySettings":
-        raw_strategy_mode = str(raw.get("strategy_mode", "ema_cross_sma_filter")).lower()
+        raw_strategy_mode = str(raw.get("strategy_mode", "ronin_fvg_reclaim")).lower()
         strategy_mode = (
             raw_strategy_mode
             if raw_strategy_mode in SUPPORTED_STRATEGY_MODES
-            else "ema_cross_sma_filter"
+            else "ronin_fvg_reclaim"
         )
         return cls(
             symbol=str(raw.get("symbol", "MESM6")),
@@ -212,6 +191,9 @@ class StrategySettings:
             ),
             cooldown_seconds=int(raw.get("cooldown_seconds", 1)),
             max_trades_per_session=int(raw.get("max_trades_per_session", 120)),
+            max_trades_per_day=int(raw.get("max_trades_per_day", 0)),
+            loss_streak_pause=int(raw.get("loss_streak_pause", 0)),
+            loss_streak_pause_minutes=int(raw.get("loss_streak_pause_minutes", 0)),
             max_daily_loss=float(raw.get("max_daily_loss", 300.0)),
             stop_loss_points=float(raw.get("stop_loss_points", raw.get("stop_loss_percent", 10.0))),
             take_profit_points=float(raw.get("take_profit_points", raw.get("take_profit_percent", 20.0))),
@@ -231,6 +213,7 @@ class StrategySettings:
             gex_call_wall=float(raw.get("gex_call_wall", 0.0)),
             gex_put_wall=float(raw.get("gex_put_wall", 0.0)),
             gex_flip=float(raw.get("gex_flip", 0.0)),
+            htf_zone=float(raw.get("htf_zone", 0.0)),
             iv_upper=float(raw.get("iv_upper", 0.0)),
             iv_lower=float(raw.get("iv_lower", 0.0)),
             level_tolerance_pct=float(raw.get("level_tolerance_pct", 0.05)),
@@ -251,6 +234,8 @@ class StrategySettings:
             risk_value=float(raw.get("risk_value", 0.0)),
             daily_loss_mode=str(raw.get("daily_loss_mode", "legacy")),
             daily_loss_value=float(raw.get("daily_loss_value", 0.0)),
+            daily_target_mode=str(raw.get("daily_target_mode", "off")),
+            daily_target_value=float(raw.get("daily_target_value", 0.0)),
         )
 
 

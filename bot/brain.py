@@ -27,6 +27,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from bot import neural
+
 log = logging.getLogger("brain")
 
 SCHEMA_VERSION = 2
@@ -193,6 +195,7 @@ class Brain:
         self._json_path = self._path.parent / "brain.json"
         self._lock = threading.RLock()
         self._cache: dict[Any, tuple[float, Any]] = {}
+        self._neural = neural.NeuralStore(self._path.parent / "neural_weights.json")
         self._init_db()
 
     # ----- storage ---------------------------------------------------------
@@ -304,7 +307,46 @@ class Brain:
                 ),
             )
             self._cache = {k: v for k, v in self._cache.items() if k[0] == "settings"}
-            return int(cur.lastrowid)
+            trade_id = int(cur.lastrowid)
+        try:  # online neural learning: never allowed to break trade recording
+            self._neural.learn(int(t["user_id"]), neural.features_from_trade({
+                "opened_at": t.get("opened_at") or closed, "closed_at": closed,
+                "mode": t.get("mode"), "symbol": t.get("symbol"), "tf": t.get("tf"),
+                "side": t.get("side"), "quality": t.get("quality"),
+            }), 1.0 if net > 0 else 0.0)
+        except Exception:  # noqa: BLE001
+            log.debug("neural learn failed", exc_info=True)
+        return trade_id
+
+    # ----- neural network (pure-python MLP, see bot/neural.py) -------------
+    def neural_score(self, user_id: int, features: dict[str, Any]) -> float:
+        """Predicted win probability (0..1) for a setup's features; 0.5 with little data."""
+        try:
+            return self._neural.predict(user_id, features or {})
+        except Exception:  # noqa: BLE001
+            return 0.5
+
+    def neural_learn(self, user_id: int, features: dict[str, Any], win: bool | float) -> float:
+        """One manual learning step (used by tests and backfills); returns the prediction before the update."""
+        try:
+            return self._neural.learn(user_id, features or {}, 1.0 if win else 0.0)
+        except Exception:  # noqa: BLE001
+            return 0.5
+
+    def neural_state(self, user_id: int) -> dict[str, Any]:
+        """Shape for the Mainframe neural panel: samples, accuracy, loss, weights norm, recent predictions."""
+        try:
+            return self._neural.state(user_id)
+        except Exception:  # noqa: BLE001
+            return {"enabled": False, "samples": 0, "accuracy": 0.0, "loss": 0.0,
+                    "input_dim": 0, "hidden_dim": 0, "weights_norm": 0.0, "updated": 0.0,
+                    "ready": False, "recent": []}
+
+    def neural_reset(self, user_id: int) -> None:
+        try:
+            self._neural.reset(user_id)
+        except Exception:  # noqa: BLE001
+            pass
 
     def trades(self, user_id: int, *, symbol: str | None = None, since_id: int = 0) -> list[dict[str, Any]]:
         sql = "SELECT * FROM trades WHERE user_id=? AND id>?"
@@ -880,6 +922,7 @@ class Brain:
             "benched": {k: v for k, v in s["benched"].items() if float(v) > time.time()},
             "skipped_sessions": {k: v for k, v in s["blocked_sessions"].items() if float(v) > time.time()},
             "recent_decisions": [{"ts": d["ts"], "kind": d["kind"], "detail": d["detail"]} for d in self.decisions(user_id, 25)],
+            "neural": self.neural_state(user_id),
             "note": "All figures are NET of estimated commissions/spread, in R-multiples (profit / planned risk).",
         }
 
@@ -897,6 +940,7 @@ class Brain:
             c.execute("DELETE FROM trades WHERE user_id=?", (user_id,))
             c.execute("DELETE FROM decisions WHERE user_id=?", (user_id,))
         self.update_settings(user_id, {"benched": {}, "blocked_sessions": {}, "last_mode_change_id": 0, "last_review_count": 0, "daily": json.loads(json.dumps(DEFAULT_SETTINGS["daily"]))})
+        self.neural_reset(user_id)
         self._cache.clear()
 
 

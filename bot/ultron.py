@@ -862,10 +862,17 @@ async def cmd_ultron(update, context) -> None:
         await file_push._deny(update)
         return
     key = bool(os.getenv("GEMINI_API_KEY", "").strip())
+    try:
+        pstat = llm.provider_status()
+        live = [p["name"] for p in pstat if p.get("configured")]
+    except Exception:  # noqa: BLE001
+        live = []
+    providers_line = ", ".join(live) if live else "none configured"
     card = (
         "🔴⚔️ MUSASHI RONIN — strategy & blade core\n"
         f"Gemini key: {'✅' if key else '❌ missing GEMINI_API_KEY'}   OpenRouter fallback: "
         f"{'✅' if os.getenv('OPENROUTER_API_KEY', '').strip() else '—'}\n"
+        f"AI providers ready: {providers_line}\n"
         f"Chat models: {' → '.join(models('fast')[:3])}\n"
         f"Deep models: {' → '.join(models('smart')[:3])}\n\n"
         "Chat: just type. Live-fact questions auto-use web search.\n"

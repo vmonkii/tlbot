@@ -8,3 +8,18 @@ __pycache__/
 # freebuff login/home + task log (credentials!) - never commit
 data/freebuff/
 **/freebuff/home/
+
+# research / backtest caches and runtime data (not for GitHub)
+data/backtest_cache/
+data/research_cache/
+data/research_screen.json
+data/research_screen_honor.json
+data/research_full.json
+data/neural_weights.json
+storage/
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+
+data/bot.db
+data/mainframe_preview.png

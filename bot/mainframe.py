@@ -1,10 +1,12 @@
 """Mainframe: web UI + local-LLM relay + learning digest. Additive; trading code untouched.
 
-Runs inside main.py (shares store/manager). Every entry point is try/except-guarded."""
+Runs inside main.py (shares store/manager). Every entry point is try/except-guarded.
+"""
 from __future__ import annotations
 
-import hashlib, json, logging, os, secrets, threading, time, urllib.request, uuid
+import hashlib, json, logging, os, secrets, threading, time, urllib.parse, urllib.request, uuid
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,9 @@ _jobs: dict[str, dict] = {}
 _queue: deque = deque()
 _agent = {"seen": 0.0, "models": []}
 _ctx: dict[str, Any] = {}
+_mkt_lock = threading.Lock()
+_mkt_cache: dict[str, Any] = {"ts": 0.0, "rows": []}
+_brain_cache: dict[int, tuple[float, Any]] = {}
 
 
 # ---------- settings (data/mainframe.json) ----------
@@ -107,7 +112,10 @@ def login_link(uid: int) -> str:
 # ---------- data ----------
 def _uid() -> int | None:
     if os.getenv("MAINFRAME_USER_ID"):
-        return int(os.environ["MAINFRAME_USER_ID"])
+        try:
+            return int(os.environ["MAINFRAME_USER_ID"])
+        except ValueError:
+            return None
     try:
         import sqlite3
         with sqlite3.connect(_ctx["store"]._db_path) as c:
@@ -117,18 +125,415 @@ def _uid() -> int | None:
         return None
 
 
-def state() -> dict:
-    out: dict[str, Any] = {"uid": _uid(), "mode": cfg()["mode"], "local": {"relay": relay_online(),
-           "url": bool(cfg()["local_url"]), "models": _agent["models"], "model": cfg()["local_model"]},
-           "gemini": bool(os.getenv("GEMINI_API_KEY")), "lessons": cfg()["lessons"][-6:]}
-    uid = out["uid"]
+def _user_cfg(uid: Any):
+    try:
+        if uid is None:
+            return None
+        store = _ctx.get("store")
+        if store is None or not hasattr(store, "get_user_config"):
+            return None
+        return store.get_user_config(int(uid))
+    except Exception:
+        return None
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        out = float(value)
+        if out != out or out in (float("inf"), float("-inf")):
+            return default
+        return out
+    except (TypeError, ValueError):
+        return default
+
+
+def _data_dirs() -> list[Path]:
+    dirs: list[Path] = []
+    for d in (_path().parent, Path.cwd() / "data", _ROOT / "data"):
+        try:
+            if d not in dirs:
+                dirs.append(d)
+        except Exception:
+            pass
+    return dirs
+
+
+def _find_file(name: str) -> Path | None:
+    for d in _data_dirs():
+        p = d / name
+        try:
+            if p.is_file():
+                return p
+        except OSError:
+            continue
+    return None
+
+
+def _read_json(name: str) -> Any:
+    p = _find_file(name)
+    if p is None:
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+# ---------- models / AI panel ----------
+def models_payload() -> dict[str, Any]:
+    out: dict[str, Any] = {"providers": [], "configured": [], "last_model": "", "mode": cfg().get("mode", "auto"),
+                           "local": {"relay": relay_online(), "url": bool(cfg().get("local_url")),
+                                     "model": cfg().get("local_model", ""), "models": _agent["models"]},
+                           "gemini": bool(os.getenv("GEMINI_API_KEY", "").strip())}
+    try:
+        from bot import llm
+        status = getattr(llm, "provider_status", None)
+        if callable(status):
+            rows = status() or []
+            now = time.time()
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                cool = _safe_float(row.get("cooldown_until")) > now
+                dead = _safe_float(row.get("dead_until")) > now
+                models = [str(m) for m in (row.get("models") or [])][:12]
+                out["providers"].append({
+                    "name": str(row.get("name", "provider")),
+                    "configured": bool(row.get("configured")),
+                    "models": models,
+                    "cooldown": cool,
+                    "dead": dead,
+                    "state": "cooling" if (cool or dead) else ("ready" if row.get("configured") else "no key"),
+                })
+            out["configured"] = [p["name"] for p in out["providers"] if p["configured"]]
+        out["last_model"] = str(getattr(llm, "last_model", "") or "")
+        out["deadline"] = int(getattr(llm, "DEADLINE", 0) or 0)
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = str(exc)[:160]
+    return out
+
+
+# ---------- market watch ----------
+_MARKET_ROWS = [
+    ("BTCUSDT", "BTC/USDT", "binance", "crypto"),
+    ("ETHUSDT", "ETH/USDT", "binance", "crypto"),
+    ("SOLUSDT", "SOL/USDT", "binance", "crypto"),
+    ("ES=F", "S&P 500 (ES)", "yahoo", "indices"),
+    ("NQ=F", "Nasdaq 100 (NQ)", "yahoo", "indices"),
+    ("GC=F", "Gold (GC)", "yahoo", "metals"),
+    ("EURUSD=X", "EUR/USD", "yahoo", "fx"),
+]
+
+
+def _mk_binance(symbol: str) -> dict[str, Any] | None:
+    try:
+        url = "https://data-api.binance.vision/api/v3/ticker/24hr?symbol=" + urllib.parse.quote(symbol)
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=2.5) as r:
+            d = json.loads(r.read().decode())
+        price = _safe_float(d.get("lastPrice"))
+        if price <= 0:
+            return None
+        return {"symbol": symbol, "price": price, "change_pct": _safe_float(d.get("priceChangePercent")),
+                "source": "binance"}
+    except Exception:
+        return None
+
+
+def _mk_yahoo(symbol: str) -> dict[str, Any] | None:
+    try:
+        q = urllib.parse.quote(symbol)
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{q}?interval=1m&range=1d"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=2.5) as r:
+            d = json.loads(r.read().decode())
+        meta = (d.get("chart", {}).get("result") or [{}])[0].get("meta", {})
+        price = _safe_float(meta.get("regularMarketPrice"))
+        prev = _safe_float(meta.get("chartPreviousClose") or meta.get("previousClose"))
+        if price <= 0:
+            return None
+        chg = ((price - prev) / prev * 100.0) if prev > 0 else 0.0
+        return {"symbol": symbol, "price": price, "change_pct": chg, "source": "yahoo"}
+    except Exception:
+        return None
+
+
+def _mk_fetch(row: tuple[str, str, str, str]) -> dict[str, Any]:
+    symbol, label, src, kind = row
+    res = _mk_binance(symbol) if src == "binance" else _mk_yahoo(symbol)
+    if res:
+        res.update(label=label, kind=kind, ok=True)
+        return res
+    return {"symbol": symbol, "label": label, "kind": kind, "ok": False, "source": src, "price": 0.0, "change_pct": 0.0}
+
+
+def market_payload() -> dict[str, Any]:
+    now = time.time()
+    with _mkt_lock:
+        if _mkt_cache["rows"] and now - _mkt_cache["ts"] < 20:
+            return {"rows": _mkt_cache["rows"], "cached": True, "ts": _mkt_cache["ts"]}
+    try:
+        with ThreadPoolExecutor(max_workers=7) as ex:
+            rows = list(ex.map(_mk_fetch, _MARKET_ROWS))
+    except Exception:
+        rows = []
+    missing = {r["symbol"] for r in rows if not r.get("ok")}
+    if missing:
+        uid = _uid()
+        try:
+            s = _ctx["manager"].status(uid) if uid is not None else None
+            live_sym = str(getattr(s, "symbol", "") or "")
+            live_px = _safe_float(getattr(s, "last_price", 0.0))
+            if live_sym and live_px > 0:
+                for r in rows:
+                    if r["symbol"] == live_sym or (not r["ok"] and r["symbol"].split("=X")[0].split("=F")[0] == live_sym):
+                        r["price"], r["ok"], r["source"] = live_px, True, "broker"
+                        break
+        except Exception:
+            pass
+    good = [r for r in rows if r.get("ok")]
+    if good:
+        with _mkt_lock:
+            _mkt_cache.update(ts=now, rows=rows)
+    else:
+        with _mkt_lock:
+            if _mkt_cache["rows"]:
+                return {"rows": _mkt_cache["rows"], "cached": True, "stale": True, "ts": _mkt_cache["ts"]}
+    return {"rows": rows, "cached": False, "ts": now}
+
+
+# ---------- brain / neural ----------
+def brain_payload(uid: Any = None) -> dict[str, Any]:
+    uid = _uid() if uid is None else uid
+    out: dict[str, Any] = {"uid": uid, "neural": None, "leaders": [], "sessions": [], "decisions": [],
+                           "today": None, "lessons": cfg().get("lessons", [])[-10:]}
     if uid is None:
         return out
     try:
+        from bot.brain import Brain
+        b = Brain.for_store(_ctx["store"])
+        cached = _brain_cache.get(int(uid))
+        if cached and time.time() - cached[0] < 3:
+            brain = cached[1]
+        else:
+            brain = b
+            _brain_cache[int(uid)] = (time.time(), brain)
+        try:
+            ns = getattr(brain, "neural_state", None)
+            out["neural"] = ns(uid) if callable(ns) else None
+        except Exception as exc:  # noqa: BLE001
+            out["neural_error"] = str(exc)[:120]
+        try:
+            out["leaders"] = [{k: x.get(k) for k in ("mode", "symbol", "tf", "n", "score", "exp_r")}
+                              for x in brain.leaderboard(uid, limit=8)]
+        except Exception:
+            pass
+        try:
+            out["sessions"] = [{k: x.get(k) for k in ("label", "verdict", "n", "exp_r")}
+                               for x in brain.session_report(uid)]
+        except Exception:
+            pass
+        try:
+            out["decisions"] = [{"kind": d.get("kind"), "detail": d.get("detail")}
+                                for d in brain.decisions(uid, 10)]
+        except Exception:
+            pass
+        try:
+            out["today"] = brain.today_summary(uid)
+        except Exception:
+            pass
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = str(exc)[:160]
+    return out
+
+
+# ---------- backtest / strategy deck ----------
+def _norm_winner(raw: Any, source: str, idx: int = 0) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    name = raw.get("name") or raw.get("mode") or raw.get("strategy") or raw.get("id") or f"strategy_{idx + 1}"
+    wr = raw.get("win_rate", raw.get("winrate", raw.get("win_pct", 0.0)))
+    wr = _safe_float(wr)
+    if 0.0 < wr <= 1.0:
+        wr *= 100.0
+    pos = raw.get("positive_datasets_pct", raw.get("positive_pct", raw.get("robust_pct", 0.0)))
+    pos = _safe_float(pos)
+    if 0.0 < pos <= 1.0:
+        pos *= 100.0
+    params = raw.get("params") or raw.get("params_json") or {}
+    if isinstance(params, str):
+        try:
+            params = json.loads(params)
+        except Exception:
+            params = {"raw": params[:120]}
+    raw_title = raw.get("title") or raw.get("label")
+    return {
+        "name": str(name),
+        "title": str(raw_title) if raw_title else str(name).replace("_", " ").title(),
+        "family": str(raw.get("family") or raw.get("kind") or source),
+        "source": source,
+        "rank": int(_safe_float(raw.get("rank"), idx + 1)),
+        "trades": int(_safe_float(raw.get("trades", raw.get("n", 0)))),
+        "win_rate": round(wr, 2),
+        "expectancy": round(_safe_float(raw.get("expectancy", raw.get("exp_r", raw.get("expectancy_r", 0.0)))), 3),
+        "profit_factor": round(_safe_float(raw.get("profit_factor", raw.get("pf", 0.0))), 2),
+        "total_r": round(_safe_float(raw.get("total_r", raw.get("net_r", 0.0))), 1),
+        "max_dd": round(_safe_float(raw.get("max_dd", raw.get("max_drawdown_r", 0.0))), 1),
+        "positive_pct": round(pos, 1),
+        "timeframe": str(raw.get("timeframe") or raw.get("tf") or raw.get("best_tf") or ""),
+        "params": params if isinstance(params, dict) else {},
+        "code_of_honor": bool(raw.get("code_of_honor", raw.get("honor", source == "research"))),
+        "verdict": str(raw.get("verdict") or ""),
+    }
+
+
+def backtest_payload() -> dict[str, Any]:
+    out: dict[str, Any] = {"winners": [], "legacy": [], "modes": [], "variants_tested": 0,
+                           "datasets": 0, "generated_at": "", "strategy_mode": "", "preset": None,
+                           "files": []}
+    try:
+        from bot.models import SUPPORTED_STRATEGY_MODES, StrategySettings
+        out["modes"] = sorted(SUPPORTED_STRATEGY_MODES)
+    except Exception:
+        pass
+    uid = _uid()
+    ucfg = _user_cfg(uid)
+    if ucfg is not None:
+        try:
+            out["strategy_mode"] = str(ucfg.strategy.strategy_mode)
+        except Exception:
+            pass
+    try:
+        from bot.telegram_app import STRATEGY_MODE_NAMES, STRATEGY_PRESETS
+        out["mode_names"] = {str(k): str(v) for k, v in dict(STRATEGY_MODE_NAMES).items()}
+        out["presets"] = sorted(str(k) for k in dict(STRATEGY_PRESETS).keys())
+    except Exception:
+        out["mode_names"] = {}
+        out["presets"] = []
+
+    research = _read_json("research_results.json")
+    if isinstance(research, dict):
+        out["variants_tested"] = int(_safe_float(research.get("variants_tested", research.get("tested", 0))))
+        out["datasets"] = int(_safe_float(research.get("datasets_count", research.get("datasets", 0) if isinstance(research.get("datasets"), (int, float)) else 0)))
+        out["generated_at"] = str(research.get("generated_at", ""))
+        rows = research.get("winners") or research.get("top5") or research.get("best") or research.get("strategies") or []
+        if isinstance(rows, dict):
+            rows = list(rows.values())
+        for i, r in enumerate(rows[:12] if isinstance(rows, list) else []):
+            w = _norm_winner(r, "research", i)
+            if w:
+                out["winners"].append(w)
+        out["files"].append("research_results.json")
+        tf = research.get("by_timeframe")
+        if isinstance(tf, dict):
+            out["by_timeframe"] = tf
+    for tag in ("a", "b", "c"):
+        data = _read_json(f"backtest_tune_{tag}.json")
+        if isinstance(data, dict):
+            for i, (mode, m) in enumerate(data.items()):
+                if isinstance(m, dict):
+                    w = _norm_winner({"mode": mode, **m, "code_of_honor": mode == "ronin_trinity"}, "legacy", i)
+                    if w:
+                        out["legacy"].append(w)
+            out["files"].append(f"backtest_tune_{tag}.json")
+    out["legacy"].sort(key=lambda x: -x["expectancy"])
+    if not out["winners"] and out["presets"]:
+        out["winners"] = [{"name": p, "title": p.replace("_", " ").title(), "family": "preset", "source": "preset",
+                           "rank": i + 1, "trades": 0, "win_rate": 0.0, "expectancy": 0.0, "profit_factor": 0.0,
+                           "total_r": 0.0, "max_dd": 0.0, "positive_pct": 0.0, "timeframe": "", "params": {},
+                           "code_of_honor": p == "ronin_trinity", "verdict": ""}
+                          for i, p in enumerate(out["presets"][:5])]
+    return out
+
+
+# ---------- risk ----------
+def risk_payload(uid: Any = None, status: dict[str, Any] | None = None) -> dict[str, Any]:
+    uid = _uid() if uid is None else uid
+    out: dict[str, Any] = {"available": False}
+    ucfg = _user_cfg(uid)
+    if ucfg is None:
+        return out
+    s = getattr(ucfg, "strategy", None)
+    if s is None:
+        return out
+    equity = 0.0
+    if status:
+        equity = _safe_float(status.get("account_balance"))
+    daily = _safe_float((status or {}).get("daily_realized_pnl"))
+    limit = 0.0
+    target = 0.0
+    try:
+        from bot.margin import resolve_daily_limit, resolve_daily_target
+        limit = _safe_float(resolve_daily_limit(equity or None, s))
+        target = _safe_float(resolve_daily_target(equity or None, s))
+    except Exception:
+        limit = _safe_float(getattr(s, "max_daily_loss", 0.0))
+    out.update({
+        "available": True,
+        "symbol": str(getattr(s, "symbol", "")),
+        "strategy_mode": str(getattr(s, "strategy_mode", "")),
+        "risk_mode": str(getattr(s, "risk_mode", "auto")),
+        "risk_value": _safe_float(getattr(s, "risk_value", 0.0)),
+        "min_risk_percent": _safe_float(getattr(s, "min_risk_percent", 1.0)),
+        "max_risk_percent": _safe_float(getattr(s, "max_risk_percent", 5.0)),
+        "daily_loss_mode": str(getattr(s, "daily_loss_mode", "legacy")),
+        "daily_loss_value": _safe_float(getattr(s, "daily_loss_value", 0.0)),
+        "daily_target_mode": str(getattr(s, "daily_target_mode", "off")),
+        "daily_target_value": _safe_float(getattr(s, "daily_target_value", 0.0)),
+        "daily_loss_limit": round(limit, 2),
+        "daily_target": round(target, 2),
+        "max_trades_per_session": int(_safe_float(getattr(s, "max_trades_per_session", 0))),
+        "max_trades_per_day": int(_safe_float(getattr(s, "max_trades_per_day", 0))),
+        "cooldown_seconds": int(_safe_float(getattr(s, "cooldown_seconds", 0))),
+        "trailing_stop_points": _safe_float(getattr(s, "trailing_stop_points", 0.0)),
+        "trailing_activation_points": _safe_float(getattr(s, "trailing_activation_points", 0.0)),
+        "daily_pnl": round(daily, 2),
+        "daily_fees": round(_safe_float((status or {}).get("daily_fees")), 2),
+        "loss_hit": bool(limit > 0 and daily <= -limit),
+        "target_hit": bool(target > 0 and daily >= target),
+        "trade_count": int(_safe_float((status or {}).get("trade_count", 0))),
+    })
+    return out
+
+
+# ---------- freebuff ----------
+def freebuff_payload() -> dict[str, Any]:
+    out: dict[str, Any] = {"status": "idle", "task": "", "started": "", "ended": "", "tail": "", "history": [],
+                           "volume": ""}
+    try:
+        from bot import freebuff_tasks
+        st = freebuff_tasks.load_state() or {}
+        out.update({k: st.get(k, out[k]) for k in ("status", "task", "started", "ended", "tail", "history")})
+        try:
+            out["volume"] = freebuff_tasks.volume_line()
+        except Exception:
+            pass
+        try:
+            out["login"] = bool(freebuff_tasks.login_files(os.path.expanduser("~")))
+        except Exception:
+            pass
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = str(exc)[:160]
+    return out
+
+
+def state() -> dict:
+    out: dict[str, Any] = {"uid": _uid(), "mode": cfg()["mode"], "local": {"relay": relay_online(),
+           "url": bool(cfg()["local_url"]), "models": _agent["models"], "model": cfg()["local_model"]},
+           "gemini": bool(os.getenv("GEMINI_API_KEY")), "lessons": cfg()["lessons"][-6:],
+           "server_time": time.time()}
+    uid = out["uid"]
+    if uid is None:
+        out["freebuff"] = freebuff_payload()
+        return out
+    status_dict: dict[str, Any] | None = None
+    try:
         s = _ctx["manager"].status(uid)
-        out["status"] = {k: getattr(s, k, None) for k in (
-            "running", "symbol", "last_price", "position", "entry_price", "account_balance", "unrealized_pnl",
-            "total_pnl", "trade_count", "daily_realized_pnl", "stop_loss_price", "take_profit_price", "last_error")}
+        fields = ("running", "symbol", "last_price", "position", "entry_price", "account_balance", "unrealized_pnl",
+                  "total_pnl", "trade_count", "daily_realized_pnl", "stop_loss_price", "take_profit_price", "last_error",
+                  "daily_fees", "loss_streak")
+        status_dict = {k: getattr(s, k, None) for k in fields}
+        out["status"] = status_dict
     except Exception as exc:  # noqa: BLE001
         out["status_err"] = str(exc)[:120]
     try:
@@ -136,7 +541,7 @@ def state() -> dict:
         b = Brain.for_store(_ctx["store"])
         rows = b.trades(uid)
         eq, run = [], 0.0
-        for r in rows[-120:]:
+        for r in rows[-160:]:
             run += float(r.get("net") or 0)
             eq.append(round(run, 2))
         out["equity"] = eq
@@ -146,8 +551,25 @@ def state() -> dict:
         out["leaders"] = [{k: x.get(k) for k in ("mode", "symbol", "tf", "n", "score", "exp_r")} for x in b.leaderboard(uid, limit=6)]
         out["sessions"] = [{k: x.get(k) for k in ("label", "verdict", "n", "exp_r")} for x in b.session_report(uid)]
         out["decisions"] = [{"kind": d.get("kind"), "detail": d.get("detail")} for d in b.decisions(uid, 8)]
+        try:
+            ns = getattr(b, "neural_state", None)
+            out["neural"] = ns(uid) if callable(ns) else None
+        except Exception:
+            out["neural"] = None
     except Exception as exc:  # noqa: BLE001
         out["brain_err"] = str(exc)[:120]
+    try:
+        out["risk"] = risk_payload(uid, status_dict)
+    except Exception as exc:  # noqa: BLE001
+        out["risk"] = {"available": False, "error": str(exc)[:120]}
+    try:
+        out["freebuff"] = freebuff_payload()
+    except Exception:
+        out["freebuff"] = {"status": "idle"}
+    try:
+        out["strategy_mode"] = str(_user_cfg(uid).strategy.strategy_mode)
+    except Exception:
+        out["strategy_mode"] = ""
     return out
 
 
@@ -241,37 +663,115 @@ def make_app():
     @app.post("/mf/api/login")
     def plogin():
         pw = os.getenv("MAINFRAME_PASSWORD", "")
-        if pw and secrets.compare_digest(str((request.get_json(silent=True) or {}).get("password", "")), pw):
-            session["mf"] = True
-            session.permanent = True
-            return jsonify({"ok": True})
+        try:
+            if pw and secrets.compare_digest(str((request.get_json(silent=True) or {}).get("password", "")), pw):
+                session["mf"] = True
+                session.permanent = True
+                return jsonify({"ok": True})
+        except Exception:
+            pass
         return jsonify({"ok": False}), 401
+
+    @app.post("/mf/api/logout")
+    def plogout():
+        try:
+            session.clear()
+        except Exception:
+            pass
+        return jsonify({"ok": True})
 
     @app.get("/mf/api/state")
     @guard
     def st():
         return jsonify(state())
 
+    @app.get("/mf/api/models")
+    @guard
+    def api_models():
+        try:
+            return jsonify(models_payload())
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"providers": [], "configured": [], "error": str(exc)[:160]})
+
+    @app.get("/mf/api/brain")
+    @guard
+    def api_brain():
+        try:
+            return jsonify(brain_payload())
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"neural": None, "leaders": [], "sessions": [], "decisions": [], "error": str(exc)[:160]})
+
+    @app.get("/mf/api/market")
+    @guard
+    def api_market():
+        try:
+            return jsonify(market_payload())
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"rows": [], "error": str(exc)[:160]})
+
+    @app.get("/mf/api/backtest")
+    @guard
+    def api_backtest():
+        try:
+            return jsonify(backtest_payload())
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"winners": [], "legacy": [], "modes": [], "error": str(exc)[:160]})
+
+    @app.get("/mf/api/freebuff")
+    @guard
+    def api_freebuff():
+        try:
+            return jsonify(freebuff_payload())
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"status": "idle", "error": str(exc)[:160]})
+
+    @app.get("/mf/api/risk")
+    @guard
+    def api_risk():
+        try:
+            return jsonify(risk_payload())
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"available": False, "error": str(exc)[:160]})
+
     @app.post("/mf/api/chat")
     @guard
     def chat():
-        from bot import ultron
+        try:
+            from bot import ultron
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"reply": "AI module unavailable: " + str(exc)[:120], "actions": []})
         d = request.get_json(silent=True) or {}
         q = str(d.get("message", ""))[:4000].strip()
         if not q:
-            return jsonify({"reply": ""})
+            return jsonify({"reply": "", "actions": []})
         hist = "\n".join(f"{'You' if h.get('r') == 'u' else 'Musashi'}: {str(h.get('t', ''))[:500]}"
                          for h in (d.get("history") or [])[-10:])
         extra = ""
         try:
-            from bot import file_push, partner
-            uid = next(iter(sorted(file_push._allowed_ids())), 0)
+            from bot import partner
+            uid = next(iter(sorted(_allowed_ids())), 0)
             extra = partner.live_state(_ctx["store"], _ctx["manager"], uid)
         except Exception:
-            pass
-        reply, actions = ultron.ask(q, extra_context="Web mainframe chat. Actions are NOT executed from web; "
-                                    "suggest commands for Telegram instead.\n" + extra, chat_history=hist)
-        return jsonify({"reply": reply, "actions": [a if isinstance(a, str) else json.dumps(a) for a in actions][:4]})
+            try:
+                uid = _uid()
+                if uid is not None:
+                    from bot import partner
+                    extra = partner.live_state(_ctx["store"], _ctx["manager"], uid)
+            except Exception:
+                pass
+        try:
+            reply, actions = ultron.ask(q, extra_context="Web mainframe chat. Actions are NOT executed from web; "
+                                        "suggest commands for Telegram instead.\n" + extra, chat_history=hist)
+            model = ""
+            try:
+                from bot import llm
+                model = str(getattr(llm, "last_model", "") or "")
+            except Exception:
+                pass
+            return jsonify({"reply": reply or "(no reply)", "model": model,
+                            "actions": [a if isinstance(a, str) else json.dumps(a) for a in (actions or [])][:4]})
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"reply": "I could not reach an AI model right now: " + str(exc)[:180], "actions": []})
 
     @app.post("/mf/api/model")
     @guard
@@ -320,6 +820,14 @@ def make_app():
     return app
 
 
+def _allowed_ids() -> set[int]:
+    try:
+        from bot import file_push
+        return set(file_push._allowed_ids())
+    except Exception:
+        return set()
+
+
 # ---------- telegram ----------
 def register(tg_app) -> None:
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -343,7 +851,7 @@ def register(tg_app) -> None:
         await _send(update, context)
 
     tg_app.add_handler(CommandHandler("web", _send))
-    tg_app.add_handler(CallbackQueryHandler(_cb, pattern=r"^mf:web$"), group=-1)
+    tg_app.add_handler(CallbackQueryHandler(_cb, pattern=r"^mf:web$", group=-1))
 
 
 def start(store, manager, tg_app=None) -> None:

@@ -180,6 +180,35 @@ def _futures_root(symbol: str) -> str:
     return s
 
 
+def normalize_tradelocker_symbol(symbol: str) -> str:
+    """Map any bot/broker spelling to the symbol TradeLocker lists for it.
+
+    Examples: MES / ESU25 -> SPX500, MNQ -> NAS100, NAS100 -> US100,
+    btcusdt -> BTCUSD, EURUSD -> EURUSD.
+    """
+    from bot.instruments import TRADELOCKER_SYMBOL_ALIASES, find_instrument, symbol_for_broker
+
+    s = str(symbol or "").strip().upper()
+    if not s:
+        return s
+    def _final(name: str) -> str:
+        # e.g. the internal Nasdaq alias NAS100 is listed as US100 on TradeLocker.
+        return str(TRADELOCKER_SYMBOL_ALIASES.get(name, name)).upper()
+
+    inst = find_instrument(s)
+    if inst is not None:
+        return _final(str(symbol_for_broker(inst, "tradelocker") or s).upper())
+    root = _futures_root(s)
+    inst_root = find_instrument(root)
+    if inst_root is not None:
+        return _final(str(symbol_for_broker(inst_root, "tradelocker") or root).upper())
+    if s in TRADELOCKER_SYMBOL_ALIASES:
+        return _final(TRADELOCKER_SYMBOL_ALIASES[s])
+    if root in TRADELOCKER_SYMBOL_ALIASES:
+        return _final(TRADELOCKER_SYMBOL_ALIASES[root])
+    return s
+
+
 def _initial_margin_for_symbol(symbol: str) -> float:
     root = _futures_root(symbol)
     return _TRADOVATE_DAY_MARGIN_TABLE.get(root, _FALLBACK_DAY_MARGIN)

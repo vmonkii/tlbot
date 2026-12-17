@@ -32,6 +32,93 @@ RSI_BULL_THRESHOLD = 55.0
 RSI_BEAR_THRESHOLD = 45.0
 BREAKOUT_LOOKBACK = 20
 
+# Code of Honor winners from research.py (11,139 variants, 116 datasets, net of
+# fees, train/test validated). All share: NY killzone 06:00-09:00 MST
+# (13:00-16:00 UTC), HTF POI + LTF sweep + D-flip, stop beyond the swept leg,
+# 3R target, max 2 trades/day, daily loss/target, loss-streak pause.
+COH_MODE_PARAMS: dict[str, dict[str, float | int | str]] = {
+    "ronin_fvg_reclaim": {"setup": "fvg_reclaim", "swing_n": 5, "htf_n": 100, "buf": 0.5, "rr": 3.0, "trend": 100},
+    "ronin_range_choch": {"setup": "range_choch", "swing_n": 8, "htf_n": 50, "buf": 0.5, "rr": 3.0, "trend": 50},
+    "ronin_range_choch_fast": {"setup": "range_choch", "swing_n": 5, "htf_n": 50, "buf": 0.5, "rr": 3.0, "trend": 50},
+    "ronin_range_choch_slow": {"setup": "range_choch", "swing_n": 13, "htf_n": 50, "buf": 0.5, "rr": 3.0, "trend": 50},
+    "ronin_range_choch_tight": {"setup": "range_choch", "swing_n": 5, "htf_n": 50, "buf": 0.0, "rr": 3.0, "trend": 50},
+}
+
+
+def _recent_fvg_zone(prices: list[float], lookback: int, atr: float, want: str = "bull") -> tuple[str, float, float] | None:
+    """Close-only FVG proxy: a fast 2-bar impulse leaves a gap zone; price back inside it."""
+    n = len(prices)
+    cur = prices[-1]
+    start = max(3, n - lookback)
+    for k in range(n - 2, start - 1, -1):
+        if want == "bull":
+            up = prices[k] - prices[k - 2]
+            if up > 0.5 * atr:
+                lo, hi = prices[k - 2], prices[k]
+                if lo <= cur <= hi:
+                    return "bull", lo, hi
+        else:
+            down = prices[k - 2] - prices[k]
+            if down > 0.5 * atr:
+                lo, hi = prices[k], prices[k - 2]
+                if lo <= cur <= hi:
+                    return "bear", lo, hi
+    return None
+
+
+def _coh_close_signal(mode: str, prices: list[float], atr_value: float | None) -> tuple[int, float, float, str] | None:
+    """Code of Honor signal on the close stream the live bot receives.
+
+    Returns (side, stop_price, target_price, note) or None. Missing any leg = no trade.
+    """
+    params = COH_MODE_PARAMS[mode]
+    setup = str(params["setup"]); swing_n = int(params["swing_n"]); htf_n = int(params["htf_n"])
+    buf = float(params["buf"]); rr = float(params["rr"]); trend_n = int(params["trend"])
+    need = max(swing_n + 4, htf_n + 3, trend_n + 3)
+    if len(prices) < need:
+        return None
+    c = prices[-1]; prev = prices[-2]
+    atr = float(atr_value) if atr_value and atr_value > 0 else c * 0.0005
+    trend_ema = ema(prices, trend_n)
+    sw_hist = prices[-(swing_n + 3):-2]
+    sw_lo = min(sw_hist); sw_hi = max(sw_hist)
+    leg_lo = min(prices[-2:]); leg_hi = max(prices[-2:])
+    htf_hist = prices[-(htf_n + 1):-1]
+    htf_lo = min(htf_hist); htf_hi = max(htf_hist)
+    rng = max(htf_hi - htf_lo, 1e-12)
+    uptrend = c > trend_ema
+    downtrend = c < trend_ema
+    # Close-only sweep + reclaim of the prior swing (wick approximation).
+    sweep_low = prev <= sw_lo and c > sw_lo
+    sweep_high = prev >= sw_hi and c < sw_hi
+    dflip_up = c > max(prices[-4:-1])
+    dflip_dn = c < min(prices[-4:-1])
+    if setup == "fvg_reclaim":
+        long_sig = (sweep_low and c > prev and uptrend
+                    and _recent_fvg_zone(prices, htf_n, atr, "bull") is not None)
+        short_sig = (sweep_high and c < prev and downtrend
+                     and _recent_fvg_zone(prices, htf_n, atr, "bear") is not None)
+    else:
+        poi_long = leg_lo <= htf_lo + 0.30 * rng
+        poi_short = leg_hi >= htf_hi - 0.30 * rng
+        long_sig = poi_long and sweep_low and dflip_up and uptrend
+        short_sig = poi_short and sweep_high and dflip_dn and downtrend
+    if long_sig and not short_sig:
+        stop_buf = max(buf, 0.05)  # SL must sit beyond the swept leg, never on it
+        stop = leg_lo - stop_buf * atr
+        risk = c - stop
+        if risk <= 0:
+            return None
+        return 1, stop, c + rr * risk, f"Code of Honor long ({setup} {swing_n}/{htf_n})"
+    if short_sig and not long_sig:
+        stop_buf = max(buf, 0.05)
+        stop = leg_hi + stop_buf * atr
+        risk = stop - c
+        if risk <= 0:
+            return None
+        return -1, stop, c - rr * risk, f"Code of Honor short ({setup} {swing_n}/{htf_n})"
+    return None
+
 
 @dataclass
 class StrategySignal:
@@ -86,6 +173,17 @@ class ScalpStrategy:
         mode now arms on its own requirement.
         """
         st = self._settings
+        coh = COH_MODE_PARAMS.get(mode)
+        if coh is not None:
+            return max(
+                int(coh["swing_n"]) + 4,
+                int(coh["htf_n"]) + 3,
+                int(coh["trend"]) + 3,
+                int(st.supertrend_atr_period) + 2,
+                RSI_PERIOD + 1,
+                int(st.ema_fast_period) + 1,
+                int(st.ema_slow_period) + 1,
+            )
         if mode == "rapid_trend_flip":
             return max(
                 RAPID_FLIP_MIN_BARS,
@@ -282,7 +380,9 @@ class ScalpStrategy:
             if self._opening_range:
                 day, lo, hi, count = self._opening_range
                 self._opening_range = day, min(lo, price), max(hi, price), count + 1
-            elif minute <= start + 1:
+            else:
+                # First bar inside the opening window starts the range (works for
+                # any bar size, not only bars landing on the first minute).
                 self._opening_range = clock.date(), price, price, 1
         elif minute >= end and self._opening_range:
             _, lo, hi, count = self._opening_range
@@ -329,6 +429,15 @@ class ScalpStrategy:
         # Only the modes that are actually warm drive the indicator set; the rest
         # come back as "still arming" instead of holding the warm ones hostage.
         required = max(self._mode_minimum(m) for m in warm_modes)
+        # The shared indicator block below always needs these bars, even when
+        # only a light mode (rapid_fire_sar) is warm.
+        required = max(
+            required,
+            self._settings.supertrend_atr_period + 1,
+            RSI_PERIOD + 1,
+            self._settings.ema_fast_period + 1,
+            self._settings.ema_slow_period + 1,
+        )
         if len(self._prices) < required:
             return {m: StrategySignal(timeframe_bucket=bucket) for m in modes}
 
@@ -413,6 +522,16 @@ class ScalpStrategy:
             target: float | None = None
 
 
+            if mode in COH_MODE_PARAMS:
+                # Code of Honor winners from the 11,139-variant research:
+                # NY kill hours 6-9 AM MST (13:00-16:00 UTC), HTF POI + LTF
+                # sweep + D-flip, stop beyond the swept leg, 3R target.
+                clock = datetime.fromtimestamp(now, ZoneInfo("America/Phoenix"))
+                if 6 <= clock.hour < 9:
+                    coh_sig = _coh_close_signal(mode, prices, atr_value)
+                    if coh_sig is not None:
+                        entry_signal, stop_reference, target, note = coh_sig
+
             if mode == "supertrend_flip_sma_filter":
                 if current_direction > 0 and current_price > sma_value and previous_direction < 0:
                     entry_signal = 1
@@ -485,100 +604,105 @@ class ScalpStrategy:
                         stop_reference = max(prices[-3:]) + atr_buf * 0.25
                         note = f"sweep-high @ {swing_high:.5f} reclaimed"
 
-            elif mode == "ronin_trinity":
-                st = self._settings
-                clock = datetime.fromtimestamp(now, timezone.utc)
-                ny_hour = clock.hour
-                ny_min = clock.minute
-                in_ny_window = (13 <= ny_hour < 16) or (ny_hour == 13 and ny_min >= 0)
-                if not in_ny_window:
-                    entry_signal = 0
-                else:
-                    htf_zone = float(getattr(st, "higher_timeframe_zone", 0.0) or 0.0)
-                    gex_call = float(getattr(st, "gex_call_wall", 0.0) or 0.0)
-                    gex_put = float(getattr(st, "gex_put_wall", 0.0) or 0.0)
-                    iv_hi = float(getattr(st, "iv_upper", 0.0) or 0.0)
-                    iv_lo = float(getattr(st, "iv_lower", 0.0) or 0.0)
-                    has_htf = htf_zone > 0 or gex_call > 0 or gex_put > 0 or iv_hi > 0 or iv_lo > 0
-                    if not has_htf:
-                        entry_signal = 0
-                    else:
-                        in_zone = False
-                        tol = current_price * float(getattr(st, "level_tolerance_pct", 0.05)) / 100.0
-                        tol = max(tol, 1e-9)
-                        for lvl in (htf_zone, gex_call, gex_put, iv_hi, iv_lo):
-                            if lvl > 0 and abs(current_price - lvl) <= tol * 5:
-                                in_zone = True
-                                break
-                        if not in_zone:
-                            entry_signal = 0
-                        else:
-                            if not hasattr(self, "_trinity_stopped_levels"):
-                                self._trinity_stopped_levels = set()
-
-                            lookback = max(8, int(getattr(st, "swing_lookback", 20)))
-                            swing_high = find_swing_high(prices, lookback)
-                            swing_low = find_swing_low(prices, lookback)
-                            atr_buf = atr_value or (current_price * 0.0005)
-
-                            if swing_high is not None and swing_low is not None:
-                                swept_bar_low = min(prices[-3:])
-                                swept_bar_high = max(prices[-3:])
-                                bar_mid = (swept_bar_high + swept_bar_low) / 2.0
-
-                                bull_sweep = (
-                                    previous_price > swing_low
-                                    and swept_bar_low <= swing_low
-                                    and current_price > bar_mid
-                                    and (current_direction > 0 or (ema_fast_value is not None and ema_slow_value is not None and ema_fast_value > ema_slow_value))
-                                )
-                                bear_sweep = (
-                                    previous_price < swing_high
-                                    and swept_bar_high >= swing_high
-                                    and current_price < bar_mid
-                                    and (current_direction < 0 or (ema_fast_value is not None and ema_slow_value is not None and ema_fast_value < ema_slow_value))
-                                )
-
-                                if bull_sweep and swing_low not in self._trinity_stopped_levels:
-                                    stop_reference = swept_bar_low - atr_buf * 0.25
-                                    # Find nearest opposite swing high
-                                    target = swing_high if swing_high > current_price else current_price + atr_buf * 3.0
-                                    risk = current_price - stop_reference
-                                    reward = target - current_price
-                                    if risk > 0 and (reward / risk) >= 1.0:
-                                        entry_signal = 1
-                                        note = f"Trinity long: swept low {swing_low:.5f}, reclaimed mid {bar_mid:.5f}"
-                                elif bear_sweep and swing_high not in self._trinity_stopped_levels:
-                                    stop_reference = swept_bar_high + atr_buf * 0.25
-                                    target = swing_low if swing_low < current_price else current_price - atr_buf * 3.0
-                                    risk = stop_reference - current_price
-                                    reward = current_price - target
-                                    if risk > 0 and (reward / risk) >= 1.0:
-                                        entry_signal = -1
-                                        note = f"Trinity short: swept high {swing_high:.5f}, reclaimed mid {bar_mid:.5f}"
-                # SMC: Continuation off the last impulse origin (proxy = EMA-fast
-                # retest in the dominant trend direction).
+            elif mode == "order_block_reversal":
+                # SMC order block continuation: price returns to the origin of
+                # the last impulse (demand/supply zone) and rejects with trend.
                 atr_buf = atr_value or (current_price * 0.0005)
+                lookback = max(8, int(getattr(self._settings, "swing_lookback", 20)))
+                swing_high = find_swing_high(prices, lookback)
+                swing_low = find_swing_low(prices, lookback)
                 bullish_ob = (
                     ema_fast_value > ema_slow_value
                     and current_price > sma_value
-                    and previous_price <= ema_slow_value + atr_buf * 0.25
+                    and previous_price <= ema_slow_value + atr_buf * 0.35
                     and current_price > ema_slow_value
+                    and current_price > previous_price
                 )
                 bearish_ob = (
                     ema_fast_value < ema_slow_value
                     and current_price < sma_value
-                    and previous_price >= ema_slow_value - atr_buf * 0.25
+                    and previous_price >= ema_slow_value - atr_buf * 0.35
                     and current_price < ema_slow_value
+                    and current_price < previous_price
                 )
                 if bullish_ob:
                     entry_signal = 1
-                    stop_reference = ema_slow_value - atr_buf
-                    note = "OB long: EMA-slow retest in uptrend"
+                    stop_reference = min(previous_price, ema_slow_value) - atr_buf * 0.5
+                    target = swing_high if swing_high and swing_high > current_price else current_price + atr_buf * 3.0
+                    note = "OB long: demand retest in uptrend"
                 elif bearish_ob:
                     entry_signal = -1
-                    stop_reference = ema_slow_value + atr_buf
-                    note = "OB short: EMA-slow retest in downtrend"
+                    stop_reference = max(previous_price, ema_slow_value) + atr_buf * 0.5
+                    target = swing_low if swing_low and swing_low < current_price else current_price - atr_buf * 3.0
+                    note = "OB short: supply retest in downtrend"
+
+            elif mode == "ronin_trinity":
+                # Code of Honor - Perfect Trinity: HTF POI + LTF liquidity sweep
+                # + D-flip (shift in order flow). NY kill hours 6-9 AM MST
+                # (America/Phoenix, no DST) = 13:00-16:00 UTC. Missing any leg = no trade.
+                st = self._settings
+                clock = datetime.fromtimestamp(now, ZoneInfo("America/Phoenix"))
+                in_killzone = 6 <= clock.hour < 9
+                if not in_killzone:
+                    entry_signal = 0
+                else:
+                    htf_zone = float(getattr(st, "htf_zone", 0.0) or 0.0)
+                    gex_call = float(getattr(st, "gex_call_wall", 0.0) or 0.0)
+                    gex_put = float(getattr(st, "gex_put_wall", 0.0) or 0.0)
+                    iv_hi = float(getattr(st, "iv_upper", 0.0) or 0.0)
+                    iv_lo = float(getattr(st, "iv_lower", 0.0) or 0.0)
+                    lookback = max(8, int(getattr(st, "swing_lookback", 20)))
+                    swing_high = find_swing_high(prices, lookback)
+                    swing_low = find_swing_low(prices, lookback)
+                    atr_buf = atr_value or (current_price * 0.0005)
+                    poi_levels = [lvl for lvl in (htf_zone, gex_call, gex_put, iv_hi, iv_lo) if lvl > 0]
+                    if not poi_levels and swing_high is not None and swing_low is not None:
+                        # No marked levels: use the HTF swing liquidity pools as POIs.
+                        poi_levels = [swing_high, swing_low]
+                    if not poi_levels or swing_high is None or swing_low is None:
+                        entry_signal = 0
+                    else:
+                        tol = max(current_price * float(getattr(st, "level_tolerance_pct", 0.05)) / 100.0,
+                                  atr_buf * 0.5, 1e-9)
+                        near_poi = any(abs(current_price - lvl) <= tol * 3 for lvl in poi_levels)
+                        if not near_poi:
+                            entry_signal = 0
+                        else:
+                            swept_bar_low = min(prices[-3:])
+                            swept_bar_high = max(prices[-3:])
+                            bar_mid = (swept_bar_high + swept_bar_low) / 2.0
+                            bull_flip = current_direction > 0 or (
+                                ema_fast_value > ema_slow_value and current_price > previous_price)
+                            bear_flip = current_direction < 0 or (
+                                ema_fast_value < ema_slow_value and current_price < previous_price)
+                            bull_sweep = (
+                                previous_price > swing_low
+                                and swept_bar_low <= swing_low
+                                and current_price > bar_mid
+                                and bull_flip
+                            )
+                            bear_sweep = (
+                                previous_price < swing_high
+                                and swept_bar_high >= swing_high
+                                and current_price < bar_mid
+                                and bear_flip
+                            )
+                            if bull_sweep:
+                                stop_reference = swept_bar_low - atr_buf * 0.25
+                                target = swing_high if swing_high > current_price else current_price + atr_buf * 3.0
+                                risk = current_price - stop_reference
+                                reward = target - current_price
+                                if risk > 0 and (reward / risk) >= 1.0:
+                                    entry_signal = 1
+                                    note = f"Trinity long: swept low {swing_low:.5f}, reclaimed mid {bar_mid:.5f}"
+                            elif bear_sweep:
+                                stop_reference = swept_bar_high + atr_buf * 0.25
+                                target = swing_low if swing_low < current_price else current_price - atr_buf * 3.0
+                                risk = stop_reference - current_price
+                                reward = current_price - target
+                                if risk > 0 and (reward / risk) >= 1.0:
+                                    entry_signal = -1
+                                    note = f"Trinity short: swept high {swing_high:.5f}, reclaimed mid {bar_mid:.5f}"
 
             elif mode == "bollinger_mean_revert":
                 bb_period = max(10, int(getattr(self._settings, "bollinger_period", 20)))
@@ -691,13 +815,15 @@ class ScalpStrategy:
                     note = f"CumRSI(2)={cum_rsi:.1f} >165 in downtrend"
 
             elif mode == "double_seven_reversion":
-                window7 = prices[-7:]
+                # Compare with the six PRIOR closes: including the current bar
+                # in the window made the test trivially true.
+                prior6 = prices[-7:-1]
                 atr_buf = atr_value or (current_price * 0.0005)
-                if current_price > sma_value and current_price <= min(window7):
+                if current_price > sma_value and current_price < min(prior6):
                     entry_signal = 1
                     stop_reference = current_price - atr_buf * 2.0
                     note = "Double-7: 7-bar closing low in uptrend"
-                elif current_price < sma_value and current_price >= max(window7):
+                elif current_price < sma_value and current_price > max(prior6):
                     entry_signal = -1
                     stop_reference = current_price + atr_buf * 2.0
                     note = "Double-7: 7-bar closing high in downtrend"
@@ -986,11 +1112,15 @@ class ScalpStrategy:
                 width = max(1.0, st.vwap_dev_sigma) * pstdev(prior)
                 flip = st.gex_flip
                 if mean and width > 0 and flip > 0:
-                    if flip < current_price < mean and previous_price <= mean - width < current_price:
-                        entry_signal, stop_reference, target = 1, previous_price - 0.2 * width, mean
-                    elif flip < current_price and mean < current_price < mean + width <= previous_price:
-                        entry_signal, stop_reference, target = -1, previous_price + 0.2 * width, mean
-                note = "VWAP proxy stretch above gamma flip"
+                    if current_price > flip:
+                        # Above gamma flip: dealers damp moves -> buy the lower-band reclaim.
+                        if previous_price <= mean - width and current_price > mean - width:
+                            entry_signal, stop_reference, target = 1, min(prices[-3:]) - 0.2 * width, mean
+                    else:
+                        # Below gamma flip: rallies get sold -> fade the upper-band rejection.
+                        if previous_price >= mean + width and current_price < mean + width:
+                            entry_signal, stop_reference, target = -1, max(prices[-3:]) + 0.2 * width, mean
+                note = "VWAP proxy stretch vs gamma flip"
 
             elif mode == "orb_ma_trend":
                 if orb is not None:

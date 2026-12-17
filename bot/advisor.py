@@ -492,10 +492,10 @@ def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", a
         fact_txt = m.group(3).strip()
         if callable(saver):
             try:
-                saver(fact_txt, importance=imp_v, is_core=is_c)
+                saver(fact_txt, importance=imp_v, pin_core=is_c)
             except TypeError:
                 try:
-                    saver(fact_txt)
+                    saver(fact_txt, importance=imp_v)
                 except Exception:
                     pass
 

@@ -1,0 +1,133 @@
+"""Tests for the 5 Code of Honor winners from the 11,139-variant research."""
+from __future__ import annotations
+
+import math
+from datetime import datetime, timezone
+
+from bot.models import SUPPORTED_STRATEGY_MODES, StrategySettings
+from bot.strategy import COH_MODE_PARAMS, ScalpStrategy, _coh_close_signal
+from bot.telegram_app import (
+    STRATEGY_MODE_ALIASES,
+    STRATEGY_MODE_NAMES,
+    STRATEGY_PRESETS,
+    TelegramTradingBot,
+    _normalize_strategy_mode,
+)
+
+WINNERS = {
+    "ronin_fvg_reclaim",
+    "ronin_range_choch",
+    "ronin_range_choch_fast",
+    "ronin_range_choch_slow",
+    "ronin_range_choch_tight",
+}
+
+KZ_START = datetime(2026, 12, 17, 13, 5, tzinfo=timezone.utc).timestamp()   # 06:05 MST
+NON_KZ_START = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc).timestamp()  # 02:00 MST
+
+
+def _range_path() -> list[float]:
+    prices = [96 + 1.2 * math.sin(i / 3.0) + 0.01 * i for i in range(100)]
+    prices += [100 + 1.0 * math.sin(i * 1.3) for i in range(8)]
+    prices += [100.5, 95.8, 102.5]  # sweep of the swing low, CHoCH close above 3-bar high
+    return prices
+
+
+def _fvg_path() -> list[float]:
+    prices = [96 + 1.2 * math.sin(i / 3.0) + 0.01 * i for i in range(100)]
+    prices += [100.0, 104.0, 101.5, 102.5, 101.8, 103.2, 102.0, 102.8, 99.5, 103.5]
+    return prices
+
+
+def _drive(prices: list[float], mode: str, ts0: float) -> list[tuple]:
+    strat = ScalpStrategy(StrategySettings(strategy_mode=mode, timeframe_seconds=15))
+    out = []
+    for k, price in enumerate(prices):
+        sig = strat.update_modes(price, (mode,), event_timestamp=ts0 + k * 15, once_per_bucket=True)
+        s = sig.get(mode) if sig else None
+        if s is not None and s.entry_signal:
+            out.append((k, s.entry_signal, s.estimated_stop_price, s.target_price, s.note))
+    return out
+
+
+def test_supported_modes_are_the_five_winners():
+    assert set(SUPPORTED_STRATEGY_MODES) == WINNERS
+    assert set(COH_MODE_PARAMS) == WINNERS
+    # old money-drainer modes are no longer selectable
+    assert "ema_cross_sma_filter" not in SUPPORTED_STRATEGY_MODES
+    assert "ronin_trinity" not in SUPPORTED_STRATEGY_MODES
+
+
+def test_presets_aliases_and_names_exist_for_every_winner():
+    for mode in WINNERS:
+        assert mode in STRATEGY_PRESETS, f"missing preset for {mode}"
+        assert mode in STRATEGY_MODE_NAMES
+        assert _normalize_strategy_mode(mode) == mode
+    assert _normalize_strategy_mode("ronin") == "ronin_fvg_reclaim"
+    assert _normalize_strategy_mode("choch") == "ronin_range_choch"
+    assert _normalize_strategy_mode("trinity") == "ronin_range_choch"
+    assert _normalize_strategy_mode("fvg") == "ronin_fvg_reclaim"
+    for old in ("ema_cross_sma_filter", "ronin_trinity", "rapid_trend_flip"):
+        try:
+            _normalize_strategy_mode(old)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"removed mode {old} must be rejected")
+
+
+def test_preset_applies_code_of_honor_risk_rules():
+    for mode in WINNERS:
+        st = StrategySettings()
+        TelegramTradingBot._apply_strategy_preset(st, STRATEGY_PRESETS[mode])
+        assert st.strategy_mode == mode
+        # structural stop / 3R target from the strategy (no manual override)
+        assert st.stop_loss_points == 0.0
+        assert st.take_profit_points == 0.0
+        assert st.max_trades_per_day == 2
+        assert st.max_trades_per_session == 2
+        assert st.loss_streak_pause == 2
+        assert st.daily_loss_mode == "pct" and st.daily_loss_value == 2.0
+        assert st.daily_target_mode == "pct" and st.daily_target_value == 3.0
+        restored = StrategySettings.from_dict(st.to_dict())
+        assert restored.strategy_mode == mode
+        assert restored.max_trades_per_day == 2
+        assert restored.loss_streak_pause == 2
+
+
+def test_old_saved_mode_falls_back_to_winner():
+    st = StrategySettings.from_dict({"strategy_mode": "ema_cross_sma_filter"})
+    assert st.strategy_mode == "ronin_fvg_reclaim"
+
+
+def test_range_choch_modes_fire_only_in_ny_killzone():
+    path = _range_path()
+    for mode in ("ronin_range_choch", "ronin_range_choch_fast",
+                 "ronin_range_choch_slow", "ronin_range_choch_tight"):
+        in_kz = _drive(path, mode, KZ_START)
+        assert in_kz, f"{mode} did not fire inside the NY killzone"
+        assert _drive(path, mode, NON_KZ_START) == [], f"{mode} fired outside the killzone"
+        _, side, stop, target, note = in_kz[0]
+        assert side == 1 and "Code of Honor" in note
+        assert stop < 95.8  # stop is beyond the swept leg extreme
+        risk = 102.5 - stop
+        assert target > 102.5 + 2.9 * risk  # 3R target
+
+
+def test_fvg_reclaim_fires_only_in_ny_killzone():
+    path = _fvg_path()
+    in_kz = _drive(path, "ronin_fvg_reclaim", KZ_START)
+    assert in_kz, "ronin_fvg_reclaim did not fire inside the NY killzone"
+    assert _drive(path, "ronin_fvg_reclaim", NON_KZ_START) == []
+    _, side, stop, target, _ = in_kz[0]
+    assert side == 1
+    assert stop < 99.5  # beyond the swept low
+    risk = 103.5 - stop
+    assert abs(target - (103.5 + 3.0 * risk)) < 1e-6
+
+
+def test_no_signal_when_a_leg_is_missing():
+    # Uptrend but no sweep / no CHoCH: must stay flat.
+    path = [100 + 0.05 * i + 0.2 * math.sin(i / 2.0) for i in range(130)]
+    for mode in WINNERS:
+        assert _coh_close_signal(mode, path, 0.5) is None

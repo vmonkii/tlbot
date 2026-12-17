@@ -45,10 +45,15 @@ RUN if [ "$INSTALL_VEST" = "1" ]; then \
 
 # Node.js + freebuff CLI (powers the /freebuff Telegram command)
 ARG NODE_VERSION=22.14.0
-ENV PATH="/opt/node/bin:${PATH}"
+ENV PATH="/opt/node/bin:${PATH}" \
+    NODE_OPTIONS="--max-old-space-size=384" \
+    NPM_CONFIG_CACHE="/tmp/npm-cache"
 RUN python -c "import urllib.request,tarfile,io; u='https://nodejs.org/dist/v'+'${NODE_VERSION}'+'/node-v${NODE_VERSION}-linux-x64.tar.gz'; tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen(u).read()), mode='r:gz').extractall('/opt')" \
     && mv /opt/node-v${NODE_VERSION}-linux-x64 /opt/node \
-    && (npm install -g freebuff && (freebuff --version || echo "WARNING: freebuff binary prefetch failed - it will download on first /freebuff") || echo "WARNING: freebuff install failed - /freebuff disabled")
+    && (npm install -g freebuff --no-audit --no-fund \
+        && npm cache clean --force >/dev/null 2>&1 || true \
+        && (freebuff --version || echo "WARNING: freebuff binary prefetch failed - it will download on first /freebuff") \
+        || echo "WARNING: freebuff install failed - /freebuff disabled")
 # Copy the application code
 COPY . .
 

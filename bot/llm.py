@@ -4,6 +4,7 @@ A model that fails is rested for a while and the next one is tried. Providers wi
 """
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import os
@@ -41,7 +42,21 @@ OPENAI_PROVIDERS = [
      ["command-a-03-2025"]),
     ("huggingface", "https://router.huggingface.co/v1/chat/completions", ("HF_TOKEN", "HUGGINGFACE_API_KEY"), "HF_MODELS",
      ["openai/gpt-oss-120b"]),
+    ("deepseek", "https://api.deepseek.com/v1/chat/completions", ("DEEPSEEK_API_KEY",), "DEEPSEEK_MODELS",
+     ["deepseek-chat", "deepseek-reasoner"]),
+    ("openai", "https://api.openai.com/v1/chat/completions", ("OPENAI_API_KEY",), "OPENAI_MODELS",
+     ["gpt-4o-mini", "gpt-4.1-mini"]),
+    ("together", "https://api.together.xyz/v1/chat/completions", ("TOGETHER_API_KEY",), "TOGETHER_MODELS",
+     ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "Qwen/Qwen2.5-72B-Instruct-Turbo"]),
 ]
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+ANTHROPIC_DEFAULT = ["claude-sonnet-4-5", "claude-haiku-4-5"]
+PROVIDER_KEY_NAMES = (
+    "GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "GROQ_API_KEY",
+    "OPENROUTER_API_KEY", "FEATHERLESS_API_KEY", "NVIDIA_API_KEY", "MISTRAL_API_KEY",
+    "TOGETHER_API_KEY", "ZAI_API_KEY", "COHERE_API_KEY", "HF_TOKEN", "HUGGINGFACE_API_KEY",
+    "CLOUDFLARE_API_TOKEN", "OLLAMA_BASE_URL",
+)
 DEADLINE = 150  # seconds for one question, all providers together
 
 _DEAD: dict[str, float] = {}
@@ -66,6 +81,60 @@ def gemini_models(tier: str = "fast") -> list[str]:
     env = [os.getenv(n, "").strip().removeprefix("models/") for n in (*names, "ULTRON_MODEL", "GEMINI_MODEL")]
     paid = PAID_GEMINI if tier == "smart" and os.getenv("GEMINI_PAID", "").strip() == "1" else []
     return list(dict.fromkeys([*paid, *(m for m in env if _new_enough(m)), *GEMINI]))
+
+
+def anthropic_models() -> list[str]:
+    env = [m.strip() for m in os.getenv("ANTHROPIC_MODELS", "").split(",") if m.strip()]
+    return list(dict.fromkeys([*env, *ANTHROPIC_DEFAULT]))
+
+
+def ollama_models() -> list[str]:
+    env = [m.strip() for m in os.getenv("OLLAMA_MODELS", "").split(",") if m.strip()]
+    return list(dict.fromkeys([os.getenv("OLLAMA_MODEL", "").strip() or "llama3.1", *env]))
+
+
+def provider_status() -> list[dict[str, Any]]:
+    """Health of every provider for the Mainframe / /ultron card. Never raises."""
+    out: list[dict[str, Any]] = []
+    try:
+        g_models = gemini_models("fast")
+        g_keys = [*g_models, *(f"gemini:{m}" for m in g_models)]
+        out.append({
+            "name": "gemini", "configured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+            "models": g_models,
+            "cooldown_until": max([_COOLDOWNS.get(k, 0.0) for k in g_keys] + [0.0]),
+            "dead_until": max([_DEAD.get(k, 0.0) for k in g_keys] + [0.0]),
+        })
+        for name, url, key_envs, override, defaults in OPENAI_PROVIDERS:
+            key = next((os.getenv(e, "").strip() for e in key_envs if os.getenv(e, "").strip()), "")
+            chosen = [m.strip() for m in os.getenv(override, "").split(",") if m.strip()]
+            models = list(dict.fromkeys(chosen + defaults))
+            keys = [f"{name}:{m}" for m in models]
+            ok = bool(key)
+            if "{CLOUDFLARE_ACCOUNT_ID}" in url:
+                ok = ok and bool(os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip())
+            out.append({"name": name, "configured": ok, "models": models,
+                        "cooldown_until": max([_COOLDOWNS.get(k, 0.0) for k in keys] + [0.0]),
+                        "dead_until": max([_DEAD.get(k, 0.0) for k in keys] + [0.0])})
+        a_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+        a_models = anthropic_models()
+        a_keys = [f"anthropic:{m}" for m in a_models]
+        out.append({"name": "anthropic", "configured": bool(a_key), "models": a_models,
+                    "cooldown_until": max([_COOLDOWNS.get(k, 0.0) for k in a_keys] + [0.0]),
+                    "dead_until": max([_DEAD.get(k, 0.0) for k in a_keys] + [0.0])})
+        o_models = ollama_models()
+        o_keys = [f"ollama:{m}" for m in o_models]
+        o_ok = bool(os.getenv("OLLAMA_BASE_URL", "").strip() or os.getenv("OLLAMA_MODEL", "").strip())
+        out.append({"name": "ollama", "configured": o_ok, "models": o_models,
+                    "cooldown_until": max([_COOLDOWNS.get(k, 0.0) for k in o_keys] + [0.0]),
+                    "dead_until": max([_DEAD.get(k, 0.0) for k in o_keys] + [0.0])})
+    except Exception:  # noqa: BLE001 - status must never crash a caller
+        log.debug("provider_status failed", exc_info=True)
+    return out
+
+
+def available_providers() -> list[str]:
+    return [p["name"] for p in provider_status() if p.get("configured")]
 
 
 def is_on_cooldown(key: str) -> bool:
@@ -121,6 +190,10 @@ async def chat_completion(
 ) -> str:
     tiers = get_cascade_tiers(task)
     errors = []
+    if not any(os.getenv(t["env_key"], "").strip() for t in tiers):
+        raise RuntimeError(
+            "No AI provider key is configured. Set one of: " + ", ".join(PROVIDER_KEY_NAMES)
+        )
     async with httpx.AsyncClient(timeout=90.0) as client:
         for tier in tiers:
             api_key = os.getenv(tier["env_key"], "").strip()
@@ -150,6 +223,8 @@ async def chat_completion(
                     resp = await client.post(url, headers=headers, json=payload)
                     if resp.status_code == 200:
                         data = resp.json()
+                        if inspect.isawaitable(data):  # supports AsyncMock responses in tests
+                            data = await data
                         choice = data.get("choices", [{}])[0]
                         msg = choice.get("message", {})
                         content = msg.get("content") or ""
@@ -202,6 +277,29 @@ def _gemini(model, key, system, contents, temperature, max_tokens, json_mode, se
     return text.strip(), sources
 
 
+def _anthropic(key, model, system, contents, temperature, max_tokens, timeout):
+    msgs = []
+    for c in contents:
+        role = "assistant" if c.get("role") == "model" else "user"
+        text = "".join(p.get("text", "") for p in c.get("parts", []))
+        if text:
+            msgs.append({"role": role, "content": text})
+    if not msgs:
+        msgs = [{"role": "user", "content": ""}]
+    body = {
+        "model": model,
+        "system": system,
+        "messages": msgs,
+        "max_tokens": max(256, min(int(max_tokens), 8192)),
+        "temperature": max(0.0, min(float(temperature), 1.0)),
+    }
+    data = _post(ANTHROPIC_URL, {"x-api-key": key, "anthropic-version": "2023-06-01",
+                                 "User-Agent": "lil-ronin"}, body, timeout)
+    parts = data.get("content") or []
+    text = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and p.get("type") == "text")
+    return text.strip(), []
+
+
 def _openai(url, key, model, system, contents, temperature, max_tokens, timeout):
     msgs = [{"role": "system", "content": system}]
     for c in contents:
@@ -218,8 +316,13 @@ def _chain(system, contents, temperature, max_tokens, json_mode, search, tier, t
     key = os.getenv("GEMINI_API_KEY", "").strip()
     if key:
         for m in gemini_models(tier):
-            yield m, lambda t, m=m: _gemini(m, key, system, contents, temperature, max_tokens,
-                                            json_mode, search, tier, t)
+            yield f"gemini:{m}", lambda t, m=m: _gemini(m, key, system, contents, temperature, max_tokens,
+                                                    json_mode, search, tier, t)
+    akey = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if akey:
+        for m in anthropic_models():
+            yield f"anthropic:{m}", lambda t, m=m: _anthropic(akey, m, system, contents, temperature,
+                                                               max_tokens, t)
     for name, url, key_envs, override, defaults in OPENAI_PROVIDERS:
         pkey = next((os.getenv(e, "").strip() for e in key_envs if os.getenv(e, "").strip()), "")
         if not pkey:
@@ -233,6 +336,13 @@ def _chain(system, contents, temperature, max_tokens, json_mode, search, tier, t
         for m in dict.fromkeys(chosen + defaults):
             yield f"{name}:{m}", lambda t, u=url, k=pkey, m=m: _openai(u, k, m, system, with_web(),
                                                                       temperature, max_tokens, t)
+    if os.getenv("OLLAMA_BASE_URL", "").strip() or os.getenv("OLLAMA_MODEL", "").strip():
+        o_base = (os.getenv("OLLAMA_BASE_URL", "").strip() or "http://localhost:11434/v1").rstrip("/")
+        o_url = o_base + "/chat/completions"
+        o_key = os.getenv("OLLAMA_API_KEY", "").strip() or "ollama"
+        for m in ollama_models():
+            yield f"ollama:{m}", lambda t, u=o_url, k=o_key, m=m: _openai(u, k, m, system, with_web(),
+                                                                          temperature, max_tokens, t)
 
 
 def complete(system, contents, *, temperature=0.5, max_tokens=2048, json_mode=False, search=False,
@@ -269,7 +379,9 @@ def complete(system, contents, *, temperature=0.5, max_tokens=2048, json_mode=Fa
         cache.append((contents, found))
     chain = list(_chain(system, contents, temperature, max_tokens, json_mode, search, tier, timeout, with_web))
     if not chain:
-        raise RuntimeError("Missing GEMINI_API_KEY (or OPENROUTER_API_KEY / FEATHERLESS_API_KEY / HF_TOKEN)")
+        raise RuntimeError(
+            "No AI provider key is configured. Set one of: " + ", ".join(PROVIDER_KEY_NAMES)
+        )
     end = time.time() + DEADLINE
     errors: dict[str, str] = {}
     for attempt in (0, 1):

@@ -62,27 +62,54 @@ def yahoo_symbol(text: str) -> str:
     return ticker.group(1).upper() if ticker else ""
 
 
+def _bars_summary(symbol: str, source: str, bars: list[tuple[float, float, float]]) -> str:
+    if len(bars) < 21:
+        return ""
+    closes = [b[2] for b in bars]
+    ranges = [max(h - l, abs(h - p), abs(l - p)) for (h, l, _), p in zip(bars[-14:], closes[-15:-1])]
+    return (f"{symbol} daily ({source}, may be delayed; broker prices differ): last {closes[-1]:.5g}, "
+            f"previous {closes[-2]:.5g}, 20-day high {max(b[0] for b in bars[-20:]):.5g}, "
+            f"low {min(b[1] for b in bars[-20:]):.5g}, SMA20 {sum(closes[-20:]) / 20:.5g}, "
+            f"ATR14 {sum(ranges) / 14:.5g}")
+
+
+def _yahoo_bars(symbol: str) -> list[tuple[float, float, float]]:
+    r = requests.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+                     params={"range": "3mo", "interval": "1d"}, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+    r.raise_for_status()
+    q = r.json()["chart"]["result"][0]["indicators"]["quote"][0]
+    return [b for b in zip(q["high"], q["low"], q["close"]) if None not in b]
+
+
+def _binance_bars(symbol: str) -> list[tuple[float, float, float]]:
+    """Spot crypto daily bars from Binance's public data mirror (no key)."""
+    pair = symbol.upper().replace("-USD", "USDT").replace("USD", "USDT") if symbol.upper().endswith("USD") else symbol.upper()
+    r = requests.get("https://data-api.binance.vision/api/v3/klines",
+                     params={"symbol": pair, "interval": "1d", "limit": 60},
+                     headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+    r.raise_for_status()
+    return [(float(k[2]), float(k[3]), float(k[4])) for k in r.json()]
+
+
 def market_data(symbol: str) -> str:
-    """Daily bars from Yahoo (free, no key, may be delayed). Empty string on failure."""
+    """Daily bars from Yahoo (free, no key, may be delayed), with a Binance fallback for crypto."""
     if not symbol:
         return ""
     try:
-        r = requests.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
-                         params={"range": "3mo", "interval": "1d"}, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-        r.raise_for_status()
-        q = r.json()["chart"]["result"][0]["indicators"]["quote"][0]
-        bars = [b for b in zip(q["high"], q["low"], q["close"]) if None not in b]
-        if len(bars) < 21:
-            return ""
-        closes = [b[2] for b in bars]
-        ranges = [max(h - l, abs(h - p), abs(l - p)) for (h, l, _), p in zip(bars[-14:], closes[-15:-1])]
-        return (f"{symbol} daily (Yahoo, may be delayed; broker prices differ): last {closes[-1]:.5g}, "
-                f"previous {closes[-2]:.5g}, 20-day high {max(b[0] for b in bars[-20:]):.5g}, "
-                f"low {min(b[1] for b in bars[-20:]):.5g}, SMA20 {sum(closes[-20:]) / 20:.5g}, "
-                f"ATR14 {sum(ranges) / 14:.5g}")
+        out = _bars_summary(symbol, "Yahoo", _yahoo_bars(symbol))
+        if out:
+            return out
     except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
-        log.warning("market data failed (%s)", type(exc).__name__)
-        return ""
+        log.warning("yahoo market data failed (%s)", type(exc).__name__)
+    try:
+        upper = symbol.upper()
+        if upper.endswith("-USD") and len(upper.split("-")[0]) <= 5:
+            out = _bars_summary(upper, "Binance", _binance_bars(symbol))
+            if out:
+                return out
+    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+        log.warning("binance market data failed (%s)", type(exc).__name__)
+    return ""
 
 
 def consult(question: str, context: str = "", everyone: bool = False) -> tuple[str, bool]:

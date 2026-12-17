@@ -162,6 +162,17 @@ def resolve_daily_limit(equity: float | None, s: Any) -> float:
     return float(getattr(s, "max_daily_loss", 0.0) or 0.0)
 
 
+def resolve_daily_target(equity: float | None, s: Any) -> float:
+    """Daily profit target in USD (0 = none). Stops new entries once reached."""
+    mode = str(getattr(s, "daily_target_mode", "off") or "off").lower()
+    val = float(getattr(s, "daily_target_value", 0.0) or 0.0)
+    if mode == "usd" and val > 0:
+        return val
+    if mode == "pct" and val > 0 and equity:
+        return float(equity) * val / 100.0
+    return 0.0
+
+
 def resolve_risk_usd(equity: float, s: Any, day_net: float = 0.0, fallback_pct: float = 1.0) -> float:
     """Dollars to risk on one trade, from the user's /risk setting.
 

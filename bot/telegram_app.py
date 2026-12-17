@@ -233,6 +233,7 @@ LEVEL_KEY_ALIASES = {
     "ivhi": "iv_upper", "ivup": "iv_upper", "ivupper": "iv_upper",
     "ivlo": "iv_lower", "ivlow": "iv_lower", "ivlower": "iv_lower",
     "tol": "level_tolerance_pct", "profile": "profile_lookback", "delta": "delta_lookback",
+    "htf": "htf_zone", "htfzone": "htf_zone", "poi": "htf_zone",
 }
 STRATEGY_PRESETS: dict[str, dict[str, float | int | bool | str]] = {
     "ema_scalp_5_10": {
@@ -352,6 +353,21 @@ STRATEGY_PRESETS: dict[str, dict[str, float | int | bool | str]] = {
         "stop_loss_points": 12.0, "take_profit_points": 28.0,
         "trailing_stop_points": 10.0, "trailing_activation_points": 6.0,
         "trailing_lock_in_points": 2.0,
+    },
+    # Code of Honor: Perfect Trinity (HTF POI + LTF sweep + D-flip), NY kill
+    # hours 6-9 AM MST, max 2 trades/day, SL beyond the swept leg, TP at the
+    # opposite liquidity pool, RR min 1:1 preferred 1:2. 0/0 = use the
+    # strategy's own structural stop/target.
+    "ronin_trinity": {
+        "strategy_mode": "ronin_trinity",
+        "ema_fast_period": 8, "ema_slow_period": 21, "sma_period": 100,
+        "atr_period": 14, "atr_multiplier": 2.0, "use_wilder": True,
+        "timeframe_seconds": 15,
+        "min_risk": 1.0, "max_risk": 2.0,
+        "cooldown_seconds": 30, "max_trades": 2,
+        "stop_loss_points": 0.0, "take_profit_points": 0.0,
+        "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
+        "trailing_lock_in_points": 0.0,
     },
     "bollinger_mean_revert": {
         "strategy_mode": "bollinger_mean_revert",
@@ -601,49 +617,120 @@ STRATEGY_PRESETS: dict[str, dict[str, float | int | bool | str]] = {
         "trailing_activation_points": 10.0,
         "trailing_lock_in_points": 5.0,
     },
+    # --- Code of Honor winners (research.py: 11,139 variants, 116 datasets, net of fees) ---
+    "ronin_fvg_reclaim": {
+        "strategy_mode": "ronin_fvg_reclaim",
+        "ema_fast_period": 9, "ema_slow_period": 21, "sma_period": 100,
+        "atr_period": 14, "atr_multiplier": 2.0, "use_wilder": True,
+        "timeframe_seconds": 15,
+        "min_risk": 1.0, "max_risk": 2.0,
+        "cooldown_seconds": 30, "max_trades": 2,
+        "stop_loss_points": 0.0, "take_profit_points": 0.0,
+        "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
+        "trailing_lock_in_points": 0.0,
+        "max_trades_per_day": 2, "loss_streak_pause": 2, "loss_streak_pause_minutes": 0,
+        "daily_loss_mode": "pct", "daily_loss_value": 2.0,
+        "daily_target_mode": "pct", "daily_target_value": 3.0,
+    },
+    "ronin_range_choch": {
+        "strategy_mode": "ronin_range_choch",
+        "ema_fast_period": 9, "ema_slow_period": 21, "sma_period": 100,
+        "atr_period": 14, "atr_multiplier": 2.0, "use_wilder": True,
+        "timeframe_seconds": 15,
+        "min_risk": 1.0, "max_risk": 2.0,
+        "cooldown_seconds": 30, "max_trades": 2,
+        "stop_loss_points": 0.0, "take_profit_points": 0.0,
+        "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
+        "trailing_lock_in_points": 0.0,
+        "max_trades_per_day": 2, "loss_streak_pause": 2, "loss_streak_pause_minutes": 0,
+        "daily_loss_mode": "pct", "daily_loss_value": 2.0,
+        "daily_target_mode": "pct", "daily_target_value": 3.0,
+    },
+    "ronin_range_choch_fast": {
+        "strategy_mode": "ronin_range_choch_fast",
+        "ema_fast_period": 9, "ema_slow_period": 21, "sma_period": 100,
+        "atr_period": 14, "atr_multiplier": 2.0, "use_wilder": True,
+        "timeframe_seconds": 15,
+        "min_risk": 1.0, "max_risk": 2.0,
+        "cooldown_seconds": 30, "max_trades": 2,
+        "stop_loss_points": 0.0, "take_profit_points": 0.0,
+        "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
+        "trailing_lock_in_points": 0.0,
+        "max_trades_per_day": 2, "loss_streak_pause": 2, "loss_streak_pause_minutes": 0,
+        "daily_loss_mode": "pct", "daily_loss_value": 2.0,
+        "daily_target_mode": "pct", "daily_target_value": 3.0,
+    },
+    "ronin_range_choch_slow": {
+        "strategy_mode": "ronin_range_choch_slow",
+        "ema_fast_period": 9, "ema_slow_period": 21, "sma_period": 100,
+        "atr_period": 14, "atr_multiplier": 2.0, "use_wilder": True,
+        "timeframe_seconds": 30,
+        "min_risk": 1.0, "max_risk": 2.0,
+        "cooldown_seconds": 30, "max_trades": 2,
+        "stop_loss_points": 0.0, "take_profit_points": 0.0,
+        "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
+        "trailing_lock_in_points": 0.0,
+        "max_trades_per_day": 2, "loss_streak_pause": 2, "loss_streak_pause_minutes": 0,
+        "daily_loss_mode": "pct", "daily_loss_value": 2.0,
+        "daily_target_mode": "pct", "daily_target_value": 3.0,
+    },
+    "ronin_range_choch_tight": {
+        "strategy_mode": "ronin_range_choch_tight",
+        "ema_fast_period": 9, "ema_slow_period": 21, "sma_period": 100,
+        "atr_period": 14, "atr_multiplier": 2.0, "use_wilder": True,
+        "timeframe_seconds": 15,
+        "min_risk": 1.0, "max_risk": 2.0,
+        "cooldown_seconds": 30, "max_trades": 2,
+        "stop_loss_points": 0.0, "take_profit_points": 0.0,
+        "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
+        "trailing_lock_in_points": 0.0,
+        "max_trades_per_day": 2, "loss_streak_pause": 2, "loss_streak_pause_minutes": 0,
+        "daily_loss_mode": "pct", "daily_loss_value": 2.0,
+        "daily_target_mode": "pct", "daily_target_value": 3.0,
+    },
 }
 STRATEGY_QUICK_SETUPS: dict[str, dict[str, float | str]] = {
     "fx_eurusd": {
         "label": "FX EURUSD One-Tap",
         "symbol": "EURUSD",
         "quantity": 0.01,
-        "preset": "ema_scalp_5_10",
+        "preset": "ronin_range_choch",
     },
     "gold_xauusd": {
         "label": "Gold XAUUSD One-Tap",
         "symbol": "XAUUSD",
         "quantity": 0.01,
-        "preset": "ema_retest_hf",
+        "preset": "ronin_fvg_reclaim",
     },
     "nas100_index": {
         "label": "Index NAS100 One-Tap",
         "symbol": "NAS100",
         "quantity": 0.10,
-        "preset": "breakout_momentum_hf",
+        "preset": "ronin_range_choch_fast",
     },
     "mes_futures": {
         "label": "Futures MES One-Tap",
         "symbol": "MESM6",
         "quantity": 1.0,
-        "preset": "ema_scalp_5_10",
+        "preset": "ronin_range_choch_tight",
     },
     "crypto_btc": {
-        "label": "₿ BTC 24/7 Scalp",
+        "label": "₿ BTC 24/7 FVG Reclaim",
         "symbol": "BTCUSDT",
         "quantity": 0.001,
-        "preset": "crypto_scalp",
+        "preset": "ronin_fvg_reclaim",
     },
     "crypto_eth": {
-        "label": "Ξ ETH 24/7 Scalp",
+        "label": "Ξ ETH 24/7 Range CHoCH",
         "symbol": "ETHUSDT",
         "quantity": 0.01,
-        "preset": "crypto_scalp",
+        "preset": "ronin_range_choch",
     },
     "crypto_sol": {
-        "label": "◎ SOL 24/7 Sweep",
+        "label": "◎ SOL 24/7 Fast CHoCH",
         "symbol": "SOLUSDT",
         "quantity": 0.1,
-        "preset": "crypto_sweep_reversal",
+        "preset": "ronin_range_choch_fast",
     },
 }
 
@@ -759,10 +846,13 @@ def _parse_bool(value: str) -> bool:
 
 def _normalize_strategy_mode(value: str) -> str:
     lowered = value.strip().lower()
-    normalized = STRATEGY_MODE_ALIASES.get(lowered) or (lowered if lowered in SUPPORTED_STRATEGY_MODES else None)
-    if normalized is None:
-        options = ", ".join(sorted(STRATEGY_MODE_ALIASES.keys()))
-        raise ValueError(f"Unknown strategy mode. Valid values include: {options}")
+    normalized = STRATEGY_MODE_ALIASES.get(lowered) or lowered
+    if normalized not in SUPPORTED_STRATEGY_MODES:
+        options = ", ".join(sorted(SUPPORTED_STRATEGY_MODES))
+        raise ValueError(
+            f"Unknown or removed strategy mode '{value}'. "
+            f"Active Code of Honor modes: {options}"
+        )
     return normalized
 
 
@@ -783,6 +873,25 @@ STRATEGY_MODE_NAMES.update({
     "rapid_fire_pullback": "Rapid-Fire Trend Pullback",
     "vwap_gamma_fade": "VWAP Proxy + Gamma Fade",
     "orb_ma_trend": "Opening Range + MA Trend",
+    # Code of Honor winners (research.py, net of fees, train/test validated)
+    "ronin_fvg_reclaim": "🔱 Ronin FVG Sweep Reclaim (Code of Honor)",
+    "ronin_range_choch": "🔱 Ronin Range Sweep CHoCH (Code of Honor)",
+    "ronin_range_choch_fast": "🔱 Ronin Range Sweep CHoCH · Fast (5)",
+    "ronin_range_choch_slow": "🔱 Ronin Range Sweep CHoCH · Slow (13)",
+    "ronin_range_choch_tight": "🔱 Ronin Range Sweep CHoCH · Tight (0 buffer)",
+})
+STRATEGY_MODE_ALIASES.update({
+    "ronin": "ronin_fvg_reclaim", "fvg": "ronin_fvg_reclaim",
+    "fvg_reclaim": "ronin_fvg_reclaim", "ronin_fvg": "ronin_fvg_reclaim",
+    "ronin_fvg_reclaim": "ronin_fvg_reclaim", "trinity_prime": "ronin_fvg_reclaim",
+    "choch": "ronin_range_choch", "range_choch": "ronin_range_choch",
+    "ronin_range_choch": "ronin_range_choch", "trinity": "ronin_range_choch",
+    "range_choch_fast": "ronin_range_choch_fast",
+    "ronin_range_choch_fast": "ronin_range_choch_fast",
+    "range_choch_slow": "ronin_range_choch_slow",
+    "ronin_range_choch_slow": "ronin_range_choch_slow",
+    "range_choch_tight": "ronin_range_choch_tight",
+    "ronin_range_choch_tight": "ronin_range_choch_tight",
 })
 
 
@@ -1301,445 +1410,19 @@ class TelegramTradingBot:
 
     @staticmethod
     def _freebuff_env() -> dict:
-        env = os.environ.copy()
-        node_bin = os.path.abspath(".node/bin")
-        if os.path.isdir(node_bin):
-            env["PATH"] = f"{node_bin}:{env.get('PATH', '')}"
-        env["TERM"] = "xterm-256color"
-        # Optional: keep Freebuff's login + binary on a persistent disk,
-        # e.g. FREEBUFF_HOME=/app/data/freebuff-home
-        fb_home = os.environ.get("FREEBUFF_HOME", "").strip()
-        if fb_home:
-            os.makedirs(fb_home, exist_ok=True)
-            env["HOME"] = fb_home
-        return env
+        return freebuff_tasks.freebuff_env()
 
     @staticmethod
     def _run_freebuff_login(notify, timeout: int = 300) -> str:
         """Run `freebuff login` in a pty; push any login URL/code to `notify` as soon as it appears."""
-        import pty
-        import select
-        import subprocess
-
-        ansi_re = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
-        url_re = re.compile(r"https?://[^\s\"'<>]+")
-        master_fd, slave_fd = pty.openpty()
-        try:
-            proc = subprocess.Popen(
-                ["freebuff", "login"],
-                stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
-                env=TelegramTradingBot._freebuff_env(), close_fds=True,
-            )
-        finally:
-            os.close(slave_fd)
-        text, sent_enter, sent_urls = "", False, set()
-        deadline = time.time() + timeout
-        try:
-            while time.time() < deadline:
-                r, _, _ = select.select([master_fd], [], [], 1.0)
-                if r:
-                    try:
-                        data = os.read(master_fd, 4096).decode("utf-8", errors="ignore")
-                    except OSError:
-                        break
-                    if not data:
-                        break
-                    text = (text + ansi_re.sub("", data))[-6000:]
-                    if "Press ENTER" in text and not sent_enter:
-                        sent_enter = True
-                        os.write(master_fd, b"\r")
-                    for u in url_re.findall(text):
-                        u = u.rstrip(".,)")
-                        if u not in sent_urls and "nodejs.org" not in u:
-                            sent_urls.add(u)
-                            notify(f"🔑 Open this link, log in, then wait here:\n{u}")
-                if proc.poll() is not None:
-                    break
-        finally:
-            try:
-                proc.terminate()
-                proc.wait(timeout=3)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-            try:
-                os.close(master_fd)
-            except OSError:
-                pass
-        tail = re.sub(r"\s+", " ", text).strip()[-500:]
-        return tail or "(no output)"
+        return freebuff_tasks.run_freebuff_login(notify, timeout=timeout)
 
     @staticmethod
     def _run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: str | None = None) -> str:
-        """Drive the freebuff TUI in a pty: wait until ready, type the task, wait until it's done, return only the reply."""
-        import codecs
-        import fcntl
-        import pty
-        import select
-        import struct
-        import subprocess
-        import termios
-
-        try:
-            import pyte  # renders the TUI like a real terminal
-        except Exception:  # pragma: no cover
-            pyte = None
-
-        COLS, ROWS = 110, 60
-        ansi_re = re.compile(r"\x1B(?:\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
-        noise_re = re.compile(r"(Downloading\.\.\.[^\r\n]*|Verifying download\.\.\.)")
-        # TUI chrome that is not part of the answer
-        chrome_re = re.compile(
-            r"(Try one of these|Explain this codebase|Find opportunities to refactor|Improve my test coverage"
-            r"|Enter a coding task|for commands|DeepSeek|/model to change|for history|for help|day streak"
-            r"|earns? XP|May use data for AI|Refer friends|Copy invite link|Learn More|Fast\s*•|High\s*·"
-            r"|working\.\.\.|Navigate to your project|Select project directory|Recent:|^\[\d\]\s|hours remaining|VPN|proxy:|We lose money|Give your friends|Invite (a|3) friend|freebuff\.com|^Ad$|custom themes)",
-            re.I,
-        )
-        env = TelegramTradingBot._freebuff_env()
-        cwd = cwd or os.getcwd()
-
-        master_fd, slave_fd = pty.openpty()
-        fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
-        try:
-            proc = subprocess.Popen(
-                ["freebuff", "--trust-agents"],
-                stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
-                env=env, cwd=cwd, close_fds=True, start_new_session=True,
-            )
-        finally:
-            os.close(slave_fd)
-
-        screen = pyte.HistoryScreen(COLS, ROWS, history=3000, ratio=0.5) if pyte else None
-        stream = pyte.Stream(screen) if pyte else None
-        decoder = codecs.getincrementaldecoder("utf-8")("ignore")
-        raw: list[str] = []
-
-        def _read(wait: float):
-            """'' = nothing yet, None = process closed, else decoded text."""
-            r, _, _ = select.select([master_fd], [], [], wait)
-            if not r:
-                return ""
-            try:
-                chunk = os.read(master_fd, 8192)
-            except OSError:
-                return None
-            if not chunk:
-                return None
-            text = decoder.decode(chunk)
-            raw.append(text)
-            if stream is not None:
-                stream.feed(text)
-            return text
-
-        def _clean_lines() -> list:
-            if screen is None:
-                clean = ansi_re.sub("", "".join(raw))
-                clean = noise_re.sub("", clean).replace("\r", "\n")
-                rows = clean.split("\n")
-            else:
-                def _row(line):
-                    return "".join(line[x].data for x in range(COLS)) if hasattr(line, "keys") else str(line)
-                rows = [_row(l) for l in screen.history.top] + list(screen.display)
-            out, prev = [], None
-            for line in rows:
-                line = line.rstrip()
-                if not line.strip(" ─│╭╮╰╯┌┐└┘├┤┬┴┼█▀▄▌▍▎▏▐ "):
-                    continue  # blank / pure box-drawing rows
-                line = line.strip(" │")
-                if chrome_re.search(line):
-                    continue
-                if line == prev:
-                    continue
-                out.append(line)
-                prev = line
-            return out
-
-        def _screen_text() -> str:
-            return "\n".join(_clean_lines()).strip()
-
-        def _needs_login() -> bool:
-            txt = ansi_re.sub("", "".join(raw))
-            return any(k in txt for k in ("Press ENTER to login", "Open this URL in your browser", "Waiting for login"))
-
-        def _needs_project() -> bool:
-            txt = " ".join(screen.display) if screen is not None else ansi_re.sub("", "".join(raw[-40:]))
-            return "Navigate to your project folder" in txt
-
-        def _busy() -> bool:
-            """freebuff shows 'working... 9m 36s  Esc' while a task runs."""
-            if screen is not None:
-                rows = list(screen.display)
-            else:
-                rows = ansi_re.sub("", "".join(raw[-30:])).splitlines()
-            return any(("working" in r.lower() and "esc" in r.lower()) or "esc to interrupt" in r.lower() for r in rows)
-
-        got_reply = False
-        TelegramTradingBot._fb_status = "exited"
-        fb_status = "pending"
-        try:
-            # Phase 1: wait until the TUI is ready for input (or startup goes quiet).
-            start = time.time()
-            last_data = start
-            while time.time() - start < 150:
-                data = _read(1.0)
-                if data is None:
-                    break
-                if data:
-                    last_data = time.time()
-                    continue
-                if proc.poll() is not None:
-                    break
-                joined = "".join(raw[-40:])
-                busy = "Downloading" in joined or "Verifying" in joined
-                if screen is not None and any("Enter a coding task" in l for l in screen.display):
-                    break
-                if _needs_login() or _needs_project():
-                    break
-                if time.time() - last_data > (12 if busy else 6) and time.time() - start > 3:
-                    break
-            if proc.poll() is not None:
-                return noise_re.sub("", ansi_re.sub("", "".join(raw))).strip()[-1500:] or "(freebuff exited early)"
-            if _needs_login():
-                return "⚠️ Freebuff isn't logged in. Send /freebuff login first."
-            if _needs_project():
-                # freebuff's folder picker: navigate to the workspace folder, then Tab to the Open button.
-                KEY_UP, KEY_DOWN = b"\x1b[A", b"\x1b[B"
-
-                def _pause(sec: float = 0.5) -> None:
-                    end = time.time() + sec
-                    while time.time() < end:
-                        if _read(0.15) is None:
-                            break
-
-                def _dump() -> str:
-                    return "\n".join(l.rstrip() for l in screen.display if l.strip())[-1500:] if screen is not None else ""
-
-                def _picker():
-                    """(shown_path, [folder names], index of highlighted row)."""
-                    shown, names, sel = "", [], 0
-                    for row in (screen.display if screen is not None else []):
-                        m = re.search(r"(📂|📁)\s*(\S+)", row)
-                        if m:
-                            if m.group(1) == "📂":
-                                sel = len(names)
-                            names.append(m.group(2))
-                            continue
-                        t = row.strip()
-                        if t.startswith("/") and "│" not in t.split()[0]:
-                            shown = t.split()[0]
-                    return shown, names, sel
-
-                target = cwd.rstrip("/")
-                opened = False
-                tried, tried_names = 0, []
-                # 1) "Recent: [1] <path>" shortcut: press its number when it is exactly our workspace
-                for row in (screen.display if screen is not None else []):
-                    m = re.search(r"\[(\d)\]\s+(/\S+)", row)
-                    if m and m.group(2).rstrip("/") == target:
-                        os.write(master_fd, m.group(1).encode())
-                        tried_names.append("recent shortcut [" + m.group(1) + "]")
-                        _pause(3.0)
-                        break
-                opened = not _needs_project()
-                # 2) type the path into the "Select project directory..." box and press Enter
-                if not opened:
-                    os.write(master_fd, target.encode("utf-8"))
-                    _pause(0.8)
-                    os.write(master_fd, b"\r")
-                    tried_names.append("typed path")
-                    _pause(3.0)
-                    opened = not _needs_project()
-                # 3) fall back to navigating the list and pressing Open
-                for attempt in range(0 if opened else 20):
-                    shown, names, sel = _picker()
-                    shown = shown.rstrip("/")
-                    if not shown or not names:
-                        _pause(1.0)
-                        shown, names, sel = _picker()
-                        shown = shown.rstrip("/")
-                    if shown == target:
-                        # on the right folder: try ways of pressing the Open button, one per pass, until it works
-                        def _click_open() -> bool:
-                            for ri, row in enumerate(screen.display):
-                                ci = row.find("Open")
-                                if ci >= 0 and "│" in row:
-                                    x, y = ci + 3, ri + 1  # 1-based, middle of the word
-                                    os.write(master_fd, f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode())
-                                    return True
-                            return False
-
-                        strategies = [
-                            ("tab+enter", lambda: (os.write(master_fd, b"\t"), _pause(0.4), os.write(master_fd, b"\r"))),
-                            ("mouse click", _click_open),
-                            ("right+enter", lambda: (os.write(master_fd, b"\x1b[C"), _pause(0.4), os.write(master_fd, b"\r"))),
-                            ("tab,tab+enter", lambda: (os.write(master_fd, b"\t\t"), _pause(0.4), os.write(master_fd, b"\r"))),
-                            ("ctrl+o", lambda: os.write(master_fd, b"\x0f")),
-                            ("o", lambda: os.write(master_fd, b"o")),
-                        ]
-                        if tried >= len(strategies):
-                            break
-                        name, act = strategies[tried]
-                        tried += 1
-                        tried_names.append(name)
-                        act()
-                        _pause(3.0)
-                        if not _needs_project():
-                            opened = True
-                            break
-                        # a strategy may have moved us (e.g. Enter on a list row): the loop re-reads the picker
-                        continue
-                    if target.startswith(shown + "/") and shown:
-                        want = target[len(shown):].lstrip("/").split("/")[0]
-                    else:
-                        want = ".."  # wrong place: climb out
-                    if want not in names:
-                        return ("⚠️ Freebuff's folder picker is at " + (shown or "?") + " and I can't find '" + want +
-                                "' to get to the workspace, so I stopped.\n\n[screen]\n" + _dump())
-                    delta = names.index(want) - sel
-                    for _ in range(abs(delta)):
-                        os.write(master_fd, KEY_DOWN if delta > 0 else KEY_UP)
-                        _pause(0.2)
-                    os.write(master_fd, b"\r")  # enter the highlighted folder
-                    _pause(1.0)
-                if not opened:
-                    return ("⚠️ Couldn't get freebuff's folder picker to open the workspace, so I stopped. Tried: "
-                            + ", ".join(tried_names or ["nothing"]) + "\n\n[screen]\n" + _dump())
-                # wait for the normal prompt box to appear
-                end = time.time() + 40
-                while time.time() < end:
-                    _read(1.0)
-                    if screen is not None and any("Enter a coding task" in l for l in screen.display):
-                        break
-
-            if screen is not None and _needs_project():
-                return ("⚠️ Freebuff's folder picker is still open, so your task was not sent.\n\n[screen]\n"
-                        + "\n".join(l.rstrip() for l in screen.display if l.strip())[-1500:])
-
-            # Phase 2: type the task, confirm it landed in the input box, then Enter (separate keystroke).
-            time.sleep(1.0)
-            baseline = set(_clean_lines())
-            one_line = prompt.replace("\r", " ").replace("\n", " ").strip()
-            probe = one_line[:20]
-
-            def _on_screen() -> bool:
-                if screen is not None:
-                    return any(probe in l for l in screen.display)
-                return probe in ansi_re.sub("", "".join(raw[-60:]))
-
-            def _drain(sec: float) -> None:
-                end = time.time() + sec
-                while time.time() < end:
-                    if _read(0.3) is None:
-                        break
-
-            os.write(master_fd, one_line.encode("utf-8"))
-            _drain(1.5)
-            if not _on_screen():  # typed text not visible yet - give it a bit more
-                _drain(2.0)
-            os.write(master_fd, b"\r")
-            t0 = time.time()
-            deadline = (t0 + timeout) if timeout else float("inf")  # no time limit unless one is passed
-            last_data = t0
-            last_ping = t0
-            got_reply = False
-            retries = 0
-            last_sig, last_change = None, t0
-            last_busy, seen_busy = t0, False
-            while time.time() < deadline:
-                if freebuff_tasks.STOP.is_set():
-                    fb_status = "stopped"
-                    break
-                data = _read(1.0)
-                if data is None:
-                    break
-                if data:
-                    last_data = time.time()
-                    sig = hash(tuple(_clean_lines()))
-                    if sig != last_sig:
-                        last_sig, last_change = sig, time.time()
-                    if not got_reply:
-                        fresh = [l for l in _clean_lines()
-                                 if l not in baseline and probe not in l and len(l) > 3]
-                        if fresh:
-                            got_reply = True
-                else:
-                    idle = time.time() - last_data
-                    if got_reply and not _busy() and idle > 20 and time.time() - last_busy > 20:
-                        break  # freebuff finished (status line gone) and the screen is quiet
-                    if not got_reply and idle > 20 and not _busy():
-                        if retries >= 3 or time.time() - t0 > 120:
-                            break
-                        retries += 1
-                        if not _on_screen():
-                            os.write(master_fd, one_line.encode("utf-8"))
-                            _drain(1.5)
-                        os.write(master_fd, b"\r")
-                        last_data = time.time()
-                # spinners keep the screen "busy": finish when the *content* stopped changing
-                if _busy():
-                    last_busy = time.time()
-                    got_reply = True  # status line showing = task is running
-                elif got_reply and not seen_busy and time.time() - last_change > 60:
-                    break  # never saw a status line: fall back to 60s of unchanged content
-                if _busy():
-                    seen_busy = True
-                elif got_reply and seen_busy and time.time() - last_busy > 20 and time.time() - last_change > 20:
-                    break
-                # progress updates: when something new appeared (every 45s), else a heartbeat every 5 min
-                now_t = time.time()
-                if notify and now_t - last_ping > 45:
-                    changed_since = last_change > last_ping
-                    if changed_since or now_t - last_ping > 300:
-                        elapsed = int(now_t - t0)
-                        head = f"⏳ Freebuff working ({elapsed // 60}m {elapsed % 60:02d}s)"
-                        last_ping = now_t
-                        try:
-                            tail = "\n".join(_clean_lines()[-8:])[-700:]
-                            notify(head + ("\n" + tail if tail and changed_since else "\nno new output yet"))
-                        except Exception:
-                            pass
-                if proc.poll() is not None:
-                    break
-            else:
-                fb_status = "timeout"
-            if fb_status == "pending":
-                fb_status = "done" if got_reply else ("exited" if proc.poll() is not None else "no_reply")
-            TelegramTradingBot._fb_status = fb_status
-        finally:
-            try:
-                os.killpg(proc.pid, 15)
-            except Exception:
-                pass
-            try:
-                proc.terminate()
-                proc.wait(timeout=3)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-            try:
-                os.close(master_fd)
-            except OSError:
-                pass
-        if screen is not None and "Navigate to your project folder" in " ".join(screen.display):
-            TelegramTradingBot._fb_status = "no_reply"
-            return ("⚠️ Freebuff ended on its folder picker, so the task never ran.\n\n[screen]\n"
-                    + "\n".join(l.rstrip() for l in screen.display if l.strip())[-1500:])
-        lines = _clean_lines()
-        # drop the echoed task line(s) so the reply starts at the answer
-        head = prompt.strip()[:40]
-        lines = [l for l in lines if not (head and head in l)]
-        out = "\n".join(lines).strip()
-        if (not got_reply or os.environ.get("FREEBUFF_DEBUG") == "1") and screen is not None:
-            dump = "\n".join(l.rstrip() for l in screen.display if l.strip())
-            out = (out + "\n\n[raw screen]\n" + dump).strip()
-        if pyte is None:
-            out = "(pyte missing - install it for clean output)\n" + out
-        return out[-12000:] if out else "(No output from freebuff)"
+        """Drive the freebuff TUI in a pty: wait until ready, type the task, wait until done, return the reply."""
+        out, status = freebuff_tasks.run_freebuff_pty(prompt, timeout=timeout, notify=notify, cwd=cwd)
+        TelegramTradingBot._fb_status = status
+        return out
 
     async def _cmd_freebuff(self, update, context) -> None:
         if not file_push.is_authorized(update):
@@ -1747,8 +1430,11 @@ class TelegramTradingBot:
             return
         prompt = " ".join(context.args or []).strip()
         if not prompt:
-            await update.message.reply_text("Usage: /freebuff <question or task>")
+            await update.message.reply_text(
+                "Usage: /freebuff <question or task>\n"
+                "Subcommands: /freebuff login | status | stop | resume | reset | logout")
             return
+        _home = self._freebuff_env().get("HOME", "")
         if prompt.lower() == "login":
             loop = asyncio.get_running_loop()
 
@@ -1759,9 +1445,9 @@ class TelegramTradingBot:
             try:
                 tail = await asyncio.to_thread(self._run_freebuff_login, _notify)
                 await update.message.reply_text(f"<pre>{_html.escape(tail)}</pre>", parse_mode="HTML")
-                _home = self._freebuff_env().get("HOME", "")
                 await asyncio.to_thread(freebuff_tasks.backup_login, _home)
-                saved = freebuff_tasks.login_files(_home) or [str(f) for f in (freebuff_tasks.store_dir() / "login-backup").rglob("*") if f.is_file()]
+                saved = (freebuff_tasks.login_files(_home)
+                         or [str(f) for f in (freebuff_tasks.store_dir() / "login-backup").rglob("*") if f.is_file()])
                 await update.message.reply_text(
                     ("🔐 Login saved (backed up to the data volume):\n" + "\n".join(f"• {f}" for f in saved[:3]) if saved
                      else "⚠️ Couldn't find a saved login file - check /freebuff status after a run.")
@@ -1780,10 +1466,21 @@ class TelegramTradingBot:
                 await update.message.reply_text("Freebuff isn't running.")
             return
         if sub in ("status", "plan"):
-            txt = freebuff_tasks.volume_line() + "\n" + seed_data.status_line() + "\n\n" + freebuff_tasks.read_tasks()
+            login_txt = "🔐 Freebuff login: saved ✓" if freebuff_tasks.is_logged_in(_home) else "🔐 Freebuff login: not saved (send /freebuff login)"
+            txt = (login_txt + "\n" + freebuff_tasks.volume_line() + "\n" + seed_data.status_line() + "\n\n"
+                   + freebuff_tasks.read_tasks())
             await update.message.reply_text(f"<pre>{_html.escape(txt[-3800:])}</pre>", parse_mode="HTML")
             return
-        if sub == "clear":
+        if sub in ("logout", "signout"):
+            if getattr(self, "_freebuff_busy", False):
+                await update.message.reply_text("Stop it first: /freebuff stop")
+                return
+            removed = await asyncio.to_thread(freebuff_tasks.logout, _home)
+            await update.message.reply_text(
+                ("🗑 Removed saved freebuff login:\n" + "\n".join(f"• {r}" for r in removed[:5])) if removed
+                else "No saved freebuff login found.")
+            return
+        if sub in ("clear", "reset"):
             if getattr(self, "_freebuff_busy", False):
                 await update.message.reply_text("Stop it first: /freebuff stop")
                 return
@@ -1858,7 +1555,6 @@ class TelegramTradingBot:
             asyncio.run_coroutine_threadsafe(update.message.reply_text(msg), loop)
 
         async def _job() -> None:
-            self._freebuff_busy = True
             try:
                 out = await asyncio.to_thread(
                     self._run_freebuff_pty, task, None, _ping, str(ws) if edit_mode else None)
@@ -1866,13 +1562,15 @@ class TelegramTradingBot:
                 for chunk in chunks[-3:]:
                     await update.message.reply_text(f"<pre>{_html.escape(chunk)}</pre>", parse_mode="HTML")
                 status = getattr(TelegramTradingBot, "_fb_status", "done")
-                await asyncio.to_thread(freebuff_tasks.collect_from_workspace, ws) if edit_mode else None
                 if edit_mode:
+                    await asyncio.to_thread(freebuff_tasks.collect_from_workspace, ws)
                     await asyncio.to_thread(_snap)
                 freebuff_tasks.finish(status, "\n".join(out.splitlines()[-25:]))
-                if status in ("timeout", "stopped", "no_reply"):
+                if status in ("timeout", "stopped", "no_reply", "exited"):
                     await update.message.reply_text(
-                        {"timeout": "⏱ Timed out", "stopped": "🛑 Stopped", "no_reply": "⚠️ No reply from freebuff"}[status]
+                        {"timeout": "⏱ Timed out", "stopped": "🛑 Stopped",
+                         "no_reply": "⚠️ No reply from freebuff",
+                         "exited": "⚠️ Freebuff exited before finishing"}[status]
                         + " - plan, progress and edits are saved. Send /freebuff resume to continue (survives redeploys).")
                 if edit_mode:
                     fb_dir = ws / ".freebuff"
@@ -1894,6 +1592,7 @@ class TelegramTradingBot:
                     else:
                         await update.message.reply_text("ℹ️ Freebuff didn't change any files.")
             except FileNotFoundError:
+                freebuff_tasks.finish("error", "freebuff not found")
                 await update.message.reply_text(
                     "⚠️ freebuff not found. Rebuild/redeploy (Dockerfile installs it) or install via /sh.")
             except Exception as exc:
@@ -1905,11 +1604,12 @@ class TelegramTradingBot:
             finally:
                 self._freebuff_busy = False
                 try:
-                    freebuff_tasks.backup_login(os.environ.get("FREEBUFF_HOME", "").strip())
+                    freebuff_tasks.backup_login(freebuff_tasks.freebuff_home())
                 except Exception:
                     pass
 
         # run in the background so the bot keeps taking other commands meanwhile
+        self._freebuff_busy = True
         task_ref = asyncio.create_task(_job())
         self._bg_tasks = getattr(self, "_bg_tasks", set())
         self._bg_tasks.add(task_ref)
@@ -2070,59 +1770,15 @@ class TelegramTradingBot:
                     InlineKeyboardButton("🪙 Choose Instrument", callback_data="menu:instruments"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: EMA", callback_data="stratmode:ema_cross_sma_filter"),
-                    InlineKeyboardButton("Mode: Supertrend", callback_data="stratmode:supertrend_flip_sma_filter"),
+                    InlineKeyboardButton("🔱 FVG Reclaim", callback_data="stratmode:ronin_fvg_reclaim"),
+                    InlineKeyboardButton("🔱 Range CHoCH", callback_data="stratmode:ronin_range_choch"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: EMA+RSI", callback_data="stratmode:ema_rsi_momentum"),
-                    InlineKeyboardButton("Mode: EMA Retest", callback_data="stratmode:ema_retest_continuation"),
+                    InlineKeyboardButton("🔱 CHoCH Fast", callback_data="stratmode:ronin_range_choch_fast"),
+                    InlineKeyboardButton("🔱 CHoCH Slow", callback_data="stratmode:ronin_range_choch_slow"),
                 ],
                 [
-                    InlineKeyboardButton("Mode: Breakout", callback_data="stratmode:breakout_sma_momentum"),
-                    InlineKeyboardButton("Mode: 🔪 Sweep", callback_data="stratmode:liquidity_sweep_reversal"),
-                ],
-                [
-                    InlineKeyboardButton("Mode: 🧱 OrderBlock", callback_data="stratmode:order_block_reversal"),
-                    InlineKeyboardButton("Mode: 🌊 Bollinger", callback_data="stratmode:bollinger_mean_revert"),
-                ],
-                [
-                    InlineKeyboardButton("Mode: ⚡ MACD", callback_data="stratmode:macd_trend_pullback"),
-                    InlineKeyboardButton("Mode: 🚀 Donchian", callback_data="stratmode:donchian_breakout"),
-                ],
-                [
-                    InlineKeyboardButton("Mode: 📍 VWAP", callback_data="stratmode:vwap_reversion"),
-                    InlineKeyboardButton("Mode: 🔄 Engulfing", callback_data="stratmode:engulfing_reversal"),
-                ],
-                [
-                    InlineKeyboardButton("Mode: 🎯 RSI2", callback_data="stratmode:rsi2_reversion"),
-                    InlineKeyboardButton("Mode: 🎯 CumRSI2", callback_data="stratmode:cum_rsi2_reversion"),
-                ],
-                [
-                    InlineKeyboardButton("Mode: 7️⃣ Double-7", callback_data="stratmode:double_seven_reversion"),
-                    InlineKeyboardButton("Mode: 📉 Williams %R", callback_data="stratmode:williams_r_reversion"),
-                ],
-                [
-                    InlineKeyboardButton("Mode: 🔻 3-Bar", callback_data="stratmode:three_bar_pullback"),
-                ],
-                [
-                    InlineKeyboardButton("Mode: 🧱 Call Wall", callback_data="stratmode:call_wall_rejection"),
-                    InlineKeyboardButton("Mode: 🛡 Put Wall", callback_data="stratmode:put_wall_bounce"),
-                ],
-                [
-                    InlineKeyboardButton("Mode: 💥 GEX Break", callback_data="stratmode:gex_wall_breakout"),
-                    InlineKeyboardButton("Mode: 🧲 Γ Flip", callback_data="stratmode:gamma_flip_regime"),
-                ],
-                [
-                    InlineKeyboardButton("Mode: 📏 IV Fade", callback_data="stratmode:iv_wall_fade"),
-                    InlineKeyboardButton("Mode: 📦 Value Area", callback_data="stratmode:value_area_reentry"),
-                ],
-                [
-                    InlineKeyboardButton("Mode: 🎯 POC", callback_data="stratmode:poc_magnet"),
-                    InlineKeyboardButton("Mode: 🌊 Δ Diverge", callback_data="stratmode:orderflow_delta_divergence"),
-                ],
-                [
-                    InlineKeyboardButton("Mode: 📶 Imbalance", callback_data="stratmode:orderflow_stacked_imbalance"),
-                    InlineKeyboardButton("Mode: 👑 Confluence", callback_data="stratmode:confluence_master"),
+                    InlineKeyboardButton("🔱 CHoCH Tight", callback_data="stratmode:ronin_range_choch_tight"),
                 ],
                 [
                     InlineKeyboardButton("TF 1s", callback_data="tf:1"),
@@ -2182,87 +1838,38 @@ class TelegramTradingBot:
     def _presets_menu_markup() -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton("EMA Scalp 5/10", callback_data="preset:ema_scalp_5_10")],
-                [InlineKeyboardButton("Supertrend Classic", callback_data="preset:supertrend_classic")],
-                [InlineKeyboardButton("EMA + RSI Momentum", callback_data="preset:ema_rsi_momentum")],
-                [InlineKeyboardButton("EMA Retest HF", callback_data="preset:ema_retest_hf")],
-                [InlineKeyboardButton("Breakout Momentum HF", callback_data="preset:breakout_momentum_hf")],
+                [InlineKeyboardButton("🔱 Ronin FVG Sweep Reclaim", callback_data="preset:ronin_fvg_reclaim")],
+                [InlineKeyboardButton("🔱 Ronin Range Sweep CHoCH", callback_data="preset:ronin_range_choch")],
+                [InlineKeyboardButton("🔱 Ronin CHoCH · Fast (5)", callback_data="preset:ronin_range_choch_fast")],
+                [InlineKeyboardButton("🔱 Ronin CHoCH · Slow (13)", callback_data="preset:ronin_range_choch_slow")],
+                [InlineKeyboardButton("🔱 Ronin CHoCH · Tight (0 buffer)", callback_data="preset:ronin_range_choch_tight")],
                 [InlineKeyboardButton("🧠 More: Premium Setups", callback_data="menu:setups")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")],
             ]
         )
+
     @staticmethod
     def _setups_menu_markup() -> InlineKeyboardMarkup:
-        """Premium trade setups: SMC, mean reversion, breakouts."""
+        """Code of Honor winners from the 11,139-variant research (net of fees)."""
         return InlineKeyboardMarkup(
             [
                 [InlineKeyboardButton("⚡ AllOut", callback_data="allout:menu")],
-                [InlineKeyboardButton("Micro-Range", callback_data="stratmode:rapid_fire_sar"),
-                 InlineKeyboardButton("Trend Pullback", callback_data="stratmode:rapid_fire_pullback")],
-                [InlineKeyboardButton("VWAP + Gamma", callback_data="stratmode:vwap_gamma_fade"),
-                 InlineKeyboardButton("Opening Range", callback_data="stratmode:orb_ma_trend")],
-                [InlineKeyboardButton(
-                    "🔪 Liquidity Sweep + Reversal (SMC)",
-                    callback_data="preset:liquidity_sweep_reversal",
-                )],
-                [InlineKeyboardButton(
-                    "🧱 Order Block Continuation (SMC)",
-                    callback_data="preset:order_block_reversal",
-                )],
-                [InlineKeyboardButton(
-                    "🌊 Bollinger Mean Reversion",
-                    callback_data="preset:bollinger_mean_revert",
-                )],
-                [InlineKeyboardButton(
-                    "⚡ MACD Trend Pullback",
-                    callback_data="preset:macd_trend_pullback",
-                )],
-                [InlineKeyboardButton(
-                    "🚀 Donchian Breakout",
-                    callback_data="preset:donchian_breakout",
-                )],
-                [InlineKeyboardButton(
-                    "📍 VWAP Reversion",
-                    callback_data="preset:vwap_reversion",
-                )],
-                [InlineKeyboardButton(
-                    "🔄 Engulfing Reversal",
-                    callback_data="preset:engulfing_reversal",
-                )],
-                [InlineKeyboardButton("🎯 RSI(2) Reversion", callback_data="preset:rsi2_reversion")],
-                [InlineKeyboardButton("🎯 Cumulative RSI(2)", callback_data="preset:cum_rsi2_reversion")],
-                [InlineKeyboardButton("7️⃣ Double-7 Reversion", callback_data="preset:double_seven_reversion")],
-                [InlineKeyboardButton("📉 Williams %R Reversion", callback_data="preset:williams_r_reversion")],
-                [InlineKeyboardButton("🔻 3-Bar Pullback", callback_data="preset:three_bar_pullback")],
-                [InlineKeyboardButton("🧲 Options · Levels · Order Flow ➡️", callback_data="menu:setups2")],
+                [InlineKeyboardButton("🔱 FVG Sweep Reclaim", callback_data="preset:ronin_fvg_reclaim")],
+                [InlineKeyboardButton("🔱 Range Sweep CHoCH", callback_data="preset:ronin_range_choch")],
+                [InlineKeyboardButton("🔱 Range Sweep CHoCH · Fast (5)", callback_data="preset:ronin_range_choch_fast")],
+                [InlineKeyboardButton("🔱 Range Sweep CHoCH · Slow (13)", callback_data="preset:ronin_range_choch_slow")],
+                [InlineKeyboardButton("🔱 Range Sweep CHoCH · Tight", callback_data="preset:ronin_range_choch_tight")],
+                [InlineKeyboardButton("⚙️ Risk & Timeframe", callback_data="menu:risk")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")],
             ]
         )
 
     @staticmethod
     def _setups2_menu_markup() -> InlineKeyboardMarkup:
-        """Options-level / volume-profile / order-flow setups."""
+        """Key-level helper menu (legacy options modes were removed as money drainers)."""
         return InlineKeyboardMarkup(
             [
                 [InlineKeyboardButton("📐 Key Levels (set GEX / IV walls)", callback_data="menu:levels")],
-                [InlineKeyboardButton("👑 Confluence Master", callback_data="preset:confluence_master")],
-                [
-                    InlineKeyboardButton("🧱 Call Wall", callback_data="preset:call_wall_rejection"),
-                    InlineKeyboardButton("🛡 Put Wall", callback_data="preset:put_wall_bounce"),
-                ],
-                [
-                    InlineKeyboardButton("💥 GEX Breakout", callback_data="preset:gex_wall_breakout"),
-                    InlineKeyboardButton("🧲 Gamma Flip", callback_data="preset:gamma_flip_regime"),
-                ],
-                [InlineKeyboardButton("📏 IV Wall Fade", callback_data="preset:iv_wall_fade")],
-                [
-                    InlineKeyboardButton("📦 Value Area 80%", callback_data="preset:value_area_reentry"),
-                    InlineKeyboardButton("🎯 POC Magnet", callback_data="preset:poc_magnet"),
-                ],
-                [
-                    InlineKeyboardButton("🌊 Delta Divergence", callback_data="preset:orderflow_delta_divergence"),
-                    InlineKeyboardButton("📶 Stacked Imbalance", callback_data="preset:orderflow_stacked_imbalance"),
-                ],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu:setups")],
             ]
         )
@@ -2288,12 +1895,14 @@ class TelegramTradingBot:
             f"🛡 Put wall: {lv(strategy.gex_put_wall)}\n"
             f"🧲 Gamma flip: {lv(strategy.gex_flip)}\n"
             f"📏 IV upper: {lv(strategy.iv_upper)}\n"
-            f"📏 IV lower: {lv(strategy.iv_lower)}\n\n"
+            f"📏 IV lower: {lv(strategy.iv_lower)}\n"
+            f"🔱 HTF POI zone: {lv(getattr(strategy, 'htf_zone', 0.0))}\n\n"
             f"Proximity tolerance: <code>{strategy.level_tolerance_pct}%</code> of price\n"
             f"Profile lookback: <code>{strategy.profile_lookback}</code> bars  ·  "
             f"Delta lookback: <code>{strategy.delta_lookback}</code> bars\n\n"
             "Set from your options-data tool (SpotGamma, Barchart, TradingView, Deribit...):\n"
             "<code>/setlevels call=5400 put=5200 flip=5300 ivhi=5450 ivlo=5180</code>\n"
+            "HTF POI for Ronin Trinity: <code>/setlevels htf=5350</code>\n"
             "Optional: <code>tol=0.05 profile=300 delta=20</code>\n"
             "Remove one: <code>/setlevels call=off</code>  ·  Reset all: <code>/setlevels clear</code>\n\n"
             "⚠️ <i>Walls move daily - refresh them each session. Stale levels = bad trades.</i>"
@@ -2583,6 +2192,15 @@ class TelegramTradingBot:
                 0.0,
                 float(preset["trailing_lock_in_points"]),
             )
+        for key in ("max_trades_per_day", "loss_streak_pause", "loss_streak_pause_minutes"):
+            if key in preset:
+                setattr(strategy, key, max(0, int(preset[key])))
+        for key in ("risk_mode", "daily_loss_mode", "daily_target_mode"):
+            if key in preset:
+                setattr(strategy, key, str(preset[key]))
+        for key in ("risk_value", "daily_loss_value", "daily_target_value", "max_daily_loss"):
+            if key in preset:
+                setattr(strategy, key, max(0.0, float(preset[key])))
 
     @staticmethod
     def _apply_trailing_preset(strategy: Any, preset: dict[str, float]) -> None:
@@ -3824,7 +3442,7 @@ class TelegramTradingBot:
         user_id = update.effective_user.id
         config = self._get_or_create_config(user_id)
         strategy = config.strategy
-        level_fields = ("gex_call_wall", "gex_put_wall", "gex_flip", "iv_upper", "iv_lower")
+        level_fields = ("gex_call_wall", "gex_put_wall", "gex_flip", "iv_upper", "iv_lower", "htf_zone")
         problems: list[str] = []
 
         if context.args and context.args[0].lower() in {"clear", "reset", "off"}:
@@ -3967,10 +3585,22 @@ class TelegramTradingBot:
                 n = int(args[1])
                 if n < 0:
                     raise ValueError
-                setattr(st, "max_trades_per_session" if args[0] == "trades" else "cooldown_seconds", n)
+                if args[0] == "trades":
+                    st.max_trades_per_session = n
+                    st.max_trades_per_day = n
+                else:
+                    st.cooldown_seconds = n
             elif args and args[0] == "daily":
                 mode, val = parse(args[1:])
                 st.daily_loss_mode, st.daily_loss_value = mode, val
+            elif args and args[0] == "target":
+                if len(args) >= 2 and args[1] in ("off", "none"):
+                    st.daily_target_mode, st.daily_target_value = "off", 0.0
+                else:
+                    mode, val = parse(args[1:])
+                    if mode in ("auto", "legacy"):
+                        raise ValueError
+                    st.daily_target_mode, st.daily_target_value = mode, val
             elif args:
                 mode, val = parse(args)
                 if mode == "legacy":
@@ -3981,29 +3611,41 @@ class TelegramTradingBot:
         except (ValueError, IndexError):
             await update.message.reply_text(
                 "Usage:\n/risk auto\n/risk usd 25  (risk $25 per trade)\n/risk pct 1.5  (1.5% of equity per trade)\n"
-                "/risk daily usd 100 | pct 3 | auto | off\n/risk trades 20  (0 = no limit)\n/risk cooldown 30  (seconds)")
+                "/risk daily usd 100 | pct 3 | auto | off\n/risk target usd 500 | pct 2 | off  (stop for the day when hit)\n"
+                "/risk trades 20  (0 = no limit)\n/risk cooldown 30  (seconds)")
             return
 
         def desc(mode: str, val: float, auto: str) -> str:
             return {"usd": f"${val:,.2f}", "pct": f"{val:g}% of equity", "auto": auto}.get(mode, "legacy/off")
+        target_desc = (desc(st.daily_target_mode, st.daily_target_value, 'off')
+                       if getattr(st, 'daily_target_mode', 'off') in ('usd', 'pct') else 'off')
         await update.message.reply_text(
             f"Per trade: {desc(st.risk_mode, st.risk_value, 'auto (1% of equity, halves after heavy losses)')}\n"
             f"Daily loss: {desc(st.daily_loss_mode, st.daily_loss_value, 'auto (3% of equity)') if st.daily_loss_mode != 'legacy' else (f'${st.max_daily_loss:,.2f}' if st.max_daily_loss else 'none')}\n"
+            f"Daily target: {target_desc}\n"
             f"Max trades: {st.max_trades_per_session or 'no limit'} · Cooldown: {st.cooldown_seconds}s\n"
             "Sizing uses live equity; quantity is capped by free margin.\n"
             "A running AllOut picks this up on its next entry - no restart needed.")
 
     async def _settargets(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if len(context.args) != 2:
-            await update.message.reply_text("Usage: /settargets <slPoints> <tpPoints>\nExample: /settargets 10 20")
-            return
-
-        try:
-            sl_pts = float(context.args[0])
-            tp_pts = float(context.args[1])
-        except ValueError:
+        args = [str(a).strip().lower() for a in (context.args or [])]
+        if len(args) == 1 and args[0] in {"auto", "strategy", "model", "reset"}:
+            sl_pts = tp_pts = 0.0
+        elif len(args) == 2:
+            try:
+                sl_pts = float(args[0])
+                tp_pts = float(args[1])
+            except ValueError:
+                await update.message.reply_text(
+                    "Target values must be numeric points, e.g. /settargets 10 20"
+                )
+                return
+        else:
             await update.message.reply_text(
-                "Target values must be numeric points, e.g. /settargets 10 20"
+                "Usage: /settargets <slPoints> <tpPoints>\n"
+                "Example: /settargets 10 20\n"
+                "Use 0 to let the strategy choose that level, or /settargets auto for both.\n"
+                "Your values override the strategy's own stop/target when above 0."
             )
             return
         if sl_pts < 0 or tp_pts < 0:
@@ -4016,9 +3658,11 @@ class TelegramTradingBot:
         config.strategy.take_profit_points = tp_pts
         self._store.save_user_config(user_id, config)
 
+        sl_txt = f"{sl_pts:.1f}pts" if sl_pts > 0 else "strategy stop"
+        tp_txt = f"{tp_pts:.1f}pts" if tp_pts > 0 else "strategy target"
         await update.message.reply_text(
-            f"Targets updated: SL={config.strategy.stop_loss_points:.1f}pts / "
-            f"TP={config.strategy.take_profit_points:.1f}pts."
+            f"Targets updated: SL={sl_txt} / TP={tp_txt}.\n"
+            "These now override the strategy's own levels (0 = strategy chooses)."
         )
 
     async def _settrailing(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -4262,8 +3906,8 @@ class TelegramTradingBot:
             row("Cooldown", f"{st.cooldown_seconds}s"),
             "",
             "🛡 <b>Exits</b>",
-            row("Stop loss", f"{st.stop_loss_points:.1f} pts"),
-            row("Take profit", f"{st.take_profit_points:.1f} pts"),
+            row("Stop loss", f"{st.stop_loss_points:.1f} pts" if st.stop_loss_points > 0 else "strategy stop"),
+            row("Take profit", f"{st.take_profit_points:.1f} pts" if st.take_profit_points > 0 else "strategy target"),
             row("Trailing stop", f"{st.trailing_stop_points:.1f} pts"),
             row("Trail activation", f"{st.trailing_activation_points:.1f} pts"),
             row("Trail lock-in", f"{st.trailing_lock_in_points:.1f} pts"),

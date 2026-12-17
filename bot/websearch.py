@@ -81,18 +81,27 @@ async def read_url_markdown(url: str, max_chars: int = 16000) -> str:
 
 
 async def web_search(query: str, max_results: int = 5) -> List[Dict[str, Any]]:
+    """Async search. Uses Tavily when a key is set, else falls back to the free DuckDuckGo reader."""
     tavily_key = os.getenv("TAVILY_API_KEY", "").strip()
-    if not tavily_key:
-        raise RuntimeError("TAVILY_API_KEY is not configured.")
-    payload = {
-        "api_key": tavily_key,
-        "query": query,
-        "search_depth": "advanced",
-        "max_results": max_results,
-        "include_answer": True,
-    }
-    async with httpx.AsyncClient(timeout=25.0) as client:
-        resp = await client.post("https://api.tavily.com/search", json=payload)
-        resp.raise_for_status()
-        data = resp.json()
-        return data.get("results", [])
+    if tavily_key:
+        payload = {
+            "api_key": tavily_key,
+            "query": query,
+            "search_depth": "advanced",
+            "max_results": max_results,
+            "include_answer": True,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=25.0) as client:
+                resp = await client.post("https://api.tavily.com/search", json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+                return data.get("results", [])
+        except Exception as exc:  # noqa: BLE001 - fall through to the free search
+            log.warning("tavily failed (%s), using free search", type(exc).__name__)
+    import asyncio
+    try:
+        results = await asyncio.to_thread(search, query, max_results)
+    except Exception:  # noqa: BLE001
+        results = []
+    return [{"title": t, "url": u, "content": s} for t, u, s in results]

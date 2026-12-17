@@ -101,6 +101,13 @@ def _brain(brain: Any, uid: int) -> str:
     if dec:
         ago = lambda t: f"{int((time.time() - t) / 60)}m ago"  # noqa: E731
         out.append("Recent brain decisions: " + " | ".join(f"{d['kind']}: {str(d['detail'])[:90]} ({ago(d['ts'])})" for d in dec))
+    try:
+        ns = brain.neural_state(uid)
+        if ns.get("samples"):
+            out.append(f"Neural net: {ns['samples']} trades learned, hit-rate {ns.get('accuracy', 0) * 100:.0f}%, "
+                       f"loss {ns.get('loss', 0):.3f}")
+    except Exception:  # noqa: BLE001
+        pass
     return "\n".join(out)
 
 
