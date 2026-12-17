@@ -25,9 +25,9 @@ def _ts(y: int, m: int, d: int, hh: int, mm: int) -> float:
 
 
 def test_catalog_counts_and_modes():
-    assert len(STRATEGIES) == 23
-    assert len(LIBRARY_MODES) == 15
-    assert len(LEAD_MODES) == 8
+    assert len(STRATEGIES) == 36
+    assert len(LIBRARY_MODES) == 20
+    assert len(LEAD_MODES) == 16
     assert set(LIBRARY_MODES) | set(LEAD_MODES) == set(STRATEGIES)
     assert set(LIBRARY_MODES) <= set(SUPPORTED_STRATEGY_MODES)
     assert not (set(LEAD_MODES) & set(SUPPORTED_STRATEGY_MODES))

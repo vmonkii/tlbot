@@ -130,7 +130,11 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
                        asia: tuple[float, float] | None = None,
                        kz: tuple[float, float] | None = None,
                        buch: dict[int, tuple[float, float]] | None = None,
-                       rth: tuple[float, float] | None = None) -> tuple[int, float, float, str] | None:
+                       rth: tuple[float, float] | None = None,
+                       prev_rth: tuple[float, float] | None = None,
+                       premarket: tuple[float, float] | None = None,
+                       day_open: float | None = None,
+                       open10: float | None = None) -> tuple[int, float, float, str] | None:
     """Close-only live signal for the public desk strategies.
 
     The research sweeps use OHLC bars; the live bot only sees closes, so these
@@ -351,6 +355,160 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
             return _long(c - 2.0 * atr, 3.0, "Weak-close IBS long")
         return None
 
+    # ---- public trader models (close-only live approximations) ----
+    if mode == "powell_10am_po3":
+        if skip_mon or open10 is None or minute < 600 or minute >= 955:
+            return None
+        recent_hi = max(prices[-6:])
+        recent_lo = min(prices[-6:])
+        if prev <= open10 < c and recent_lo < open10:
+            return _long(recent_lo, 5.0, "Powell 10AM PO3 long: sweep below open, close back above")
+        if prev >= open10 > c and recent_hi > open10:
+            return _short(recent_hi, 5.0, "Powell 10AM PO3 short: sweep above open, close back below")
+        return None
+
+    if mode == "powell_rejection_block":
+        if skip_mon or not (570 <= minute < 720) or len(prices) < 12:
+            return None
+        swing_lo = min(prices[-11:-1])
+        swing_hi = max(prices[-11:-1])
+        if min(prices[-3:-1]) < swing_lo and c > swing_lo and c > prev:
+            return _long(min(prices[-3:]) - 0.1 * atr, 5.0, "Powell rejection block long")
+        if max(prices[-3:-1]) > swing_hi and c < swing_hi and c < prev:
+            return _short(max(prices[-3:]) + 0.1 * atr, 5.0, "Powell rejection block short")
+        return None
+
+    if mode == "doyle_supply_demand":
+        e200 = _ema(200)
+        if e200 is None or len(prices) < 22:
+            return None
+        prior_lo = min(prices[-21:-2])
+        prior_hi = max(prices[-21:-2])
+        if c > e200 and min(prices[-3:]) < prior_lo and c > prior_lo and c > prev:
+            return _long(min(prices[-4:]) - 0.1 * atr, 3.0, "Doyle S&D demand tap long")
+        if c < e200 and max(prices[-3:]) > prior_hi and c < prior_hi and c < prev:
+            return _short(max(prices[-4:]) + 0.1 * atr, 3.0, "Doyle S&D supply tap short")
+        return None
+
+    if mode == "doyle_mmxm":
+        e200 = _ema(200)
+        e20 = _ema(20)
+        if e200 is None or e20 is None:
+            return None
+        if c > e200 and prev <= e20 < c:
+            return _long(min(prices[-6:]) - 0.1 * atr, 2.0, "Doyle MMXM trend retest long")
+        if c < e200 and prev >= e20 > c:
+            return _short(max(prices[-6:]) + 0.1 * atr, 2.0, "Doyle MMXM trend retest short")
+        return None
+
+    if mode == "pb_patty_swing":
+        if premarket is None or skip_mon or not (570 <= minute < 630):
+            return None
+        pm_hi, pm_lo = premarket
+        if prev < pm_lo <= c and c < pm_hi:
+            return _long(min(prices[-6:]) - 0.1 * atr, 1.5, "Patty Swing long: sweep below premarket, close back inside")
+        if prev > pm_hi >= c and c > pm_lo:
+            return _short(max(prices[-6:]) + 0.1 * atr, 1.5, "Patty Swing short: sweep above premarket, close back inside")
+        return None
+
+    if mode == "blake_mechanical_model":
+        e200 = _ema(200)
+        if e200 is None or skip_mon or not (570 <= minute < 660) or len(prices) < 42:
+            return None
+        prior_lo = min(prices[-41:-1])
+        prior_hi = max(prices[-41:-1])
+        if c > e200 and prev <= prior_lo < c:
+            return _long(min(prices[-5:]) - 0.1 * atr, 2.0, "Blake mechanical long: sweep and close back inside")
+        if c < e200 and prev >= prior_hi > c:
+            return _short(max(prices[-5:]) + 0.1 * atr, 2.0, "Blake mechanical short: sweep and close back inside")
+        return None
+
+    if mode == "aval_ote_session":
+        e200 = _ema(200)
+        if e200 is None or len(prices) < 13:
+            return None
+        hi = max(prices[-12:])
+        lo = min(prices[-12:])
+        if hi <= lo:
+            return None
+        rng = hi - lo
+        if c > e200:
+            l705 = hi - 0.705 * rng
+            l79 = hi - 0.79 * rng
+            if l79 <= c <= l705 and c > prev:
+                return _long(l79 - 0.1 * atr, 3.0, "Aval OTE long: 0.705-0.79 retrace in uptrend")
+        elif c < e200:
+            l705 = lo + 0.705 * rng
+            l79 = lo + 0.79 * rng
+            if l705 <= c <= l79 and c < prev:
+                return _short(l79 + 0.1 * atr, 3.0, "Aval OTE short: 0.705-0.79 retrace in downtrend")
+        return None
+
+    if mode == "aval_ath_pullback":
+        e20 = _ema(20)
+        if e20 is None or len(prices) < 55:
+            return None
+        hi50 = max(prices[-50:])
+        if c < hi50 and c >= hi50 * 0.98 and c > e20 and c > prev:
+            return _long(min(prices[-5:]) - 0.1 * atr, 2.0, "Aval ATH pullback long")
+        return None
+
+    if mode == "mentfx_ici":
+        e200 = _ema(200)
+        if e200 is None or len(prices) < 12:
+            return None
+        recent_hi = max(prices[-11:-1])
+        recent_lo = min(prices[-11:-1])
+        if c > e200 and prev <= recent_hi < c and min(prices[-5:-1]) < e200:
+            return _long(min(prices[-8:]) - 0.1 * atr, 3.0, "MentFX ICI long: correction then break")
+        if c < e200 and prev >= recent_lo > c and max(prices[-5:-1]) > e200:
+            return _short(max(prices[-8:]) + 0.1 * atr, 3.0, "MentFX ICI short: correction then break")
+        return None
+
+    if mode == "ntg_trendline_breakout":
+        e50 = _ema(50)
+        if e50 is None or len(prices) < 22:
+            return None
+        prior_hi = max(prices[-21:-1])
+        prior_lo = min(prices[-21:-1])
+        if c > e50 and prev <= prior_hi < c:
+            return _long(c - 1.0 * atr, 2.0, "NTG 3-touch breakout long")
+        if c < e50 and prev >= prior_lo > c:
+            return _short(c + 1.0 * atr, 2.0, "NTG 3-touch breakout short")
+        return None
+
+    if mode == "ntg_50ema_trend":
+        e50 = _ema(50)
+        if e50 is None:
+            return None
+        if prev <= e50 < c:
+            return _long(c - 1.5 * atr, 2.0, "NTG 50 EMA trend long")
+        if prev >= e50 > c:
+            return _short(c + 1.5 * atr, 2.0, "NTG 50 EMA trend short")
+        return None
+
+    if mode == "jakeryann_range_reversion":
+        if skip_mon or not (570 <= minute < 720) or len(prices) < 42:
+            return None
+        r_hi = max(prices[-41:-1])
+        r_lo = min(prices[-41:-1])
+        if prev <= r_lo < c:
+            return _long(c - 1.0 * atr, 2.0, "Jake Ryan range reversion long: failed breakdown")
+        if prev >= r_hi > c:
+            return _short(c + 1.0 * atr, 2.0, "Jake Ryan range reversion short: failed breakout")
+        return None
+
+    if mode == "andre_diaz_imbalance":
+        e200 = _ema(200)
+        e20 = _ema(20)
+        if e200 is None or e20 is None or skip_mon or not (570 <= minute < 660):
+            return None
+        if c > e200 and prev <= e20 < c:
+            return _long(min(prices[-6:]) - 0.1 * atr, 3.0, "Andre Diaz imbalance retrace long")
+        if c < e200 and prev >= e20 > c:
+            return _short(max(prices[-6:]) + 0.1 * atr, 3.0, "Andre Diaz imbalance retrace short")
+        return None
+
     return None
 
 
@@ -388,6 +546,10 @@ class ScalpStrategy:
         self._kz_high: float | None = None
         self._buch: dict[int, tuple[object, float, float]] = {}
         self._rth: tuple[object, float, float] | None = None
+        self._prev_rth: tuple[object, float, float] | None = None
+        self._premarket: tuple[object, float, float] | None = None
+        self._day_open: tuple[object, float] | None = None
+        self._open10: tuple[object, float] | None = None
 
     @staticmethod
     def _required_history(settings: StrategySettings) -> int:
@@ -669,11 +831,23 @@ class ScalpStrategy:
                     self._buch[rh] = (bd, max(cur[1], price), min(cur[2], price))
                 else:
                     self._buch[rh] = (bd, price, price)
+        if et.weekday() < 5 and 540 <= minute < 570:
+            if self._premarket and self._premarket[0] == d:
+                self._premarket = (d, max(self._premarket[1], price), min(self._premarket[2], price))
+            else:
+                self._premarket = (d, price, price)
         if et.weekday() < 5 and 570 <= minute < 960:
+            if self._rth and self._rth[0] != d:
+                self._prev_rth = self._rth
             if self._rth and self._rth[0] == d:
                 self._rth = (d, max(self._rth[1], price), min(self._rth[2], price))
             else:
                 self._rth = (d, price, price)
+            if self._day_open is None or self._day_open[0] != d:
+                self._day_open = (d, price)
+        if et.weekday() < 5 and minute >= 600:
+            if self._open10 is None or self._open10[0] != d:
+                self._open10 = (d, price)
 
     def _desk_context(self, now: float) -> dict[str, Any]:
         et = datetime.fromtimestamp(now, ZoneInfo("America/New_York"))
@@ -696,6 +870,14 @@ class ScalpStrategy:
             out["buch"] = buch
         if self._rth and self._rth[0] == d:
             out["rth"] = (self._rth[1], self._rth[2])
+        if self._prev_rth and self._prev_rth[0] != d:
+            out["prev_rth"] = (self._prev_rth[1], self._prev_rth[2])
+        if self._premarket and self._premarket[0] == d:
+            out["premarket"] = (self._premarket[1], self._premarket[2])
+        if self._day_open and self._day_open[0] == d:
+            out["day_open"] = self._day_open[1]
+        if self._open10 and self._open10[0] == d:
+            out["open10"] = self._open10[1]
         return out
 
     def update_price(self, price: float, *, event_timestamp: float | None = None) -> StrategySignal:

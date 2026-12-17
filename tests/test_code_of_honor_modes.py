@@ -77,9 +77,13 @@ def test_presets_aliases_and_names_exist_for_every_winner():
             raise AssertionError(f"removed mode {old} must be rejected")
 
 
-def test_preset_applies_code_of_honor_risk_rules():
+def test_preset_applies_setup_rules_only_not_risk_amounts():
     for mode in WINNERS:
-        st = StrategySettings()
+        st = StrategySettings(
+            risk_mode="usd", risk_value=75.0, min_risk_percent=1.5, max_risk_percent=3.5,
+            daily_loss_mode="usd", daily_loss_value=200.0,
+            daily_target_mode="usd", daily_target_value=150.0,
+        )
         TelegramTradingBot._apply_strategy_preset(st, STRATEGY_PRESETS[mode])
         assert st.strategy_mode == mode
         # structural stop / 3R target from the strategy (no manual override)
@@ -88,12 +92,22 @@ def test_preset_applies_code_of_honor_risk_rules():
         assert st.max_trades_per_day == 2
         assert st.max_trades_per_session == 2
         assert st.loss_streak_pause == 2
-        assert st.daily_loss_mode == "pct" and st.daily_loss_value == 2.0
-        assert st.daily_target_mode == "pct" and st.daily_target_value == 3.0
+        # The owner's risk amount and daily limits are untouched.
+        assert st.risk_mode == "usd" and st.risk_value == 75.0
+        assert st.min_risk_percent == 1.5 and st.max_risk_percent == 3.5
+        assert st.daily_loss_mode == "usd" and st.daily_loss_value == 200.0
+        assert st.daily_target_mode == "usd" and st.daily_target_value == 150.0
         restored = StrategySettings.from_dict(st.to_dict())
         assert restored.strategy_mode == mode
         assert restored.max_trades_per_day == 2
         assert restored.loss_streak_pause == 2
+
+
+def test_no_preset_sets_risk_amounts_or_daily_money_limits():
+    risk_keys = {"min_risk", "max_risk", "risk_mode", "risk_value",
+                 "daily_loss_mode", "daily_loss_value", "daily_target_mode", "daily_target_value"}
+    for name, preset in STRATEGY_PRESETS.items():
+        assert not (risk_keys & set(preset)), f"{name} sets risk fields"
 
 
 def test_old_saved_mode_falls_back_to_winner():

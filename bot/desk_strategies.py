@@ -477,6 +477,306 @@ _add(_s(
     status="lead",
     default_params={"side": "both", "stop_atr": 0.0},
 ))
+# ------------------------------------------------- public trader models (sweeps e/f/g)
+_add(_s(
+    "powell_10am_po3", "Powell Trades 10AM PO3 (NY Open)", "10AM Power of Three", "5m",
+    "https://www.marketframework.com/traders/powell-trades ; https://www.youtube.com/@Powelltrades ; "
+    "https://prepublish.ai/youtube-transcript/ZUXMPV_4bVY ; "
+    "https://agenticks.ca/community/powell-s-10-00-am-strategy-nq-futures-power-of-3-po3-d88fae1e",
+    [
+        "Instrument: NQ (ES for SMT check). Mark the 10:00 ET open (the 4H candle open).",
+        "Setup: let the first move after 10:00 ET be the manipulation (Judas swing). It should sweep a nearby high/low or key level.",
+        "Entry: wait for candle close(s) back through the 10:00 ET open on 1m/3m/5m. Enter at the 10:00 open retest or on the close back through it.",
+        "Stop: just beyond the manipulation wick (the high/low of the sweep).",
+        "Target: the draw on liquidity (nearest equal highs/lows, prior 4H high/low). Minimum target 1:5 R:R; exit by 15:55 ET.",
+        "Filters: skip Mondays in the tested rule; skip before red-folder news and FOMC; two losses in a day ends trading.",
+        "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+    ],
+    [
+        "Who is on the other side: breakout traders and stop runners caught by the 10:00 manipulation.",
+        "Why it should persist: the 10:00 open is a 4H open; a failed sweep and close back through it often starts the NY distribution leg.",
+        "What would kill it: choppy days that close back and forth through the open, wide spreads, and news spikes.",
+    ],
+    ["Sweep: 78 trades, 34.6% win rate, +0.421R, PF 1.66, positive on 100% of datasets (train +0.463R, test +0.327R). "
+     "5m cached data covers about 46 days. Bar-close approximation of Powell's discretionary model; Monte Carlo, walk-forward and deflated Sharpe were not run."],
+    default_params={"rr": 5.0, "skip_monday": True},
+))
+_add(_s(
+    "powell_rejection_block", "Powell Trades Rejection Block (NY AM)", "rejection block", "5m",
+    "https://www.marketframework.com/traders/powell-trades ; https://www.youtube.com/@Powelltrades ; "
+    "https://prepublish.ai/youtube-transcript/ZUXMPV_4bVY",
+    [
+        "Instrument: NQ/ES, NY AM session. Key opens: midnight, 9:30, 10:00 ET.",
+        "Setup: a wick sweeps a prior swing high/low or key open, then the candle closes back in the opposite direction (rejection block).",
+        "Entry: enter on the close back inside, or on the retest of the wick's consequent encroachment (50% of the wick).",
+        "Stop: just beyond the wick that swept the level.",
+        "Target: the next draw on liquidity; tested 5R target. Exit by 12:00 ET in the tested rule.",
+        "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+    ],
+    [
+        "Who is on the other side: stop runners and late breakout traders at the swept swing.",
+        "Why it should persist: a failed sweep that closes back inside traps breakout orders and can fuel a reversal.",
+        "What would kill it: strong trend days where every wick gets extended, and choppy ranges with no clean sweep.",
+    ],
+    ["FAILED tlbot test: 98 trades, 23.5% win rate, +0.080R, PF 1.10, train -0.033R, test +0.336R. "
+     "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days."],
+    status="lead",
+    default_params={"lookback": 10, "rr": 5.0, "level_mode": "swing", "end_min": 720},
+))
+_add(_s(
+    "doyle_supply_demand", "Doyle Exchange Supply & Demand (5m)", "supply and demand zone", "5m",
+    "https://cdn.prod.website-files.com/668852f921e36c3365b91d03/68519e7cca0e589ab5c4b06b_Doyle%20Exchange_s%20Supply%20%26%20Demand%20model.pdf ; "
+    "https://www.fxreplay.com/strategies/doyle-exchange-strategy ; https://www.youtube.com/watch?v=aD7tyzcr7Fs",
+    [
+        "Instrument: GBPJPY on 5m in London; PDF says also test NAS100, XAUUSD, ETHUSD, EURUSD in London/NY.",
+        "Bias: long only above the 200 EMA, short only below the 200 EMA.",
+        "Zone: demand = last red candle before an impulsive move up; supply = last green candle before an impulsive move down (single candle including wicks).",
+        "Setup: price wicks into the zone in line with the trend, and no candle closes inside the zone.",
+        "Entry: buy stop above the wick high of the candle that tapped demand; sell stop below the wick low of the candle that tapped supply.",
+        "Stop: local low for longs, local high for shorts.",
+        "Target: 3R or more (FVG fill or local high/low). Move stop to break-even at +1R.",
+        "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+    ],
+    [
+        "Who is on the other side: late traders chasing the impulse after the zone is tapped.",
+        "Why it should persist: unfilled institutional orders at the last opposing candle can defend the zone.",
+        "What would kill it: zones that are already tapped, strong momentum through the zone, and chop around the 200 EMA.",
+    ],
+    ["FAILED tlbot test: 319 trades, 21.0% win rate, -0.159R, PF 0.77, train -0.166R, test -0.144R. "
+     "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days. "
+     "FX Replay page says 1R target while the PDF says 3R+; the PDF rule was tested."],
+    status="lead",
+    default_params={"impulse_atr": 2.0, "rr": 3.0, "be_at_r": 1.0},
+))
+_add(_s(
+    "doyle_mmxm", "Doyle Exchange ICT MMXM Model (5m)", "market maker model", "5m",
+    "https://cdn.prod.website-files.com/668852f921e36c3365b91d03/68519f0b0da1f12828e1f43c_ICT%20MMXM%20Model.pdf ; "
+    "https://www.fxreplay.com/strategies/ict-mmxm-strategy",
+    [
+        "Instrument: MES/MNQ. 1H for bias and points of interest, 5m for entries. Entries 9:30-15:00 ET.",
+        "Bias: 1H 200 EMA. HTF POI: 1H FVG, BPR, or order block.",
+        "Setup: market-maker model near the HTF POI; wait for a lower-timeframe sweep and market-structure shift with a breaker + FVG.",
+        "Entry: retest of the breaker/FVG. Stop: local low/high.",
+        "Target: first opposing liquidity level giving 2R+ (continuation stages use 3R+).",
+        "Management: no breakeven stops in the MMXM PDF; no entry near red-folder news.",
+        "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+    ],
+    [
+        "Who is on the other side: traders fading the manipulation leg before distribution.",
+        "Why it should persist: liquidity sweeps at HTF POIs often precede the next expansion leg.",
+        "What would kill it: news spikes, missing HTF POI confluence, and choppy structure with no clear shift.",
+    ],
+    ["FAILED tlbot test: 196 trades, 42.9% win rate, +0.116R, PF 1.23, train +0.326R, test -0.362R. "
+     "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days. "
+     "MMXM is an ICT model; Doyle's S&D model is used inside it for continuation entries."],
+    status="lead",
+    default_params={"lookback": 20, "rr": 2.0, "max_per_day": 2},
+))
+_add(_s(
+    "pb_patty_swing", "PB Trading 9:30 Patty Swing (NQ)", "9:30 Patty Swing", "5m",
+    "https://www.marketframework.com/traders/pb-trading ; https://www.youtube.com/watch?v=4ft3bah5B4A ; "
+    "https://www.youtube.com/watch?v=_JZpdl4A92w",
+    [
+        "Instrument: NQ, ES for confirmation. NY morning around the 9:30 ET open; one trade a day.",
+        "Setup: pre-market accumulation in the 30 minutes before 9:30, then a 9:30 manipulation toward a key level (prior high/low, unfilled 5m/15m gap), then an inversion in the opposite direction.",
+        "Entry: inversion (displacement/close through) of a 30s or 1m FVG inside the manipulation leg; ideal is one FVG in the leg.",
+        "Stop: the full manipulation leg (beyond the manipulation extreme).",
+        "Target: the draw on liquidity (unfilled 1H/4H gap, obvious high/low). Move stop to break-even at the nearest 5m/15m gap or intermediate level.",
+        "Filter: clean manipulation leg with structure and displacement; no trade on chop days or days with many FVGs in the leg.",
+        "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+    ],
+    [
+        "Who is on the other side: breakout traders at the 9:30 open and stop runners at the key level.",
+        "Why it should persist: the open often sweeps pre-market liquidity before the real NY move.",
+        "What would kill it: one-way trend days with no inversion, and choppy opens with many gaps.",
+    ],
+    ["FAILED tlbot test: 82 trades, 37.8% win rate, -0.086R, PF 0.86, positive on 0% of datasets. "
+     "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days."],
+    status="lead",
+    default_params={"rr": 1.5, "target_mode": "rr", "end_min": 630},
+))
+_add(_s(
+    "blake_mechanical_model", "PB Blake Mechanical Model (NQ)", "mechanical ICT model", "5m",
+    "https://www.youtube.com/watch?v=n8FqECMb-9o ; https://www.youtube.com/watch?v=9O6JU5_xTd8 ; "
+    "https://www.marketframework.com/traders/pb-trading",
+    [
+        "Instrument: NQ, ES for SMT. Session 9:30-11:00 ET; max 1-2 trades a day.",
+        "Bias: daily/4H/1H FVG respect and the draw on liquidity; 1H 200 EMA as a simple trend filter.",
+        "Key level: unmitigated 5m+ FVG, intermediate high/low inside a gap, CISD, or rejection block.",
+        "Entry: wait for the highest-timeframe inversion (IFVG) inside the manipulation leg; enter on the body close through the IFVG.",
+        "Stop: swing low/high (or body/FVG/order block).",
+        "Target: 1R to 1.5R at the nearest liquidity; break-even at filled gaps or once 1R is hit.",
+        "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+    ],
+    [
+        "Who is on the other side: traders entering on the first break of the key level.",
+        "Why it should persist: inversion of a key level traps early breakout orders and can start distribution.",
+        "What would kill it: slow grind days with no displacement, and entries after 11:00 ET.",
+    ],
+    ["FAILED tlbot test: 162 trades, 34.0% win rate, -0.021R, PF 0.97, train -0.085R, test +0.117R. "
+     "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days."],
+    status="lead",
+    default_params={"lookback": 40, "rr": 2.0, "max_per_day": 2, "bias": "off"},
+))
+_add(_s(
+    "aval_ote_session", "AvalTrades OTE Session Model (NQ/ES)", "OTE 0.705-0.79", "15m",
+    "https://www.youtube.com/watch?v=xCgOd6hn6kQ ; https://www.youtube.com/watch?v=LxN5lRj-Els ; "
+    "https://www.youtube.com/watch?v=titMR4fUOQE ; https://www.youtube.com/@AvalTrading",
+    [
+        "Instrument: NQ (ES substitute), 15m range and 5m/1m execution. Asia and NY sessions.",
+        "Setup: mark the prior session/overnight range; wait for price to retrace into the 0.705-0.79 OTE zone.",
+        "Entry: limit order at the 0.705 OTE line (or manual entry on an inversion FVG at equilibrium).",
+        "Stop: just beyond the 0.79 OTE line, or beyond the 5m FVG/swing framing the entry.",
+        "Target: unfilled higher-timeframe FVG, prior session liquidity, or candle bodies; tested 3R. Trail the stop and move to break-even once the 5m FVG inverts.",
+        "Filter: trade with the draw on liquidity; skip if price lingers through 0.79; best when liquidity was already swept at the reversal.",
+        "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+    ],
+    [
+        "Who is on the other side: traders entering late at equilibrium or chasing the first break.",
+        "Why it should persist: deep OTE entries give a tight invalidation and target the next liquidity pool.",
+        "What would kill it: shallow pullbacks that never reach 0.705, and strong trends that run without retracing.",
+    ],
+    ["Sweep: 1,109 trades, 48.2% win rate, +0.644R, PF 1.98, positive on 71.4% of datasets (train +0.640R, test +0.655R). "
+     "Bar-close approximation; 15m data covers about 46 days. Monte Carlo, walk-forward and deflated Sharpe were not run."],
+    default_params={"lookback": 12, "entry_frac": 0.705, "stop_frac": 0.79, "rr": 3.0, "session": "any", "trend": "ema200"},
+))
+_add(_s(
+    "aval_ath_pullback", "AvalTrades All-Time-High Pullback (NQ/ES)", "ATH continuation", "15m",
+    "https://www.youtube.com/watch?v=BSW_xktA6k4 ; https://www.youtube.com/watch?v=CCfaVqu-HbU ; "
+    "https://www.youtube.com/@AvalTrading",
+    [
+        "Instrument: NQ and ES. Long only at all-time highs.",
+        "Setup: price is near the rolling high (within 2% in the tested rule); wait for a pullback into a 1m FVG or the 20 EMA.",
+        "Entry: long on the pullback into the FVG/EMA, with a confident draw above.",
+        "Stop: the swing low below the pullback.",
+        "Target: prior high / standard-deviation projection of the manipulation leg; tested 2R.",
+        "Filter: do not fade longs at ATH; if a trade is taken in Asia, skip New York.",
+        "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+    ],
+    [
+        "Who is on the other side: short sellers fading the all-time-high breakout.",
+        "Why it should persist: at all-time highs there is no overhead supply, and dips tend to get bought.",
+        "What would kill it: failed breakouts that reverse below the prior high, and low-volume drift.",
+    ],
+    ["FAILED tlbot test: 649 trades, 30.2% win rate, -0.159R, PF 0.78, positive on 0% of datasets. "
+     "Kept as a research lead, not in the library. Bar-close approximation; 15m data covers about 46 days."],
+    status="lead",
+    default_params={"lookback": 50, "ema_n": 20, "rr": 2.0, "near_pct": 0.02},
+))
+_add(_s(
+    "mentfx_ici", "MentFX ICI (Impulse-Correction-Impulse)", "ICI continuation", "15m",
+    "https://mentfx.com/workbook.pdf ; https://mentfx.com/wp-content/uploads/2025/07/cheatsheet.pdf ; "
+    "https://mentfx.com/wp-content/uploads/2023/12/Insider-Training-Workbook-2.pdf",
+    [
+        "Instrument: any liquid market; tested on indices and FX. Timeframes: 15m/1H (EVC: entry x6 validation, x10 context).",
+        "Bias: structure/body-close trend and 200 EMA; trade with the higher-timeframe context.",
+        "Setup: impulse leg, then a correction (30-60% retracement), then a second impulse in the trend direction.",
+        "Entry: buy stop above the correction high (long) or sell stop below the correction low (short).",
+        "Stop: below the correction low (long) or above the correction high (short).",
+        "Target: 3R. Move stop to break-even at +1R.",
+        "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+    ],
+    [
+        "Who is on the other side: traders selling the first pullback in an uptrend (or buying the first bounce in a downtrend).",
+        "Why it should persist: the correction resets the move and the second impulse continues the order flow.",
+        "What would kill it: deep corrections that break the origin, and range-bound markets with no impulse.",
+    ],
+    ["FAILED tlbot test: 636 trades, 18.1% win rate, -0.003R, PF 0.99, train +0.007R, test -0.028R. "
+     "Kept as a research lead, not in the library. Bar-close approximation; 15m data covers about 46 days. "
+     "MentFX 50% rule and PO3 are not public rules and were not tested."],
+    status="lead",
+    default_params={"imp_n": 10, "ret_min": 0.3, "ret_max": 0.6, "rr": 3.0, "be_at": 1.0, "trend": "ema200"},
+))
+_add(_s(
+    "ntg_trendline_breakout", "NTG Academy 3-Touch Trendline Breakout", "trendline breakout", "15m",
+    "https://www.youtube.com/@ntgacademy ; https://www.youtube.com/watch?v=UPpyoh4SMpc ; "
+    "https://www.youtube.com/watch?v=atQOuU1nwBE ; https://www.patreon.com/NTGacademy",
+    [
+        "Instrument: XAUUSD (gold) and NAS100; 15m pattern with 1H trendline check.",
+        "Setup: range/trendline with at least three touches; wait for a close and breakout beyond the level, clearing any fake-out zone.",
+        "Entry: breakout close, or retest of the trendline/fake-out zone with a candlestick confirmation.",
+        "Stop: recent swing or ATR stop; 50 EMA trend filter.",
+        "Target: 2R (structure/next zone).",
+        "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+    ],
+    [
+        "Who is on the other side: traders fading the third touch of the trendline.",
+        "Why it should persist: a level tested three times and then broken often triggers stops behind the pattern.",
+        "What would kill it: false breaks that close back inside the range, and low-volume chop.",
+    ],
+    ["Sweep: 337 trades, 37.7% win rate, +0.114R, PF 1.18, positive on 50% of datasets (train +0.134R, test +0.073R). "
+     "Bar-close approximation; 15m data covers about 46 days. Patreon-only PBO/TT models are not public and were not tested."],
+    default_params={"lookback": 20, "touches": 3, "buffer": 0.1, "trend": "ema50", "stop_mode": "atr", "rr": 2.0},
+))
+_add(_s(
+    "ntg_50ema_trend", "NTG Academy 50 EMA Trend Scalp", "50 EMA trend", "5m",
+    "https://www.youtube.com/watch?v=41LJ2w-QMu8 ; https://www.youtube.com/watch?v=fKmuD3fN49k ; "
+    "https://www.youtube.com/@ntgacademy",
+    [
+        "Instrument: XAUUSD (gold) on 5m/1m; NAS100 also used.",
+        "Bias: trade with the higher-timeframe structure and the 50 EMA.",
+        "Setup: price breaks the 50 EMA with a trendline/triangle break, or pulls back to the 50 EMA and holds.",
+        "Entry: breakout close or pullback candle in the trend direction.",
+        "Stop: ATR stop (tested 1.5 ATR) or recent swing.",
+        "Target: 2R; optional exit on a close back through the 50 EMA.",
+        "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+    ],
+    [
+        "Who is on the other side: counter-trend scalpers fading the first EMA break.",
+        "Why it should persist: the 50 EMA is a common trend filter; pullbacks in a trend often resume.",
+        "What would kill it: range-bound gold sessions and whipsaws around the EMA.",
+    ],
+    ["FAILED tlbot test: 1,465 trades, 34.5% win rate, +0.010R, PF 1.015, train -0.021R, test +0.084R. "
+     "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days."],
+    status="lead",
+    default_params={"mode": "cross", "stop_atr": 1.5, "rr": 2.0, "exit_ema": False},
+))
+_add(_s(
+    "jakeryann_range_reversion", "Jake Ryan Range Reversion (Order Flow Proxy)", "range reversion", "5m",
+    "https://www.youtube.com/watch?v=HUC069xkH34 ; https://www.youtube.com/watch?v=gXZ2EDu7c24 ; "
+    "https://www.youtube.com/watch?v=IKbcAVWFh9w ; https://www.youtube.com/@jakeryannn",
+    [
+        "Instrument: NQ (GC variant uses rejection/order blocks). NY AM session.",
+        "Setup: mark the higher-timeframe range and its value-area high/low; wait for price to tap the range edge.",
+        "Entry: at the range edge, wait for failed buying/selling or absorption on the footprint/DOM; enter the reversion back inside the range.",
+        "Stop: ATR-based stop (tested 1.0 ATR) or fixed point stop beyond the edge.",
+        "Target: range midpoint (POC proxy) or opposite range edge; tested 2R.",
+        "Filter: only trade when the higher timeframe is ranging; skip Asia, focus on NY AM.",
+        "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+    ],
+    [
+        "Who is on the other side: breakout traders buying the range high or selling the range low.",
+        "Why it should persist: in a range, failed breaks at value-area edges often revert to the middle.",
+        "What would kill it: strong trend days that break the range and keep going; footprint absorption is approximated by the bar close.",
+    ],
+    ["Sweep: 351 trades, 36.5% win rate, +0.062R, PF 1.10, positive on 50% of datasets (train +0.074R, test +0.036R). "
+     "Bar-close approximation of footprint absorption; 5m data covers about 46 days. Monte Carlo, walk-forward and deflated Sharpe were not run."],
+    default_params={"lookback": 40, "stop_atr": 1.0, "target": "2r", "session": "ny_am"},
+))
+_add(_s(
+    "andre_diaz_imbalance", "Andre Diaz 1H/4H Imbalance Retracement", "imbalance retracement", "15m",
+    "https://www.youtube.com/@FBACAPITAL ; https://www.youtube.com/watch?v=mZlWxBgrBfY ; "
+    "https://www.youtube.com/watch?v=6cRT8SyIzWs ; https://www.youtube.com/watch?v=Ey5QT43uziI ; "
+    "https://tradingnut.com/andre-diaz ; https://www.instagram.com/iamandrediaz",
+    [
+        "Instrument: NAS100/NQ and US30; NY session only, entries 9:30-11:00 ET, one trade a day.",
+        "Bias: trade with the prior day direction plus London session direction (short-term trend).",
+        "Setup: mark 1H/4H imbalances/FVGs left by a volume/imbalance candle; wait for price to retrace into the gap.",
+        "Entry: enter at the 1H/4H imbalance on the retracement, with the trend.",
+        "Stop: beyond the local low/high; tested 1.5 ATR (public examples use 30-50 NQ points).",
+        "Target: TP1 about 1R, TP2 about 2R (tested 3R); move stop to break-even at +1R. Flat by about 11:00 ET.",
+        "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+    ],
+    [
+        "Who is on the other side: traders chasing the first move after the open before the gap is retested.",
+        "Why it should persist: unfilled 1H/4H imbalances often get retested before the trend continues.",
+        "What would kill it: trend days that never retrace, and news spikes through the gap.",
+    ],
+    ["Sweep: 143 trades, 41.3% win rate, +0.402R, PF 1.95, positive on 87.5% of datasets (train +0.396R, test +0.419R). "
+     "Bar-close approximation; 15m/5m data covers about 46 days. Monte Carlo, walk-forward and deflated Sharpe were not run. "
+     "Exact order type at the gap is not public; the tested rule enters on the retracement close."],
+    default_params={"bias": "prev", "stop_atr": 1.5, "rr": 3.0, "exit_min": 720, "entries_end": 660, "be_at": 1.0, "fvg_life_hours": 12},
+))
 
 
 def get_strategy(mode: str) -> dict[str, Any] | None:

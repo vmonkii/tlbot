@@ -707,6 +707,20 @@ _DESK_PRESET_CONFIG: dict[str, dict[str, float | int | str]] = {
     "ath_morning_range_both": {"timeframe_seconds": 30},
     "chandelier_trend": {"timeframe_seconds": 15},
     "ath_internal_bar_strength": {"timeframe_seconds": 15},
+    # public trader models (sweeps e/f/g, 2026-12-17)
+    "powell_10am_po3": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 1},
+    "powell_rejection_block": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 2},
+    "doyle_supply_demand": {"timeframe_seconds": 15, "asset_class": "indices"},
+    "doyle_mmxm": {"timeframe_seconds": 15, "asset_class": "indices"},
+    "pb_patty_swing": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 1},
+    "blake_mechanical_model": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 2},
+    "aval_ote_session": {"timeframe_seconds": 15, "asset_class": "indices"},
+    "aval_ath_pullback": {"timeframe_seconds": 15, "asset_class": "indices"},
+    "mentfx_ici": {"timeframe_seconds": 15},
+    "ntg_trendline_breakout": {"timeframe_seconds": 15},
+    "ntg_50ema_trend": {"timeframe_seconds": 15},
+    "jakeryann_range_reversion": {"timeframe_seconds": 15, "asset_class": "indices"},
+    "andre_diaz_imbalance": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 1},
 }
 for _desk_mode, _desk_cfg in _DESK_PRESET_CONFIG.items():
     _preset: dict[str, float | int | bool | str] = {
@@ -714,19 +728,26 @@ for _desk_mode, _desk_cfg in _DESK_PRESET_CONFIG.items():
         "ema_fast_period": 9, "ema_slow_period": 21, "sma_period": 100,
         "atr_period": 14, "atr_multiplier": 2.0, "use_wilder": True,
         "timeframe_seconds": int(_desk_cfg["timeframe_seconds"]),
-        "min_risk": 1.0, "max_risk": 2.0,
         "cooldown_seconds": 30, "max_trades": 20,
         "stop_loss_points": 0.0, "take_profit_points": 0.0,
         "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
         "trailing_lock_in_points": 0.0,
-        "max_trades_per_day": 2, "loss_streak_pause": 2, "loss_streak_pause_minutes": 0,
-        "daily_loss_mode": "pct", "daily_loss_value": 2.0,
-        "daily_target_mode": "pct", "daily_target_value": 3.0,
+        "max_trades_per_day": int(_desk_cfg.get("max_trades_per_day", 2)),
+        "loss_streak_pause": 2, "loss_streak_pause_minutes": 0,
     }
     for _k in ("orb_range_min", "orb_start_utc_min", "asset_class"):
         if _k in _desk_cfg:
             _preset[_k] = _desk_cfg[_k]
     STRATEGY_PRESETS[_desk_mode] = _preset
+# Presets set the setup, entries, stops and targets only. The owner sets the
+# risk amount with /risk; no preset may override risk or daily money limits.
+_PRESET_RISK_KEYS = (
+    "min_risk", "max_risk", "risk_mode", "risk_value",
+    "daily_loss_mode", "daily_loss_value", "daily_target_mode", "daily_target_value",
+)
+for _preset_entry in STRATEGY_PRESETS.values():
+    for _risk_key in _PRESET_RISK_KEYS:
+        _preset_entry.pop(_risk_key, None)
 STRATEGY_QUICK_SETUPS: dict[str, dict[str, float | str]] = {
     "fx_eurusd": {
         "label": "FX EURUSD One-Tap",
@@ -947,6 +968,19 @@ _DESK_MODE_NAMES = {
     "ath_morning_range_both": "🌅 Morning Range Breakout (Both)",
     "chandelier_trend": "🕯 EMA Cross + Chandelier ATR Trail",
     "ath_internal_bar_strength": "🌙 Internal Bar Strength: Weak Close",
+    "powell_10am_po3": "⏰ Powell 10AM PO3 (NY Open)",
+    "powell_rejection_block": "🕯 Powell Rejection Block (NY AM)",
+    "doyle_supply_demand": "📦 Doyle Exchange Supply & Demand",
+    "doyle_mmxm": "🧩 Doyle Exchange ICT MMXM",
+    "pb_patty_swing": "🔔 PB Trading 9:30 Patty Swing",
+    "blake_mechanical_model": "⚙️ PB Blake Mechanical Model",
+    "aval_ote_session": "🎯 AvalTrades OTE Session Model",
+    "aval_ath_pullback": "🏔️ AvalTrades ATH Pullback",
+    "mentfx_ici": "🌊 MentFX ICI (Impulse-Correction-Impulse)",
+    "ntg_trendline_breakout": "📐 NTG Academy 3-Touch Breakout",
+    "ntg_50ema_trend": "📈 NTG Academy 50 EMA Trend",
+    "jakeryann_range_reversion": "↩️ Jake Ryan Range Reversion",
+    "andre_diaz_imbalance": "⚡ Andre Diaz 1H/4H Imbalance",
 }
 STRATEGY_MODE_NAMES.update(_DESK_MODE_NAMES)
 STRATEGY_MODE_ALIASES.update({
@@ -958,6 +992,18 @@ STRATEGY_MODE_ALIASES.update({
     "turnaround": "ath_turnaround_tuesday", "morning_range": "ath_morning_range_breakout",
     "morning_range_both": "ath_morning_range_both", "chandelier": "chandelier_trend",
     "ibs": "ath_internal_bar_strength", "weak_close": "ath_internal_bar_strength",
+    "powell": "powell_10am_po3", "powell_10am": "powell_10am_po3", "po3": "powell_10am_po3",
+    "powell_rejection": "powell_rejection_block", "rejection_block": "powell_rejection_block",
+    "doyle": "doyle_supply_demand", "doyle_snd": "doyle_supply_demand", "mmxm": "doyle_mmxm",
+    "patty": "pb_patty_swing", "pb": "pb_patty_swing", "patty_swing": "pb_patty_swing",
+    "blake": "blake_mechanical_model", "blake_mech": "blake_mechanical_model",
+    "aval": "aval_ote_session", "aval_ote": "aval_ote_session", "aval_ath": "aval_ath_pullback",
+    "mentfx": "mentfx_ici", "ici": "mentfx_ici",
+    "ntg": "ntg_trendline_breakout", "ntg_breakout": "ntg_trendline_breakout",
+    "ntg_50ema": "ntg_50ema_trend", "ntg_ema": "ntg_50ema_trend",
+    "jake": "jakeryann_range_reversion", "jakeryann": "jakeryann_range_reversion",
+    "jake_ryan": "jakeryann_range_reversion",
+    "andre": "andre_diaz_imbalance", "andre_diaz": "andre_diaz_imbalance",
 })
 
 
@@ -2390,11 +2436,12 @@ class TelegramTradingBot:
         strategy.timeframe_seconds = TelegramTradingBot._clamp_timeframe(
             int(preset["timeframe_seconds"])
         )
-        TelegramTradingBot._apply_risk_bounds(
-            strategy,
-            float(preset["min_risk"]),
-            float(preset["max_risk"]),
-        )
+        if "min_risk" in preset and "max_risk" in preset:
+            TelegramTradingBot._apply_risk_bounds(
+                strategy,
+                float(preset["min_risk"]),
+                float(preset["max_risk"]),
+            )
         strategy.cooldown_seconds = int(preset["cooldown_seconds"])
         strategy.max_trades_per_session = int(preset["max_trades"])
         if "stop_loss_points" in preset:
