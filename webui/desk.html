@@ -616,7 +616,8 @@ function inlineMd(s){
   return t;
 }
 function mdToHtml(md){
-  const lines = String(md ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const text = String(md ?? '').replace(/\r\n?/g, '\n').replace(/^---\n[\s\S]*?\n---\n?/, '');
+  const lines = text.split('\n');
   const out = [];
   let i = 0;
   while (i < lines.length) {
