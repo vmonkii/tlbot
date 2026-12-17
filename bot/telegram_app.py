@@ -39,6 +39,7 @@ from bot.allout import LiveConfirmationRequired, resolve_execution
 from bot import blocks as _blocks
 from types import SimpleNamespace as _NS
 from bot.brain import Brain
+from bot.desk_strategies import LIBRARY_MODES, TRADER_LEAD_MODES, TRADER_MODES
 from bot.models import SUPPORTED_STRATEGY_MODES
 from bot.brokers import BrokerApiError, create_broker_client, normalize_broker_name
 from bot.costs import cost_in_ticks, required_move_price, round_trip_cost_money, round_trip_cost_price
@@ -2020,6 +2021,8 @@ class TelegramTradingBot:
         return InlineKeyboardMarkup(
             [
                 [InlineKeyboardButton("⚡ AllOut · all strategies, fires on active account", callback_data="allout:menu")],
+                [InlineKeyboardButton("🎯 Trader Models (Powell, PB, Aval, NTG, ...)", callback_data="menu:traders")],
+                [InlineKeyboardButton("📚 Public Strategy Library (20 modes)", callback_data="menu:library")],
                 [
                     InlineKeyboardButton("⚡ EURUSD Quick", callback_data="stratquick:fx_eurusd"),
                     InlineKeyboardButton("⚡ XAUUSD Quick", callback_data="stratquick:gold_xauusd"),
@@ -2110,17 +2113,78 @@ class TelegramTradingBot:
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Fast (5)", callback_data="preset:ronin_range_choch_fast")],
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Slow (13)", callback_data="preset:ronin_range_choch_slow")],
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Tight (0 buffer)", callback_data="preset:ronin_range_choch_tight")],
+                [InlineKeyboardButton("🎯 Trader Models (13)", callback_data="menu:traders")],
+                [InlineKeyboardButton("📚 Public Library (20 modes)", callback_data="menu:library")],
                 [InlineKeyboardButton("🧠 More: Premium Setups", callback_data="menu:setups")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")],
             ]
         )
 
     @staticmethod
+    def _trader_label(mode: str) -> str:
+        label = STRATEGY_MODE_NAMES.get(mode, mode)
+        return f"⚠️ {label} (lead)" if mode in TRADER_LEAD_MODES else label
+
+    @staticmethod
+    def _traders_menu_markup() -> InlineKeyboardMarkup:
+        rows = [
+            [InlineKeyboardButton(TelegramTradingBot._trader_label(m), callback_data=f"preset:{m}")]
+            for m in TRADER_MODES
+        ]
+        rows.append([InlineKeyboardButton("📚 Public Library (20 modes)", callback_data="menu:library")])
+        rows.append([InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")])
+        return InlineKeyboardMarkup(rows)
+
+    @staticmethod
+    def _library_menu_markup() -> InlineKeyboardMarkup:
+        rows = [
+            [InlineKeyboardButton(STRATEGY_MODE_NAMES.get(m, m), callback_data=f"preset:{m}")]
+            for m in LIBRARY_MODES
+        ]
+        rows.append([InlineKeyboardButton("🎯 Trader Models (13)", callback_data="menu:traders")])
+        rows.append([InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")])
+        return InlineKeyboardMarkup(rows)
+
+    @staticmethod
+    def _traders_menu_text() -> str:
+        passed = [STRATEGY_MODE_NAMES.get(m, m) for m in TRADER_MODES if m not in TRADER_LEAD_MODES]
+        leads = [STRATEGY_MODE_NAMES.get(m, m) for m in TRADER_LEAD_MODES]
+        return (
+            "🎯 Trader Models (13)\n"
+            "Tap a model to apply its preset. The preset sets setup, entry, stop and target only. "
+            "You set the risk amount with /risk.\n\n"
+            "✅ Passed tlbot backtest:\n• " + "\n• ".join(passed) + "\n\n"
+            "⚠️ Research leads (rules complete, backtest failed; use small size):\n• " + "\n• ".join(leads)
+        )
+
+    @staticmethod
+    def _library_menu_text() -> str:
+        return (
+            "📚 Public Strategy Library (20 live modes)\n"
+            "Each mode comes from a public strategy and was backtested on tlbot cached data. "
+            "The preset sets setup, entry, stop and target only. You set risk with /risk.\n\n"
+            "Tap a mode to apply. Trader models are also under 🎯 Trader Models."
+        )
+
+    @staticmethod
+    def _trader_lead_note(mode: str) -> str:
+        if mode in TRADER_LEAD_MODES:
+            return (
+                "\n\n⚠️ Research lead: the rules are complete, but this model failed the tlbot "
+                "backtest gate. Use small size. Risk amount comes from /risk."
+            )
+        if mode in TRADER_MODES:
+            return "\n\nℹ️ Risk amount comes from /risk; the preset sets setup, entry, stop and target only."
+        return ""
+
+    @staticmethod
     def _setups_menu_markup() -> InlineKeyboardMarkup:
-        """Code of Honor winners from the 11,139-variant research (net of fees)."""
+        """Code of Honor winners + public trader models + public strategy library."""
         return InlineKeyboardMarkup(
             [
                 [InlineKeyboardButton("⚡ AllOut", callback_data="allout:menu")],
+                [InlineKeyboardButton("🎯 Trader Models (Powell, PB, Aval, NTG, ...)", callback_data="menu:traders")],
+                [InlineKeyboardButton("📚 Public Strategy Library (20 modes)", callback_data="menu:library")],
                 [InlineKeyboardButton("🔱 FVG Sweep Reclaim", callback_data="preset:ronin_fvg_reclaim")],
                 [InlineKeyboardButton("🔱 Range Sweep CHoCH", callback_data="preset:ronin_range_choch")],
                 [InlineKeyboardButton("🔱 Range Sweep CHoCH · Fast (5)", callback_data="preset:ronin_range_choch_fast")],
@@ -3716,6 +3780,7 @@ class TelegramTradingBot:
         await update.message.reply_text(
             "Strategy mode updated:\n"
             f"{self._strategy_brief(config.strategy)}"
+            f"{self._trader_lead_note(config.strategy.strategy_mode)}"
             f"{self._levels_warning(config.strategy)}"
             f"{self._disarm_allout(user_id)}",
             reply_markup=self._strategy_menu_markup(),
@@ -4471,15 +4536,14 @@ class TelegramTradingBot:
         if data == "menu:setups":
             await self._send_menu_message(
                 update,
-                "🧠 Premium Trade Setups - one tap to apply.\n"
-                "Each preset auto-tunes EMA / ATR / SL / TP / trailing.\n\n"
-                "🔪 Sweep+Reversal  - SMC stop-hunt reclaim\n"
-                "🧱 Order Block      - retest of impulse origin\n"
-                "🌊 Bollinger MR    - fade extreme back to mean\n"
-                "⚡ MACD Pullback    - trend-aligned MACD cross\n"
-                "🚀 Donchian Break  - 20-bar range break\n"
-                "📍 VWAP Reversion  - fade stretched extension\n"
-                "🔄 Engulfing      - reversal candle near level",
+                "🧠 Setups & Strategies - one tap to apply.\n"
+                "A preset sets setup, entry, stop and target only. You set risk with /risk.\n\n"
+                "🎯 Trader Models - PowellTrades, PB Trading, Blake, AvalTrades, MentFX, "
+                "NTG Academy, Doyle Exchange, Jake Ryan, Andre Diaz (13)\n"
+                "📚 Public Library - 20 backtested modes (ORB, Silver Bullet, Turtle Soup, MACD, VWAP, ...)\n"
+                "🔱 Code of Honor - Ronin FVG Sweep Reclaim and Range Sweep CHoCH (4 variants)\n"
+                "⚡ AllOut - scans every strategy x market x timeframe\n\n"
+                "Tap a button below.",
                 reply_markup=self._setups_menu_markup(),
             )
             return
@@ -4742,6 +4806,7 @@ class TelegramTradingBot:
                 update,
                 "Strategy mode set.\n"
                 f"{self._strategy_brief(config.strategy)}"
+                f"{self._trader_lead_note(config.strategy.strategy_mode)}"
                 f"{self._levels_warning(config.strategy)}"
                 f"{self._disarm_allout(user_id)}",
                 reply_markup=self._strategy_menu_markup(),
@@ -4879,6 +4944,22 @@ class TelegramTradingBot:
             )
             return
 
+        if data == "menu:traders":
+            await self._send_menu_message(
+                update,
+                self._traders_menu_text(),
+                reply_markup=self._traders_menu_markup(),
+            )
+            return
+
+        if data == "menu:library":
+            await self._send_menu_message(
+                update,
+                self._library_menu_text(),
+                reply_markup=self._library_menu_markup(),
+            )
+            return
+
         if data == "menu:presets":
             await self._send_menu_message(
                 update,
@@ -4906,6 +4987,7 @@ class TelegramTradingBot:
                 (
                     f"Preset applied: {preset_name}\n"
                     f"{self._strategy_brief(strategy)}"
+                    f"{self._trader_lead_note(strategy.strategy_mode)}"
                     f"{self._levels_warning(strategy)}"
                     f"{self._disarm_allout(user_id)}"
                 ),

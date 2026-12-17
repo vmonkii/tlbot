@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from datetime import datetime, timezone
 
-from bot.desk_strategies import LIBRARY_MODES
+from bot.desk_strategies import LIBRARY_MODES, TRADER_LEAD_MODES, TRADER_MODES
 from bot.models import SUPPORTED_STRATEGY_MODES, StrategySettings
 from bot.strategy import COH_MODE_PARAMS, ScalpStrategy, _coh_close_signal
 from bot.telegram_app import (
@@ -53,7 +53,7 @@ def _drive(prices: list[float], mode: str, ts0: float) -> list[tuple]:
 
 def test_supported_modes_are_the_five_winners():
     assert set(COH_MODE_PARAMS) == WINNERS
-    assert set(SUPPORTED_STRATEGY_MODES) == WINNERS | set(LIBRARY_MODES)
+    assert set(SUPPORTED_STRATEGY_MODES) == WINNERS | set(LIBRARY_MODES) | set(TRADER_LEAD_MODES)
     # old money-drainer modes are no longer selectable
     assert "ema_cross_sma_filter" not in SUPPORTED_STRATEGY_MODES
     assert "ronin_trinity" not in SUPPORTED_STRATEGY_MODES
@@ -75,6 +75,47 @@ def test_presets_aliases_and_names_exist_for_every_winner():
             pass
         else:
             raise AssertionError(f"removed mode {old} must be rejected")
+
+
+def test_all_trader_models_are_selectable_in_telegram():
+    for mode in TRADER_MODES:
+        assert mode in STRATEGY_PRESETS, f"missing preset for {mode}"
+        assert mode in STRATEGY_MODE_NAMES, f"missing name for {mode}"
+        assert _normalize_strategy_mode(mode) == mode
+        assert StrategySettings.from_dict({"strategy_mode": mode}).strategy_mode == mode
+    payloads = {b.callback_data for row in TelegramTradingBot._traders_menu_markup().inline_keyboard for b in row}
+    for mode in TRADER_MODES:
+        assert f"preset:{mode}" in payloads
+    library_payloads = {b.callback_data for row in TelegramTradingBot._library_menu_markup().inline_keyboard for b in row}
+    for mode in LIBRARY_MODES:
+        assert f"preset:{mode}" in library_payloads
+    for markup in (
+        TelegramTradingBot._strategy_menu_markup(),
+        TelegramTradingBot._setups_menu_markup(),
+        TelegramTradingBot._presets_menu_markup(),
+    ):
+        calls = {b.callback_data for row in markup.inline_keyboard for b in row}
+        assert "menu:traders" in calls and "menu:library" in calls
+    for mode in TRADER_LEAD_MODES:
+        assert "Research lead" in TelegramTradingBot._trader_lead_note(mode)
+        assert "Risk amount comes from /risk" in TelegramTradingBot._trader_lead_note(mode)
+    assert "Risk amount comes from /risk" in TelegramTradingBot._trader_lead_note("powell_10am_po3")
+
+
+def test_trader_presets_apply_rules_only_not_risk_amounts():
+    for mode in TRADER_MODES:
+        st = StrategySettings(
+            risk_mode="usd", risk_value=50.0, min_risk_percent=1.0, max_risk_percent=2.0,
+            daily_loss_mode="usd", daily_loss_value=100.0,
+            daily_target_mode="usd", daily_target_value=80.0,
+        )
+        TelegramTradingBot._apply_strategy_preset(st, STRATEGY_PRESETS[mode])
+        assert st.strategy_mode == mode
+        assert st.risk_mode == "usd" and st.risk_value == 50.0
+        assert st.min_risk_percent == 1.0 and st.max_risk_percent == 2.0
+        assert st.daily_loss_mode == "usd" and st.daily_loss_value == 100.0
+        assert st.daily_target_mode == "usd" and st.daily_target_value == 80.0
+        assert StrategySettings.from_dict(st.to_dict()).strategy_mode == mode
 
 
 def test_preset_applies_setup_rules_only_not_risk_amounts():

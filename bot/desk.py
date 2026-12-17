@@ -547,6 +547,11 @@ def _active_modes() -> tuple[list[str], dict[str, dict[str, Any]]]:
         s = get_strategy(m)
         if s is not None:
             params[m] = dict(s.get("params") or {})
+    if params:
+        # Trader leads are selectable by hand (Telegram/presets) but stay in
+        # 1-research/ready on the desk, not in 7-library.
+        keep = set(params) | set(LIBRARY_MODES)
+        modes = [m for m in modes if m in keep]
     return modes, params
 
 

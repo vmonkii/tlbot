@@ -497,7 +497,8 @@ _add(_s(
         "Why it should persist: the 10:00 open is a 4H open; a failed sweep and close back through it often starts the NY distribution leg.",
         "What would kill it: choppy days that close back and forth through the open, wide spreads, and news spikes.",
     ],
-    ["Sweep: 78 trades, 34.6% win rate, +0.421R, PF 1.66, positive on 100% of datasets (train +0.463R, test +0.327R). "
+    ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
+     "Sweep: 78 trades, 34.6% win rate, +0.421R, PF 1.66, positive on 100% of datasets (train +0.463R, test +0.327R). "
      "5m cached data covers about 46 days. Bar-close approximation of Powell's discretionary model; Monte Carlo, walk-forward and deflated Sharpe were not run."],
     default_params={"rr": 5.0, "skip_monday": True},
 ))
@@ -511,6 +512,7 @@ _add(_s(
         "Entry: enter on the close back inside, or on the retest of the wick's consequent encroachment (50% of the wick).",
         "Stop: just beyond the wick that swept the level.",
         "Target: the next draw on liquidity; tested 5R target. Exit by 12:00 ET in the tested rule.",
+        "Tested live proxy (bar close): sweep of the 10-bar swing high/low, rejection close, 5R target; NY AM 9:30-12:00 ET.",
         "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
     ],
     [
@@ -518,7 +520,8 @@ _add(_s(
         "Why it should persist: a failed sweep that closes back inside traps breakout orders and can fuel a reversal.",
         "What would kill it: strong trend days where every wick gets extended, and choppy ranges with no clean sweep.",
     ],
-    ["FAILED tlbot test: 98 trades, 23.5% win rate, +0.080R, PF 1.10, train -0.033R, test +0.336R. "
+    ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
+     "FAILED tlbot test: 98 trades, 23.5% win rate, +0.080R, PF 1.10, train -0.033R, test +0.336R. "
      "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days."],
     status="lead",
     default_params={"lookback": 10, "rr": 5.0, "level_mode": "swing", "end_min": 720},
@@ -535,6 +538,7 @@ _add(_s(
         "Entry: buy stop above the wick high of the candle that tapped demand; sell stop below the wick low of the candle that tapped supply.",
         "Stop: local low for longs, local high for shorts.",
         "Target: 3R or more (FVG fill or local high/low). Move stop to break-even at +1R.",
+        "Tested live proxy (bar close): sweep of the 20-bar low/high in the EMA200 trend, close back inside, 3R target.",
         "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
     ],
     [
@@ -542,7 +546,8 @@ _add(_s(
         "Why it should persist: unfilled institutional orders at the last opposing candle can defend the zone.",
         "What would kill it: zones that are already tapped, strong momentum through the zone, and chop around the 200 EMA.",
     ],
-    ["FAILED tlbot test: 319 trades, 21.0% win rate, -0.159R, PF 0.77, train -0.166R, test -0.144R. "
+    ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
+     "FAILED tlbot test: 319 trades, 21.0% win rate, -0.159R, PF 0.77, train -0.166R, test -0.144R. "
      "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days. "
      "FX Replay page says 1R target while the PDF says 3R+; the PDF rule was tested."],
     status="lead",
@@ -559,6 +564,7 @@ _add(_s(
         "Entry: retest of the breaker/FVG. Stop: local low/high.",
         "Target: first opposing liquidity level giving 2R+ (continuation stages use 3R+).",
         "Management: no breakeven stops in the MMXM PDF; no entry near red-folder news.",
+        "Tested live proxy (bar close): EMA200 trend + 20 EMA retest and close back, 2R target; 2 trades per day.",
         "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
     ],
     [
@@ -566,7 +572,8 @@ _add(_s(
         "Why it should persist: liquidity sweeps at HTF POIs often precede the next expansion leg.",
         "What would kill it: news spikes, missing HTF POI confluence, and choppy structure with no clear shift.",
     ],
-    ["FAILED tlbot test: 196 trades, 42.9% win rate, +0.116R, PF 1.23, train +0.326R, test -0.362R. "
+    ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
+     "FAILED tlbot test: 196 trades, 42.9% win rate, +0.116R, PF 1.23, train +0.326R, test -0.362R. "
      "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days. "
      "MMXM is an ICT model; Doyle's S&D model is used inside it for continuation entries."],
     status="lead",
@@ -583,6 +590,7 @@ _add(_s(
         "Stop: the full manipulation leg (beyond the manipulation extreme).",
         "Target: the draw on liquidity (unfilled 1H/4H gap, obvious high/low). Move stop to break-even at the nearest 5m/15m gap or intermediate level.",
         "Filter: clean manipulation leg with structure and displacement; no trade on chop days or days with many FVGs in the leg.",
+        "Tested live proxy (bar close): sweep of the premarket high/low between 9:30-10:30 ET, close back inside, 1.5R target.",
         "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
     ],
     [
@@ -590,7 +598,8 @@ _add(_s(
         "Why it should persist: the open often sweeps pre-market liquidity before the real NY move.",
         "What would kill it: one-way trend days with no inversion, and choppy opens with many gaps.",
     ],
-    ["FAILED tlbot test: 82 trades, 37.8% win rate, -0.086R, PF 0.86, positive on 0% of datasets. "
+    ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
+     "FAILED tlbot test: 82 trades, 37.8% win rate, -0.086R, PF 0.86, positive on 0% of datasets. "
      "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days."],
     status="lead",
     default_params={"rr": 1.5, "target_mode": "rr", "end_min": 630},
@@ -606,6 +615,7 @@ _add(_s(
         "Entry: wait for the highest-timeframe inversion (IFVG) inside the manipulation leg; enter on the body close through the IFVG.",
         "Stop: swing low/high (or body/FVG/order block).",
         "Target: 1R to 1.5R at the nearest liquidity; break-even at filled gaps or once 1R is hit.",
+        "Tested live proxy (bar close): sweep of the 40-bar high/low with the EMA200 trend, close back inside, 2R target.",
         "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
     ],
     [
@@ -613,7 +623,8 @@ _add(_s(
         "Why it should persist: inversion of a key level traps early breakout orders and can start distribution.",
         "What would kill it: slow grind days with no displacement, and entries after 11:00 ET.",
     ],
-    ["FAILED tlbot test: 162 trades, 34.0% win rate, -0.021R, PF 0.97, train -0.085R, test +0.117R. "
+    ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
+     "FAILED tlbot test: 162 trades, 34.0% win rate, -0.021R, PF 0.97, train -0.085R, test +0.117R. "
      "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days."],
     status="lead",
     default_params={"lookback": 40, "rr": 2.0, "max_per_day": 2, "bias": "off"},
@@ -636,7 +647,8 @@ _add(_s(
         "Why it should persist: deep OTE entries give a tight invalidation and target the next liquidity pool.",
         "What would kill it: shallow pullbacks that never reach 0.705, and strong trends that run without retracing.",
     ],
-    ["Sweep: 1,109 trades, 48.2% win rate, +0.644R, PF 1.98, positive on 71.4% of datasets (train +0.640R, test +0.655R). "
+    ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
+     "Sweep: 1,109 trades, 48.2% win rate, +0.644R, PF 1.98, positive on 71.4% of datasets (train +0.640R, test +0.655R). "
      "Bar-close approximation; 15m data covers about 46 days. Monte Carlo, walk-forward and deflated Sharpe were not run."],
     default_params={"lookback": 12, "entry_frac": 0.705, "stop_frac": 0.79, "rr": 3.0, "session": "any", "trend": "ema200"},
 ))
@@ -651,6 +663,7 @@ _add(_s(
         "Stop: the swing low below the pullback.",
         "Target: prior high / standard-deviation projection of the manipulation leg; tested 2R.",
         "Filter: do not fade longs at ATH; if a trade is taken in Asia, skip New York.",
+        "Tested live proxy (bar close): within 2% of the 50-bar high, above EMA20, close up, 2R target.",
         "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
     ],
     [
@@ -658,7 +671,8 @@ _add(_s(
         "Why it should persist: at all-time highs there is no overhead supply, and dips tend to get bought.",
         "What would kill it: failed breakouts that reverse below the prior high, and low-volume drift.",
     ],
-    ["FAILED tlbot test: 649 trades, 30.2% win rate, -0.159R, PF 0.78, positive on 0% of datasets. "
+    ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
+     "FAILED tlbot test: 649 trades, 30.2% win rate, -0.159R, PF 0.78, positive on 0% of datasets. "
      "Kept as a research lead, not in the library. Bar-close approximation; 15m data covers about 46 days."],
     status="lead",
     default_params={"lookback": 50, "ema_n": 20, "rr": 2.0, "near_pct": 0.02},
@@ -674,6 +688,7 @@ _add(_s(
         "Entry: buy stop above the correction high (long) or sell stop below the correction low (short).",
         "Stop: below the correction low (long) or above the correction high (short).",
         "Target: 3R. Move stop to break-even at +1R.",
+        "Tested live proxy (bar close): 10-bar high/low break after a 30-60% correction in the EMA200 trend, 3R target.",
         "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
     ],
     [
@@ -681,7 +696,8 @@ _add(_s(
         "Why it should persist: the correction resets the move and the second impulse continues the order flow.",
         "What would kill it: deep corrections that break the origin, and range-bound markets with no impulse.",
     ],
-    ["FAILED tlbot test: 636 trades, 18.1% win rate, -0.003R, PF 0.99, train +0.007R, test -0.028R. "
+    ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
+     "FAILED tlbot test: 636 trades, 18.1% win rate, -0.003R, PF 0.99, train +0.007R, test -0.028R. "
      "Kept as a research lead, not in the library. Bar-close approximation; 15m data covers about 46 days. "
      "MentFX 50% rule and PO3 are not public rules and were not tested."],
     status="lead",
@@ -704,7 +720,8 @@ _add(_s(
         "Why it should persist: a level tested three times and then broken often triggers stops behind the pattern.",
         "What would kill it: false breaks that close back inside the range, and low-volume chop.",
     ],
-    ["Sweep: 337 trades, 37.7% win rate, +0.114R, PF 1.18, positive on 50% of datasets (train +0.134R, test +0.073R). "
+    ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
+     "Sweep: 337 trades, 37.7% win rate, +0.114R, PF 1.18, positive on 50% of datasets (train +0.134R, test +0.073R). "
      "Bar-close approximation; 15m data covers about 46 days. Patreon-only PBO/TT models are not public and were not tested."],
     default_params={"lookback": 20, "touches": 3, "buffer": 0.1, "trend": "ema50", "stop_mode": "atr", "rr": 2.0},
 ))
@@ -719,6 +736,7 @@ _add(_s(
         "Entry: breakout close or pullback candle in the trend direction.",
         "Stop: ATR stop (tested 1.5 ATR) or recent swing.",
         "Target: 2R; optional exit on a close back through the 50 EMA.",
+        "Tested live proxy (bar close): close crosses the 50 EMA, 1.5 ATR stop, 2R target.",
         "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
     ],
     [
@@ -726,7 +744,8 @@ _add(_s(
         "Why it should persist: the 50 EMA is a common trend filter; pullbacks in a trend often resume.",
         "What would kill it: range-bound gold sessions and whipsaws around the EMA.",
     ],
-    ["FAILED tlbot test: 1,465 trades, 34.5% win rate, +0.010R, PF 1.015, train -0.021R, test +0.084R. "
+    ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
+     "FAILED tlbot test: 1,465 trades, 34.5% win rate, +0.010R, PF 1.015, train -0.021R, test +0.084R. "
      "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days."],
     status="lead",
     default_params={"mode": "cross", "stop_atr": 1.5, "rr": 2.0, "exit_ema": False},
@@ -749,7 +768,8 @@ _add(_s(
         "Why it should persist: in a range, failed breaks at value-area edges often revert to the middle.",
         "What would kill it: strong trend days that break the range and keep going; footprint absorption is approximated by the bar close.",
     ],
-    ["Sweep: 351 trades, 36.5% win rate, +0.062R, PF 1.10, positive on 50% of datasets (train +0.074R, test +0.036R). "
+    ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
+     "Sweep: 351 trades, 36.5% win rate, +0.062R, PF 1.10, positive on 50% of datasets (train +0.074R, test +0.036R). "
      "Bar-close approximation of footprint absorption; 5m data covers about 46 days. Monte Carlo, walk-forward and deflated Sharpe were not run."],
     default_params={"lookback": 40, "stop_atr": 1.0, "target": "2r", "session": "ny_am"},
 ))
@@ -772,7 +792,8 @@ _add(_s(
         "Why it should persist: unfilled 1H/4H imbalances often get retested before the trend continues.",
         "What would kill it: trend days that never retrace, and news spikes through the gap.",
     ],
-    ["Sweep: 143 trades, 41.3% win rate, +0.402R, PF 1.95, positive on 87.5% of datasets (train +0.396R, test +0.419R). "
+    ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
+     "Sweep: 143 trades, 41.3% win rate, +0.402R, PF 1.95, positive on 87.5% of datasets (train +0.396R, test +0.419R). "
      "Bar-close approximation; 15m/5m data covers about 46 days. Monte Carlo, walk-forward and deflated Sharpe were not run. "
      "Exact order type at the gap is not public; the tested rule enters on the retracement close."],
     default_params={"bias": "prev", "stop_atr": 1.5, "rr": 3.0, "exit_min": 720, "entries_end": 660, "be_at": 1.0, "fvg_life_hours": 12},
@@ -807,3 +828,24 @@ LIBRARY_MODES: tuple[str, ...] = modes_with_status("library") + modes_with_statu
 LEAD_MODES: tuple[str, ...] = modes_with_status("lead")
 DESK_STRATEGY_MODES: tuple[str, ...] = LIBRARY_MODES
 DESK_STRATEGIES = STRATEGIES
+
+# The 13 public trader models (sweeps e/f/g, 2026-12-17). All 13 are selectable
+# in Telegram with a preset. The five that passed the sweep are library modes;
+# the eight that failed stay "lead" (warnings shown) but can be run by hand.
+TRADER_MODES: tuple[str, ...] = (
+    "powell_10am_po3",
+    "powell_rejection_block",
+    "doyle_supply_demand",
+    "doyle_mmxm",
+    "pb_patty_swing",
+    "blake_mechanical_model",
+    "aval_ote_session",
+    "aval_ath_pullback",
+    "mentfx_ici",
+    "ntg_trendline_breakout",
+    "ntg_50ema_trend",
+    "jakeryann_range_reversion",
+    "andre_diaz_imbalance",
+)
+TRADER_PASSED_MODES: tuple[str, ...] = tuple(m for m in TRADER_MODES if m in LIBRARY_MODES)
+TRADER_LEAD_MODES: tuple[str, ...] = tuple(m for m in TRADER_MODES if m in LEAD_MODES)

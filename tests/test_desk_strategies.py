@@ -9,10 +9,12 @@ from bot.desk_strategies import (
     LEAD_MODES,
     LIBRARY_MODES,
     STRATEGIES,
+    TRADER_LEAD_MODES,
+    TRADER_MODES,
     get_strategy,
 )
 from bot.models import SUPPORTED_STRATEGY_MODES, StrategySettings
-from bot.strategy import ScalpStrategy, _desk_close_signal
+from bot.strategy import COH_MODE_PARAMS, ScalpStrategy, _desk_close_signal
 from bot.telegram_app import (
     STRATEGY_MODE_NAMES,
     STRATEGY_PRESETS,
@@ -29,8 +31,10 @@ def test_catalog_counts_and_modes():
     assert len(LIBRARY_MODES) == 20
     assert len(LEAD_MODES) == 16
     assert set(LIBRARY_MODES) | set(LEAD_MODES) == set(STRATEGIES)
+    assert len(TRADER_MODES) == 13 and len(TRADER_LEAD_MODES) == 8
     assert set(LIBRARY_MODES) <= set(SUPPORTED_STRATEGY_MODES)
-    assert not (set(LEAD_MODES) & set(SUPPORTED_STRATEGY_MODES))
+    assert set(TRADER_LEAD_MODES) <= set(SUPPORTED_STRATEGY_MODES)
+    assert not ((set(LEAD_MODES) - set(TRADER_LEAD_MODES)) & set(SUPPORTED_STRATEGY_MODES))
     for mode in LIBRARY_MODES:
         s = get_strategy(mode)
         assert s and s["status"] in ("library", "near_pass")
@@ -44,11 +48,17 @@ def test_catalog_counts_and_modes():
         assert s and s["status"] == "lead"
         assert s["metrics"]["trades"] > 0
         assert s["warnings"]
+        if mode in TRADER_LEAD_MODES:
+            assert mode in STRATEGY_PRESETS and mode in STRATEGY_MODE_NAMES
+            assert _normalize_strategy_mode(mode) == mode
+            assert any("No exact public performance stats" in w for w in s["warnings"])
+            assert any("Tested live proxy" in r for r in s["rules"])
 
 
 def test_active_modes_and_card_markdown():
     modes, params = desk._active_modes()
-    assert set(modes) == set(SUPPORTED_STRATEGY_MODES)
+    assert set(modes) == set(COH_MODE_PARAMS) | set(LIBRARY_MODES)
+    assert not (set(TRADER_LEAD_MODES) & set(modes))
     for mode in LIBRARY_MODES:
         assert mode in params
         md = desk._desk_card_md("Q-9999", mode, get_strategy(mode))
@@ -60,7 +70,7 @@ def test_active_modes_and_card_markdown():
 def test_desk_close_signal_short_input_is_safe():
     settings = StrategySettings(strategy_mode="orb15_breakout", timeframe_seconds=15)
     assert _desk_close_signal("orb15_breakout", [100.0], 1.0, _ts(2026, 12, 17, 14, 0), settings) is None
-    for mode in LIBRARY_MODES:
+    for mode in tuple(dict.fromkeys(LIBRARY_MODES + TRADER_LEAD_MODES)):
         assert _desk_close_signal(mode, [100.0, 100.1], 1.0, _ts(2026, 12, 17, 14, 0), settings) is None
 
 
@@ -102,7 +112,7 @@ def test_turnaround_tuesday_signal():
 
 
 def test_every_library_mode_runs_in_live_engine():
-    for mode in LIBRARY_MODES:
+    for mode in tuple(dict.fromkeys(LIBRARY_MODES + TRADER_LEAD_MODES)):
         strat = ScalpStrategy(StrategySettings(strategy_mode=mode, timeframe_seconds=15))
         ts0 = _ts(2026, 12, 17, 13, 30)
         for k in range(260):
