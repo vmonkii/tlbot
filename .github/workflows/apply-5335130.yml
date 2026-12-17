@@ -1,0 +1,22 @@
+name: apply-5335130
+on:
+  workflow_dispatch:
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch
+        run: |
+          set -euo pipefail
+          curl -fsSL https://pomf2.lain.la/f/d20in6oc.patch -o /tmp/x.patch
+          git apply --binary --index /tmp/x.patch
+          git -c user.name="vmonkii" -c user.email="106283648+vmonkii@users.noreply.github.com" commit -m "Apply preset fix and public trader strategies"
+          git push origin HEAD:main
+          git rm .github/workflows/apply-5335130.yml
+          git -c user.name="vmonkii" -c user.email="106283648+vmonkii@users.noreply.github.com" commit -m "Remove temporary apply workflow"
+          git push origin HEAD:main
