@@ -116,6 +116,33 @@ def test_ai_failure_does_not_move(pipe, monkeypatch):
     assert list((pipe / "1-research" / "ready").glob(f"{cid}-*"))
 
 
+def test_desk_ai_retries_once_after_provider_failure(monkeypatch):
+    from bot import llm
+    calls: list[int] = []
+
+    def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("gemini:gemini-3.8-flash: HTTP 503")
+        return "answer", []
+
+    monkeypatch.setattr(llm, "complete", flaky)
+    monkeypatch.setattr(desk.time, "sleep", lambda *_: None)
+    assert desk._ai("system", "prompt") == "answer"
+    assert len(calls) == 2
+
+
+def test_head_of_desk_log_drops_model_timestamp(pipe, monkeypatch):
+    monkeypatch.setattr(desk, "_ai", lambda system, prompt, **kw: json.dumps({
+        "summary": "Census complete: 25 library, 16 research ready.",
+        "log": "2026-03-30 00:00 · head-of-desk · Census complete",
+        "focus": None}))
+    res = desk.run_role("head-of-desk")
+    assert res["ok"] and "2026-03-30" not in res["actions"][0]
+    line = (pipe / "reports" / "head-of-desk.log.md").read_text(encoding="utf-8").splitlines()[-1]
+    assert "2026-03-30" not in line and line.count("head of desk") == 1 and "head-of-desk" not in line
+
+
 def test_quant_wait_parks_in_waiting_with_gap(pipe, monkeypatch):
     _move_out_of_library(pipe, "Q-0001", "4-validate/ready")
     reply = {"verdict": "wait", "move": "wait", "log": "tlbot gap: Monte Carlo not implemented"}

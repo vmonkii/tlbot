@@ -1228,11 +1228,22 @@ def _system_prompt(role: dict[str, str]) -> str:
 
 
 def _ai(system: str, prompt: str, *, json_mode: bool = True, tier: str = "smart",
-        max_tokens: int = 3500) -> str:
+        max_tokens: int = 3500, attempts: int = 2) -> str:
+    """One desk completion. Retries once when every provider fails, so a short outage
+    (HTTP 503 or one hanging model) does not fail the role and its card."""
     from bot import llm
-    text, _sources = llm.complete(system, prompt, temperature=0.2, max_tokens=max_tokens,
-                                  json_mode=json_mode, tier=tier, timeout=75)
-    return str(text or "").strip()
+    last_exc: Exception | None = None
+    tries = max(1, attempts)
+    for attempt in range(tries):
+        try:
+            text, _sources = llm.complete(system, prompt, temperature=0.2, max_tokens=max_tokens,
+                                          json_mode=json_mode, tier=tier, timeout=75)
+            return str(text or "").strip()
+        except Exception as exc:  # noqa: BLE001 - retry a cold or overloaded provider
+            last_exc = exc
+            if attempt + 1 < tries:
+                time.sleep(4)
+    raise last_exc if last_exc is not None else RuntimeError("AI unavailable")
 
 
 def _parse_json_obj(text: str) -> dict[str, Any]:
@@ -1710,6 +1721,23 @@ def _run_advisory(role: dict[str, str], folder: str, prefix: str, topic: str, us
     return _result(role, True, [action], summary=action, file=f"{folder}/{p.name}")
 
 
+_LOG_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?(?:\s*UTC)?$")
+
+
+def _clean_log_line(line: str, role_names: tuple[str, ...]) -> str:
+    """Drop a leading timestamp and role that the model added; the log adds its own."""
+    raw = str(line or "").strip()
+    parts = [p.strip() for p in raw.split("·")]
+    names = {re.sub(r"[\s_-]+", " ", n.lower()).strip() for n in role_names if n}
+    while len(parts) > 1:
+        head = parts[0]
+        if _LOG_DATE_RE.match(head) or re.sub(r"[\s_-]+", " ", head.lower()).strip() in names:
+            parts.pop(0)
+        else:
+            break
+    return " · ".join(p for p in parts if p) or raw
+
+
 def _append_report_log(role_name: str, text: str) -> None:
     p = pipeline_dir() / "reports" / "head-of-desk.log.md"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -1745,7 +1773,8 @@ def _run_head_of_desk(role: dict[str, str], use_ai: bool) -> dict[str, Any]:
         f"Platform gaps:\n{gaps or '(none)'}\n\n"
         "Check the desk: what works, what waits, what stalls. Never invent numbers or verdicts. "
         "Reply with ONE JSON object: {\"summary\": \"3-5 short lines for the owner\", "
-        "\"log\": \"one short log line\", \"focus\": \"one-line research focus or null\"}"
+        "\"log\": \"one short log line, no timestamp and no role\", "
+        "\"focus\": \"one-line research focus or null\"}"
     )
     try:
         raw = _ai(_system_prompt(role), prompt)
@@ -1756,6 +1785,7 @@ def _run_head_of_desk(role: dict[str, str], use_ai: bool) -> dict[str, Any]:
     if not summary:
         return _result(role, True, [], summary="Nothing to report.")
     log_txt = re.sub(r"\s+", " ", str(obj.get("log") or summary.splitlines()[0])).strip()[:300]
+    log_txt = _clean_log_line(log_txt, (role["log_name"], role["name"]))[:300]
     focus = str(obj.get("focus") or "").strip()
     with _LOCK:
         _append_report_log(role["log_name"], log_txt)
