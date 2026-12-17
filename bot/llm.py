@@ -29,11 +29,11 @@ OPENAI_PROVIDERS = [
     ("featherless", "https://api.featherless.ai/v1/chat/completions", ("FEATHERLESS_API_KEY",), "FEATHERLESS_MODELS",
      ["huihui-ai/Huihui-Qwen3.8-27B-abliterated", "huihui-ai/Huihui-Qwen3.6-35B-A3B-abliterated"]),
     ("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", ("NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY"), "NVIDIA_MODELS",
-     ["z-ai/glm-5.3-flash", "nvidia/nemotron-3-ultra-550b-a55b", "deepseek-ai/deepseek-v4.1-flash"]),
+     ["nvidia/nemotron-3-ultra-550b-a55b", "z-ai/glm-5.3-flash", "deepseek-ai/deepseek-v4.1-flash"]),
     ("groq", "https://api.groq.com/openai/v1/chat/completions", ("GROQ_API_KEY",), "GROQ_MODELS",
-     ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]),
+     ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "qwen/qwen3.8-27b"]),
     ("cloudflare", "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions",
-     ("CLOUDFLARE_API_TOKEN", "CLOUDFARE_API_TOKEN"), "CLOUDFLARE_MODELS", ["@cf/openai/gpt-oss-120b", "@cf/qwen/qwen3.8-27b"]),
+     ("CLOUDFLARE_API_TOKEN", "CLOUDFARE_API_TOKEN"), "CLOUDFLARE_MODELS", ["@cf/openai/gpt-oss-120b", "@cf/moonshotai/kimi-k2.6", "@cf/qwen/qwen3.8-27b"]),
     ("openrouter", "https://openrouter.ai/api/v1/chat/completions", ("OPENROUTER_API_KEY",), "OPENROUTER_MODEL",
      ["nvidia/nemotron-3-ultra-550b-a55b:free", "qwen/qwen3.8-27b:free", "openrouter/free"]),
     ("mistral", "https://api.mistral.ai/v1/chat/completions", ("MISTRAL_API_KEY",), "MISTRAL_MODELS",
@@ -208,7 +208,7 @@ def get_cascade_tiers(task: str = "chat") -> list[dict[str, Any]]:
             "name": "groq",
             "base_url": "https://api.groq.com/openai/v1",
             "env_key": "GROQ_API_KEY",
-            "models": ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
+            "models": ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "qwen/qwen3.8-27b"],
         },
         {
             "name": "featherless",
@@ -220,7 +220,7 @@ def get_cascade_tiers(task: str = "chat") -> list[dict[str, Any]]:
             "name": "nvidia",
             "base_url": "https://integrate.api.nvidia.com/v1",
             "env_key": "NVIDIA_API_KEY",
-            "models": ["z-ai/glm-5.3-flash", "nvidia/nemotron-3-ultra-550b-a55b", "deepseek-ai/deepseek-v4.1-flash"],
+            "models": ["nvidia/nemotron-3-ultra-550b-a55b", "z-ai/glm-5.3-flash", "deepseek-ai/deepseek-v4.1-flash"],
         },
     ]
     return tiers

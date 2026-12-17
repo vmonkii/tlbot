@@ -455,7 +455,8 @@ def _write(path: Path, text: str) -> None:
 
 def _append_log_dir(card_dir: Path, role: str, text: str) -> None:
     p = card_dir / "log.md"
-    line = f"{_stamp()} · {role} · {re.sub(r'\\s+', ' ', text).strip()[:400]}"
+    clean = re.sub(r"\s+", " ", text).strip()[:400]
+    line = f"{_stamp()} · {role} · {clean}"
     try:
         existing = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
     except OSError:
@@ -1544,7 +1545,8 @@ def _append_report_log(role_name: str, text: str) -> None:
         prev = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
     except OSError:
         prev = ""
-    line = f"{_stamp()} · {role_name} · {re.sub(r'\\s+', ' ', text).strip()[:400]}"
+    clean = re.sub(r"\s+", " ", text).strip()[:400]
+    line = f"{_stamp()} · {role_name} · {clean}"
     _write(p, prev.rstrip("\n") + ("\n" if prev.strip() else "") + line)
 
 
