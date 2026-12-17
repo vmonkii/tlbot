@@ -118,3 +118,18 @@ def test_logout(client):
     assert client.get("/mf/api/state").status_code == 200
     assert client.post("/mf/api/logout").status_code == 200
     assert client.get("/mf/api/state").status_code == 401
+
+
+def test_register_handlers_on_real_telegram_app():
+    """The /web handlers must register on python-telegram-bot without errors."""
+    from telegram.ext import Application, CallbackQueryHandler, CommandHandler
+
+    from bot import mainframe
+
+    tg_app = Application.builder().token("123456:TEST-TOKEN-NOT-USED").build()
+    mainframe.register(tg_app)
+    groups = tg_app.handlers
+    assert any(isinstance(h, CommandHandler) and "web" in h.commands
+               for handlers in groups.values() for h in handlers)
+    assert any(isinstance(h, CallbackQueryHandler) and getattr(h.pattern, "pattern", None) == r"^mf:web$"
+               for h in groups.get(-1, []))

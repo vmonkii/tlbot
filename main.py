@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
 import traceback
 
 
@@ -79,6 +80,14 @@ def main() -> None:
         traceback.print_exc()
         sys.exit(4)
 
+    # Start the web mainframe FIRST so hosting platforms (Render) see an open
+    # port right away, even if Telegram is slow or another instance is polling.
+    try:  # additive web mainframe; never allowed to stop the trading bot
+        from bot import mainframe
+        mainframe.start(store, manager, app._app)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Mainframe not started: %s", exc)
+
     # Quick connectivity check so the user sees confirmation that the token works.
     # IMPORTANT: We run the probe in a dedicated event loop and then install a
     # fresh one as the thread's default, because python-telegram-bot's
@@ -111,19 +120,25 @@ def main() -> None:
 
     # Register a global error handler so Conflict / network errors are reported
     # cleanly instead of dumping raw tracebacks at the user.
+    last_conflict_log = 0.0
     try:
         from telegram.error import Conflict, NetworkError, TimedOut
         from telegram.ext import ContextTypes
         from telegram import Update
 
         async def _on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+            nonlocal last_conflict_log
             err = context.error
             if isinstance(err, Conflict):
-                log.error(
-                    "Telegram Conflict: another instance of this bot is already "
-                    "polling. Stop the other instance (or revoke the token via "
-                    "@BotFather and update .env) and try again."
-                )
+                now = time.time()
+                if now - last_conflict_log >= 300:
+                    last_conflict_log = now
+                    log.error(
+                        "Telegram Conflict: another instance is polling with this token. "
+                        "Stop the other instance (your PC, an old deploy, or another Render "
+                        "service). This instance keeps retrying and the Mainframe web UI "
+                        "stays online."
+                    )
             elif isinstance(err, (NetworkError, TimedOut)):
                 log.warning("Transient network error: %s", err)
             else:
@@ -131,12 +146,6 @@ def main() -> None:
         app._app.add_error_handler(_on_error)
     except Exception:  # noqa: BLE001
         pass
-
-    try:  # additive web mainframe; never allowed to stop the trading bot
-        from bot import mainframe
-        mainframe.start(store, manager, app._app)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("Mainframe not started: %s", exc)
 
     log.info("Bot is ONLINE. Open Telegram and send /start to your bot.")
     log.info("Press Ctrl+C to stop.")

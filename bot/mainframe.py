@@ -851,16 +851,25 @@ def register(tg_app) -> None:
         await _send(update, context)
 
     tg_app.add_handler(CommandHandler("web", _send))
-    tg_app.add_handler(CallbackQueryHandler(_cb, pattern=r"^mf:web$", group=-1))
+    tg_app.add_handler(CallbackQueryHandler(_cb, pattern=r"^mf:web$"), group=-1)
 
 
 def start(store, manager, tg_app=None) -> None:
     _ctx.update(store=store, manager=manager)
     if tg_app is not None:
-        register(tg_app)
+        try:  # Telegram wiring must never stop the web server
+            register(tg_app)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Mainframe Telegram handlers not registered: %s", exc)
     port = int(os.getenv("PORT") or os.getenv("WEB_PORT") or 8080)
     app = make_app()
-    threading.Thread(target=lambda: app.run(host="0.0.0.0", port=port, debug=False, threaded=True, use_reloader=False),
-                     name="mainframe-web", daemon=True).start()
+
+    def _serve() -> None:
+        try:
+            app.run(host="0.0.0.0", port=port, debug=False, threaded=True, use_reloader=False)
+        except Exception:  # noqa: BLE001
+            log.exception("Mainframe web server failed on :%s", port)
+
+    threading.Thread(target=_serve, name="mainframe-web", daemon=True).start()
     threading.Thread(target=_loops, args=(public_url(),), name="mainframe-loops", daemon=True).start()
     log.info("Mainframe web on :%s (%s)", port, public_url() or "set PUBLIC_URL")

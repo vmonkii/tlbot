@@ -1685,9 +1685,20 @@ class TelegramTradingBot:
             await asyncio.sleep(30)
 
     async def _on_post_init(self, app) -> None:
-        asyncio.create_task(self._daily_reset_loop(app))
+        self._daily_reset_task = asyncio.create_task(self._daily_reset_loop(app))
+
+    async def _on_post_shutdown(self, app) -> None:
+        task = getattr(self, "_daily_reset_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
     def run(self) -> None:
         self._app.post_init = self._on_post_init
+        self._app.post_shutdown = self._on_post_shutdown
         self._app.run_polling(drop_pending_updates=True)
 
     def _disarm_allout(self, user_id: int) -> str:
