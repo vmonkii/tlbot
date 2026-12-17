@@ -39,7 +39,7 @@ RAPID_MODES = tuple(m for m in (
     'breakout_sma_momentum', 'orb_ma_trend',
 ) if m in SUPPORTED_STRATEGY_MODES)
 STYLES = {'rapid', 'classic', 'all'}
-QUOTE_CONCURRENCY = 24        # symbols quoted in parallel per scan cycle
+QUOTE_CONCURRENCY = 8         # symbols quoted in parallel per scan cycle (keeps broker rate limits calm)
 SYMBOL_DROP_AFTER = 3         # failed quotes (with every alternate tried) before a market is dropped
 SYMBOL_SUFFIXES = ('.ecn', '.cash', '.raw', '.pro')
 # The same instrument is written differently broker to broker. When a quote
@@ -98,7 +98,7 @@ HISTORY_ATTEMPTS = 3          # candle-seed retries before we fall back to ticki
 TRAIL_SYNC_SECONDS = 1.0      # how often a real account's trailing stop is pushed
 LEVEL_MAP = {'gex_call_wall': 'call_wall', 'gex_put_wall': 'put_wall',
              'gex_flip': 'gamma_flip', 'iv_upper': 'iv_upper', 'iv_lower': 'iv_lower'}
-QUOTE_INTERVAL = 0.5
+QUOTE_INTERVAL = 0.75
 LEVEL_TTL = 900
 ERROR_TTL = 90.0      # an error stays visible this long (longer than a dashboard refresh), unless a position is orphaned
 
@@ -755,19 +755,22 @@ class AllOutScanner:
     # ------------------------------------------------------------ broker I/O
     @staticmethod
     def _why(exc: Exception) -> str:
-        """Broker rejection text is useful (margin, market closed, HTTP status); show it."""
+        """Short, useful broker error text; never paste a full HTML block page."""
         text = str(exc).strip().replace('\n', ' ')[:140]
         resp = getattr(exc, 'response', None)
         code = getattr(resp, 'status_code', None)
-        if code is not None:
-            body = ''
+        body = ''
+        if resp is not None:
             try:
-                body = (resp.text or '').strip().replace('\n', ' ')[:100]
+                body = (resp.text or '').strip().replace('\n', ' ')[:200]
             except Exception:
                 pass
-            return f'{type(exc).__name__} {code}' + (f': {body}' if body else '')
-        if text and isinstance(exc, (BrokerApiError, AttributeError, KeyError, ValueError, TypeError, OSError)):
-            return f'{type(exc).__name__}: {text}'
+        low = (text + ' ' + body).lower()
+        if '<!doctype html' in low or '<html' in low:
+            head = f'{type(exc).__name__} {code}' if code is not None else type(exc).__name__
+            return f'{head}: broker returned an HTML block page (temporary rate limit or Cloudflare check)'
+        if code is not None:
+            return f'{type(exc).__name__} {code}' + (f': {body[:100]}' if body else '')
         return f'{type(exc).__name__}: {text}' if text else type(exc).__name__
 
     @staticmethod
@@ -916,14 +919,14 @@ class AllOutScanner:
                 float(getattr(self.config.strategy, 'margin_per_contract_override', 0.0)))
             qty = qty if own_margin else cap_qty_by_margin(qty, self._balance, mpu,
                                     float(getattr(self.config.strategy, 'margin_buffer', 0.95)),
-                                    whole=self.markets[symbol] == 'futures')
+                                    whole=self.markets.get(symbol) == 'futures')
             if qty <= 0:
                 self.skip = f'{symbol}: free margin cannot cover the minimum size.'
                 self._failed_until[symbol] = time.time() + 30
                 return None
         except Exception:
             pass
-        whole = self.markets[symbol] == 'futures' and not own_margin  # CFD lots are fractional
+        whole = self.markets.get(symbol) == 'futures' and not own_margin  # CFD lots are fractional
         qty = float(math.floor(qty)) if whole else math.floor(qty * 100 + 1e-9) / 100
         if qty <= 0:
             self.skip = f'{symbol}: risk budget cannot cover the minimum size.'
@@ -1394,11 +1397,13 @@ class AllOutScanner:
             except Exception as exc:  # noqa: BLE001
                 last = exc
                 code = getattr(getattr(exc, 'response', None), 'status_code', None)
-                transient = code in {401, 429, 500, 502, 503, 504} or 'Timeout' in type(exc).__name__ \
-                    or 'Connection' in type(exc).__name__
+                raw = str(exc).lower()
+                transient = (code in {401, 429, 500, 502, 503, 504} or 'Timeout' in type(exc).__name__
+                             or 'Connection' in type(exc).__name__ or '<!doctype html' in raw
+                             or '<html' in raw)
                 if not transient or attempt == 2:
                     break
-                await asyncio.sleep(0.6 * (attempt + 1))
+                await asyncio.sleep(1.0 * (attempt + 1))
         assert last is not None
         raise last
 
@@ -1612,11 +1617,19 @@ class AllOutScanner:
             symbol, side, risk, rr, label, queued = self.chart_queue.popleft()
             if time.time() - queued > 180:
                 continue                      # stale: the bar it fired on is long gone
+            word = 'LONG' if side > 0 else 'SHORT'
+            # The market list can rename a ticker while the setup waits in the queue
+            # (XAU/USD -> XAUUSD ...). Resolve it again so an old spelling never crashes.
+            if symbol not in self.markets:
+                fresh = self.resolve_market(label) or self.resolve_market(symbol)
+                if fresh is None:
+                    self._say(f'❌ AllOut skipped {label} {word} ({symbol}): that market is not on the AllOut list.')
+                    continue
+                symbol = fresh
             try:
                 why = await self._take_chart(client, symbol, side, risk, rr, label)
             except Exception as exc:
                 why = f'failed ({self._why(exc)})'
-            word = 'LONG' if side > 0 else 'SHORT'
             if why:
                 self._say(f'❌ AllOut skipped {label} {word} ({symbol}): {why}')
             else:
@@ -1631,6 +1644,8 @@ class AllOutScanner:
         from bot.margin import resolve_daily_limit, resolve_daily_target
         now = time.time()
         base = self.config.strategy
+        if symbol not in self.markets:
+            return 'that market is no longer on the AllOut list.'
         if symbol in self.positions:
             return 'already in a trade on it.'
         if len(self.positions) >= self.max_open:

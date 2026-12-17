@@ -1,4 +1,9 @@
-"""Chart pictures: /chart, /setups, and /alerts. With the engine running, fresh setups auto-trade. No AI calls. Orders only go through the engine's own entry path."""
+"""TradingView chart pictures: /chart, /setups, /alerts.
+
+Signals come from TradingView's public scanner data and screenshots are real
+TradingView chart pages (Playwright). With AllOut or the engine running, fresh
+setups auto-trade through the same limits and broker path as /run.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -11,18 +16,17 @@ import time
 from datetime import datetime, timezone
 
 import requests
-from PIL import Image, ImageDraw
 
-from bot import file_push, specialists
+from bot import file_push, tradingview
 
 log = logging.getLogger(__name__)
-BAR = 900  # 15 minute bars
-W, H, PAD, SHOWN = 1200, 700, 90, 90
-_state = {"on": os.getenv("CHART_ALERTS", "") == "1", "sent": set(), "bot": None, "min": float(os.getenv("CHART_MIN_SCORE", "0") or 0)}
+BAR = 900  # 15 minute TradingView chart/signal timeframe
+_state = {"on": os.getenv("CHART_ALERTS", "") == "1", "sent": set(), "bot": None,
+          "min": float(os.getenv("CHART_MIN_SCORE", "0") or 0)}
 
 
 def watchlist() -> list[str]:
-    return [s.strip().upper() for s in os.getenv("CHART_WATCHLIST", "MNQ,MES,MGC,MCL,BTC").split(",") if s.strip()]
+    return [s.strip().upper() for s in os.getenv("CHART_WATCHLIST", "MGC,MES,MNQ,MCL,BTC").split(",") if s.strip()]
 
 
 def _scanner():
@@ -35,180 +39,156 @@ def _scanner():
 
 
 def active_watchlist() -> list[str]:
-    """CHART_WATCHLIST, plus every AllOut market that Yahoo can chart while AllOut is running.
-    Names that are the same market under another spelling (MGC / XAUUSD) are charted once."""
+    """CHART_WATCHLIST plus every AllOut market, one name per TradingView symbol."""
     names, seen = [], set()
     sc = _scanner()
     for n in watchlist() + (list(sc.markets) if sc else []):
-        y = specialists.yahoo_symbol(n)
-        key = y or n
-        if (sc is None or y) and key not in seen:
+        key = tradingview.tv_symbol(n) or n.upper()
+        if key and key not in seen:
             seen.add(key)
             names.append(n)
     return names
 
 
-def fetch(name: str) -> list[tuple]:
-    """Completed (time, open, high, low, close) bars from Yahoo. Empty on failure."""
-    symbol = specialists.yahoo_symbol(name) or name
+def _safe_signal(name: str) -> dict | None:
     try:
-        r = requests.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
-                         params={"range": "5d", "interval": "15m"}, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
-        r.raise_for_status()
-        d = r.json()["chart"]["result"][0]
-        q = d["indicators"]["quote"][0]
-        now = time.time()
-        return [b for b in zip(d["timestamp"], q["open"], q["high"], q["low"], q["close"])
-                if None not in b and b[0] + BAR <= now]
-    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
-        log.warning("chart data failed (%s)", type(exc).__name__)
+        return tradingview.signal(name, tf_min=BAR // 60)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("TradingView signal failed for %s (%s)", name, type(exc).__name__)
+        return None
+
+
+def _collect_positions(uid: int | None) -> list[dict]:
+    """Open AllOut / engine positions for the chart strip and caption."""
+    if uid is None:
         return []
-
-
-def ema(values, n):
-    out, k = [values[0]], 2 / (n + 1)
-    for v in values[1:]:
-        out.append(out[-1] + k * (v - out[-1]))
-    return out
-
-
-def setup_at(bars, i, fast, slow):
-    """A setup confirmed on the close of bar i, or None. Uses nothing after bar i."""
-    if i < 50:
-        return None
-    _, o, h, l, c = bars[i]
-    atr = sum(b[2] - b[3] for b in bars[i - 13:i + 1]) / 14
-    if atr <= 0:
-        return None
-    hi, lo = max(b[2] for b in bars[i - 20:i]), min(b[3] for b in bars[i - 20:i])
-    up = fast[i] > slow[i]
-    side = kind = None
-    if l < lo and c > lo and c > o:
-        side, kind = 1, "liquidity sweep"
-    elif h > hi and c < hi and c < o:
-        side, kind = -1, "liquidity sweep"
-    elif up and c > hi:
-        side, kind = 1, "breakout"
-    elif not up and c < lo:
-        side, kind = -1, "breakdown"
-    elif up and l <= fast[i] < c and c > o:
-        side, kind = 1, "trend pullback"
-    elif not up and h >= fast[i] > c and c < o:
-        side, kind = -1, "trend pullback"
-    if not side:
-        return None
-    stop = (l - 0.25 * atr) if side > 0 else (h + 0.25 * atr)
-    risk = abs(c - stop)
-    if not 0.4 * atr <= risk <= 2.5 * atr:
-        return None
-    # clean = strong candle body, directional price action, trend agreement
-    path = sum(abs(bars[j][4] - bars[j - 1][4]) for j in range(i - 19, i + 1)) or 1
-    score = (40 * abs(c - o) / max(h - l, 1e-9) + 40 * abs(c - bars[i - 20][4]) / path
-             + (20 if up == (side > 0) else 0))
-    return {"i": i, "side": side, "kind": kind, "entry": c, "stop": stop,
-            "target": c + side * 2 * risk, "score": round(score)}
-
-
-def outcome(bars, s) -> str:
-    for _, _, h, l, _ in bars[s["i"] + 1:]:
-        if (l <= s["stop"]) if s["side"] > 0 else (h >= s["stop"]):
-            return "stopped out"  # checked first: assume the worst inside one bar
-        if (h >= s["target"]) if s["side"] > 0 else (l <= s["target"]):
-            return "hit 2R"
-    return "still open"
-
-
-def find(bars):
-    if len(bars) < 51:
+    bot = _state["bot"]
+    if bot is None:
         return []
-    closes = [b[4] for b in bars]
-    fast, slow = ema(closes, 20), ema(closes, 50)
-    return [s for i in range(50, len(bars)) if (s := setup_at(bars, i, fast, slow))]
+    rows: list[dict] = []
+    try:
+        sc = bot._manager.allout_scanner(uid)
+        if sc is not None:
+            for p in list(sc.positions.values()):
+                mark = sc._marks.get(p.symbol) or p.entry
+                pnl = (mark - p.entry) * p.side * p.qty * p.point_value - p.cost
+                rows.append({"symbol": p.symbol, "side": p.side, "qty": p.qty,
+                             "entry": p.entry, "stop": p.stop, "target": p.target, "pnl": pnl})
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        snap = bot._manager.status(uid)
+        if (snap and snap.running and not getattr(snap, "allout", False)
+                and snap.position and snap.position != "flat"
+                and not any(r.get("symbol") == snap.symbol for r in rows)):
+            side = 1 if "long" in str(snap.position).lower() else -1
+            rows.append({"symbol": snap.symbol or "trade", "side": side, "qty": 0,
+                         "entry": snap.entry_price, "stop": snap.stop_loss_price,
+                         "target": snap.take_profit_price, "pnl": snap.unrealized_pnl})
+    except Exception:  # noqa: BLE001
+        pass
+    return rows
 
 
-def render(name, bars, s=None) -> bytes:
-    start = max(0, len(bars) - SHOWN) if s is None else max(0, min(s["i"] - 60, len(bars) - SHOWN))
-    view = bars[start:start + SHOWN]
-    levels = [s["entry"], s["stop"], s["target"]] if s else []
-    top, bottom = max([b[2] for b in view] + levels), min([b[3] for b in view] + levels)
-    span = (top - bottom) or 1
-    img = Image.new("RGB", (W, H), "#131722")
-    d = ImageDraw.Draw(img)
-    y = lambda p: 50 + (top - p) / span * (H - 90)
-    step = (W - PAD - 20) / SHOWN
-    x = lambda k: 10 + k * step + step / 2
-    for n in range(5):
-        p = bottom + span * n / 4
-        d.line([(0, y(p)), (W - PAD, y(p))], fill="#2a2e39")
-        d.text((W - PAD + 6, y(p) - 6), f"{p:.6g}", fill="#b2b5be")
-    for k, (_, o, h, l, c) in enumerate(view):
-        color = "#26a69a" if c >= o else "#ef5350"
-        d.line([(x(k), y(h)), (x(k), y(l))], fill=color)
-        d.rectangle([x(k) - step * .35, y(max(o, c)), x(k) + step * .35, y(min(o, c)) + 1], fill=color)
-    closes = [b[4] for b in bars]
-    for n, color in ((20, "#f5c542"), (50, "#5b8def")):
-        d.line([(x(k), y(v)) for k, v in enumerate(ema(closes, n)[start:start + SHOWN])], fill=color, width=2)
-    title = f"{name}  15m  (Yahoo, may be delayed)  times UTC"
+def _positions_text(rows: list[dict]) -> str:
+    if not rows:
+        return "📌 Bot positions: flat"
+    lines = [f"📌 Bot positions ({len(rows)}):"]
+    for p in rows[:4]:
+        side = "LONG" if int(p.get("side", 0)) > 0 else "SHORT"
+        bits = [f"{p.get('symbol', '?')} {side}"]
+        if p.get("entry"):
+            bits.append(f"@ {float(p['entry']):.6g}")
+        if p.get("stop"):
+            bits.append(f"SL {float(p['stop']):.6g}")
+        if p.get("target"):
+            bits.append(f"TP {float(p['target']):.6g}")
+        if p.get("pnl") is not None:
+            bits.append(f"PnL {float(p['pnl']):+.2f}")
+        lines.append(" ".join(bits))
+    if len(rows) > 4:
+        lines.append(f"+{len(rows) - 4} more")
+    return "\n".join(lines)
+
+
+def _tv_caption(name: str, s: dict | None, rows: list[dict], note: str = "") -> str:
+    when = datetime.now(timezone.utc).strftime("%a %H:%M UTC")
+    lines = []
     if s:
-        k = s["i"] - start
-        for label, key, color in (("ENTRY", "entry", "#ffffff"), ("STOP", "stop", "#ef5350"), ("2R", "target", "#26a69a")):
-            d.line([(x(k), y(s[key])), (W - PAD, y(s[key]))], fill=color, width=2)
-            d.text((W - PAD + 6, y(s[key]) - 6), f"{label} {s[key]:.6g}", fill=color)
-        d.ellipse([x(k) - 8, y(s["entry"]) - 8, x(k) + 8, y(s["entry"]) + 8], outline="#ffffff", width=2)
-    d.text((12, 12), title, fill="#ffffff")
-    for k in range(0, len(view), 15):
-        d.text((x(k) - 14, H - 25), datetime.fromtimestamp(view[k][0], timezone.utc).strftime("%H:%M"), fill="#b2b5be")
-    out = io.BytesIO()
-    img.save(out, "PNG")
-    return out.getvalue()
+        lines.append(f"{name} {'LONG' if s['side'] > 0 else 'SHORT'} {s['kind']} "
+                     f"(TradingView {s['tf_min']}m), {when}")
+        lines.append(f"Entry {s['entry']:.6g} | Stop {s['stop']:.6g} | 2R {s['target']:.6g}")
+        lines.append(f"Clean score {s['score']}/100 | Picture only.")
+    else:
+        lines.append(f"📺 {name} · TradingView {BAR // 60}m chart · {when}")
+        lines.append("No clean setup right now.")
+    lines.append(_positions_text(rows))
+    if note:
+        lines.append(note)
+    return "\n".join(lines)[:1000]
 
 
-def caption(name, bars, s) -> str:
-    when = datetime.fromtimestamp(bars[s["i"]][0] + BAR, timezone.utc).strftime("%a %H:%M UTC")
-    return (f"{name} {'LONG' if s['side'] > 0 else 'SHORT'} {s['kind']}, {when}\n"
-            f"Entry {s['entry']:.6g} | Stop {s['stop']:.6g} | 2R {s['target']:.6g}\n"
-            f"Clean score {s['score']}/100 | {outcome(bars, s)}\nPicture only.")
-
-
-def buttons(name, bars, s, confirm=False):
-    """Trade button, only for a setup that is still fresh."""
-    if s is None or time.time() - bars[s["i"]][0] > 3 * BAR:
+def _setup_buttons(name: str, s: dict | None, confirm: bool = False) -> dict | None:
+    if not s or s["side"] not in (-1, 1):
+        return None
+    if time.time() - int(s.get("at", 0)) > 3 * BAR:
         return None
     side = "LONG" if s["side"] > 0 else "SHORT"
     label = f"✅ Confirm {side} {name}" if confirm else f"⚡ Trade {side} with my bot"
     return {"inline_keyboard": [[{"text": label, "callback_data":
-            f"trade:{'ok' if confirm else 'ask'}:{name}:{s['side']}:{bars[s['i']][0]}"}]]}
+            f"trade:{'ok' if confirm else 'ask'}:{name}:{s['side']}:{int(s['at'])}"}]]}
 
 
-def cleanest(limit: int = 3) -> list[tuple[str, bytes]]:
-    """Best setup per symbol in its last 24h of trading, ranked by score at signal time (not by result)."""
-    best = []
-    for name in watchlist():
-        bars = fetch(name)
-        today = [s for s in find(bars) if bars[s["i"]][0] >= bars[-1][0] - 86400]
-        if today:
-            best.append((max(today, key=lambda s: s["score"]), name, bars))
-    best.sort(key=lambda t: t[0]["score"], reverse=True)
-    return [(caption(n, b, s), render(n, b, s)) for s, n, b in best[:limit]]
+def chart_picture(name: str, uid: int | None, *, use_saved_url: bool = False) -> bytes:
+    rows = _collect_positions(uid)
+    return tradingview.chart_image(name, positions=rows, interval=str(BAR // 60),
+                                   use_saved_url=use_saved_url)
 
 
-def fresh_alerts() -> list[tuple[str, bytes]]:
+def cleanest(limit: int = 3, uid: int | None = None) -> list[tuple[str, bytes]]:
+    """Best TradingView setups across the watchlist, ranked by clean score."""
     found = []
-    for name in active_watchlist():
-        bars = fetch(name)
-        if not bars or time.time() - bars[-1][0] > 3 * BAR:  # market closed or stale feed
+    for name in watchlist():
+        s = _safe_signal(name)
+        if not s:
             continue
-        market = specialists.yahoo_symbol(name) or name
-        for s in find(bars):
-            key = (market, bars[s["i"]][0])
-            if s["i"] == len(bars) - 1 and s["score"] >= _state["min"] and key not in _state["sent"]:
-                _state["sent"].add(key)
-                head, tail, markup = "👀 Here's a nice one\n", "", buttons(name, bars, s)
-                if markup and engine_running():  # engine / AllOut on = auto-trade on, no tap
-                    problem = auto_enter(name, s)
-                    head, markup = (("🤖 Auto-taking this one\n" if not problem else "👀 Setup (not taken)\n"), None)
-                    tail = "\n" + ("📨 Sent to AllOut/engine (its limits still apply)." if not problem else f"❌ {problem}")
-                found.append((head + caption(name, bars, s) + tail, render(name, bars, s), markup))
+        try:
+            png = chart_picture(name, uid)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("TradingView chart failed for %s (%s)", name, type(exc).__name__)
+            continue
+        found.append((s["score"], name, s, png))
+    found.sort(key=lambda t: t[0], reverse=True)
+    return [(_tv_caption(n, s, []), png) for _, n, s, png in found[:limit]]
+
+
+def fresh_alerts() -> list[tuple[str, bytes, dict | None]]:
+    """One alert per new setup (per 15m bucket). Returns (caption, png, markup)."""
+    found = []
+    uid = _uid()
+    for name in active_watchlist():
+        s = _safe_signal(name)
+        if not s or s["score"] < _state["min"]:
+            continue
+        key = (s["tv_symbol"], s["tf"], s["bucket"])
+        if key in _state["sent"]:
+            continue
+        try:
+            png = chart_picture(name, uid)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("TradingView chart failed for %s (%s)", name, type(exc).__name__)
+            continue
+        _state["sent"].add(key)
+        rows = _collect_positions(uid)
+        head, tail, markup = "", "", _setup_buttons(name, s)
+        if markup and engine_running():  # engine / AllOut on = auto-trade on, no tap
+            problem = auto_enter(name, s)
+            head = "🤖 Auto-taking this one\n" if not problem else "👀 Setup (not taken)\n"
+            markup = None
+            tail = ("\n📨 Sent to AllOut/engine (its limits still apply)." if not problem
+                    else f"\n❌ {problem}")
+        caption = "👀 Here's a nice one\n" + _tv_caption(name, s, rows) + tail
+        found.append((caption[:1000], png, markup))
     return found
 
 
@@ -230,14 +210,14 @@ def _notify(text: str) -> None:
     if not (token and chat):
         return
     try:
-        requests.post(f"https://api.telegram.org/bot{token}/sendMessage", data={"chat_id": chat, "text": text}, timeout=15)
+        requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                      data={"chat_id": chat, "text": text}, timeout=15)
     except Exception as exc:  # noqa: BLE001 - never log the URL, it holds the token
         log.warning("chart notify failed (%s)", type(exc).__name__)
 
 
-def auto_enter(name, s) -> str:
-    """Hand a fresh setup to AllOut (symbol mapped to its own market) or the running engine.
-    `s` is the setup dict. Returns why not, or ""."""
+def auto_enter(name: str, s: dict) -> str:
+    """Hand a fresh setup to AllOut (mapped to its market) or the running engine."""
     bot, chat = _state["bot"], os.getenv("TELEGRAM_CHAT_ID", "").split(",")[0].strip()
     if bot is None or not chat.lstrip("-").isdigit():
         return "Auto-trade has no user/engine to use."
@@ -260,7 +240,9 @@ def _loop() -> None:
             continue
         try:
             for text, png, markup in fresh_alerts():
-                requests.post(f"https://api.telegram.org/bot{token}/sendPhoto", data={"chat_id": chat, "caption": text, **({"reply_markup": json.dumps(markup)} if markup else {})},
+                requests.post(f"https://api.telegram.org/bot{token}/sendPhoto",
+                              data={"chat_id": chat, "caption": text,
+                                    **({"reply_markup": json.dumps(markup)} if markup else {})},
                               files={"photo": ("setup.png", png, "image/png")}, timeout=30).raise_for_status()
         except Exception as exc:  # noqa: BLE001 - never log the URL, it holds the token
             log.warning("chart alert failed (%s)", type(exc).__name__)
@@ -271,6 +253,10 @@ def register(app, bot) -> None:
     from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler
 
     _state["bot"] = bot
+    try:
+        tradingview.register(app)
+    except Exception:  # noqa: BLE001
+        log.exception("TradingView login commands not registered")
 
     def account(user_id) -> str:
         try:
@@ -281,6 +267,9 @@ def register(app, bot) -> None:
                     f"today {st.daily_realized_pnl:+.2f}")
         except Exception:  # noqa: BLE001
             return ""
+
+    async def _current_signal(name: str) -> dict | None:
+        return await asyncio.to_thread(_safe_signal, name)
 
     async def trade(update, context):
         q = update.callback_query
@@ -293,23 +282,28 @@ def register(app, bot) -> None:
         if time.time() - int(ts) > 3 * BAR:
             await q.message.reply_text("⌛ That setup is too old now. Nothing sent.")
         elif step == "ask":
-            markup = buttons(name, [(int(ts),)], {"i": 0, "side": int(side)}, confirm=True)
-            await q.message.reply_text(
-                f"Send {'BUY' if int(side) > 0 else 'SELL'} {name} to your broker? Size, stop and target come "
-                "from your bot settings, not the picture." + account(user_id),
-                reply_markup=InlineKeyboardMarkup.de_json(markup, context.bot))
+            s = await _current_signal(name)
+            if not s or s["side"] != int(side) or time.time() - int(s["at"]) > 3 * BAR:
+                await q.message.reply_text(f"⌛ That setup is gone. Check /chart {name} for the current picture.")
+            else:
+                markup = _setup_buttons(name, s, confirm=True)
+                await q.message.reply_text(
+                    f"Send {'BUY' if int(side) > 0 else 'SELL'} {name} to your broker? Size, stop and target come "
+                    "from your bot settings, not the picture." + account(user_id),
+                    reply_markup=InlineKeyboardMarkup.de_json(markup, context.bot))
         else:
             await q.edit_message_reply_markup(None)  # no double taps
-            bars = await asyncio.to_thread(fetch, name)
-            hit = next((x for x in find(bars) if bars[x["i"]][0] == int(ts) and x["side"] == int(side)), None)
-            if hit is None:
-                problem = "Could not rebuild that setup from the chart data."
+            s = await _current_signal(name)
+            if not s or s["side"] != int(side) or time.time() - int(s["at"]) > 3 * BAR:
+                problem = "That setup is gone. Check /chart for a fresh one."
             else:
                 sc = bot._manager.allout_scanner(user_id)
                 if sc is not None:
                     sc.notify = _notify
-                risk = abs(hit["entry"] - hit["stop"])
-                problem = bot._manager.request_entry(user_id, name, int(side), risk, abs(hit["target"] - hit["entry"]) / risk)
+                risk = abs(s["entry"] - s["stop"])
+                problem = bot._manager.request_entry(
+                    user_id, name, int(side), risk,
+                    abs(s["target"] - s["entry"]) / risk if risk else 2.0)
             if problem:
                 await q.message.reply_text(f"❌ {problem}")
             else:
@@ -322,24 +316,31 @@ def register(app, bot) -> None:
     app.add_handler(CallbackQueryHandler(trade, pattern=r"^trade:"), group=-2)
 
     async def chart(update, context):
-        name = (context.args[0] if context.args else watchlist()[0]).upper()
-        bars = await asyncio.to_thread(fetch, name)
-        if len(bars) < 51:
-            await update.message.reply_text(f"❌ No chart data for {name} right now.")
+        name = (context.args[0] if context.args else "").upper()
+        uid = update.effective_user.id
+        use_saved = not name and bool(tradingview.auth_status().get("chart_url"))
+        target = name or watchlist()[0]
+        await update.message.reply_text("📈 Loading TradingView chart...")
+        s = await _current_signal(target)
+        rows = await asyncio.to_thread(_collect_positions, uid)
+        try:
+            png = await asyncio.to_thread(tradingview.chart_image, target, positions=rows,
+                                          interval=str(BAR // 60), use_saved_url=use_saved)
+        except Exception as exc:  # noqa: BLE001
+            await update.message.reply_text(
+                _tv_caption(target, s, rows, f"❌ TradingView screenshot failed: {exc}")[:3500])
             return
-        found = find(bars)
-        s = found[-1] if found and found[-1]["i"] >= len(bars) - 20 else None
-        png = await asyncio.to_thread(render, name, bars, s)
-        markup = buttons(name, bars, s)
+        markup = _setup_buttons(target, s)
         await update.message.reply_photo(
-            io.BytesIO(png), caption=(caption(name, bars, s) if s else f"{name}: no recent setup.") + account(update.effective_user.id),
+            io.BytesIO(png),
+            caption=_tv_caption(target, s, rows),
             reply_markup=InlineKeyboardMarkup.de_json(markup, context.bot) if markup else None)
 
     async def setups(update, context):
-        await update.message.reply_text("🔎 Scanning...")
-        results = await asyncio.to_thread(cleanest)
+        await update.message.reply_text("🔎 Scanning TradingView...")
+        results = await asyncio.to_thread(cleanest, 3, update.effective_user.id)
         if not results:
-            await update.message.reply_text("No clean setups found (or no chart data).")
+            await update.message.reply_text("No clean setups found right now.")
         for text, png in results:
             await update.message.reply_photo(io.BytesIO(png), caption=text)
 
@@ -350,7 +351,8 @@ def register(app, bot) -> None:
         arg = (context.args or [""])[0].lower()
         if arg in ("on", "off"):
             _state["on"] = arg == "on"
-        await update.message.reply_text(f"Chart alerts {'ON' if _state['on'] else 'OFF'} for {', '.join(active_watchlist())}. /alerts on|off")
+        await update.message.reply_text(
+            f"Chart alerts {'ON' if _state['on'] else 'OFF'} for {', '.join(active_watchlist())}. /alerts on|off")
 
     async def minscore(update, context):
         if not file_push.is_authorized(update):
@@ -360,7 +362,9 @@ def register(app, bot) -> None:
             _state["min"] = max(0.0, min(100.0, float((context.args or [""])[0])))
         except ValueError:
             pass
-        await update.message.reply_text(f"Min score for auto-trade/alerts: {_state['min']:g} (0 = take every setup). /minscore 0-100. CHART_MIN_SCORE keeps it after restarts.")
+        await update.message.reply_text(
+            f"Min score for auto-trade/alerts: {_state['min']:g} (0 = take every setup). "
+            "/minscore 0-100. CHART_MIN_SCORE keeps it after restarts.")
 
     for command, fn in (("chart", chart), ("setups", setups), ("alerts", alerts), ("minscore", minscore)):
         app.add_handler(CommandHandler(command, fn))

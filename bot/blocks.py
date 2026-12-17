@@ -165,6 +165,10 @@ def redact(cmd: str) -> str:
     parts = cmd.split()
     if parts and parts[0].lower() == "/setcreds":
         return " ".join(parts[:2] + ["•••"]) if len(parts) > 1 else cmd
+    if parts and parts[0].lower() == "/tvlogin":
+        return " ".join(parts[:2] + ["•••"]) if len(parts) > 2 else cmd
+    if parts and parts[0].lower() == "/tvcookie":
+        return "/tvcookie •••"
     return cmd
 
 

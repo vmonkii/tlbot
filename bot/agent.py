@@ -38,7 +38,7 @@ CAPABILITIES = (
     "/imagine <description>: make a picture. /say <text>: send a voice message. /voice on|off|auto: spoken replies.\n"
     "- Trading engine: /status, /dashboard, /run, /stop, /setsymbol, /setstrategy, /risk, /settargets, "
     "/settrailing, /allout. When asked to manage the engine, request these (changes get a Run button).\n"
-    "- Chart pictures: /chart <symbol>, /setups (cleanest of the day, with pictures), /alerts on|off. "
+    "- Chart pictures: /chart [symbol], /setups (cleanest of the day, with TradingView screenshots), /alerts on|off, /tvlogin <email> <password>, /tvcookie <sessionid>, /tvlogout. "
     "Use these whenever the user asks to see a chart or setups.\n"
     "- /think <question>: deep reasoning (draft, critique, final). /debate <trade idea>: bull vs bear vs verdict.\n"
     "If something needs doing, request the action instead of telling the user to type it. "

@@ -73,42 +73,17 @@ def _bars_summary(symbol: str, source: str, bars: list[tuple[float, float, float
             f"ATR14 {sum(ranges) / 14:.5g}")
 
 
-def _yahoo_bars(symbol: str) -> list[tuple[float, float, float]]:
-    r = requests.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
-                     params={"range": "3mo", "interval": "1d"}, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-    r.raise_for_status()
-    q = r.json()["chart"]["result"][0]["indicators"]["quote"][0]
-    return [b for b in zip(q["high"], q["low"], q["close"]) if None not in b]
-
-
-def _binance_bars(symbol: str) -> list[tuple[float, float, float]]:
-    """Spot crypto daily bars from Binance's public data mirror (no key)."""
-    pair = symbol.upper().replace("-USD", "USDT").replace("USD", "USDT") if symbol.upper().endswith("USD") else symbol.upper()
-    r = requests.get("https://data-api.binance.vision/api/v3/klines",
-                     params={"symbol": pair, "interval": "1d", "limit": 60},
-                     headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-    r.raise_for_status()
-    return [(float(k[2]), float(k[3]), float(k[4])) for k in r.json()]
-
-
 def market_data(symbol: str) -> str:
-    """Daily bars from Yahoo (free, no key, may be delayed), with a Binance fallback for crypto."""
+    """Live TradingView quote and indicators (free, no key, may be delayed)."""
     if not symbol:
         return ""
     try:
-        out = _bars_summary(symbol, "Yahoo", _yahoo_bars(symbol))
+        from bot import tradingview
+        out = tradingview.market_summary(symbol)
         if out:
             return out
-    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
-        log.warning("yahoo market data failed (%s)", type(exc).__name__)
-    try:
-        upper = symbol.upper()
-        if upper.endswith("-USD") and len(upper.split("-")[0]) <= 5:
-            out = _bars_summary(upper, "Binance", _binance_bars(symbol))
-            if out:
-                return out
-    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
-        log.warning("binance market data failed (%s)", type(exc).__name__)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("TradingView market data failed (%s)", type(exc).__name__)
     return ""
 
 

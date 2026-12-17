@@ -218,10 +218,10 @@ _MARKET_ROWS = [
     ("BTCUSDT", "BTC/USDT", "binance", "crypto"),
     ("ETHUSDT", "ETH/USDT", "binance", "crypto"),
     ("SOLUSDT", "SOL/USDT", "binance", "crypto"),
-    ("ES=F", "S&P 500 (ES)", "yahoo", "indices"),
-    ("NQ=F", "Nasdaq 100 (NQ)", "yahoo", "indices"),
-    ("GC=F", "Gold (GC)", "yahoo", "metals"),
-    ("EURUSD=X", "EUR/USD", "yahoo", "fx"),
+    ("ES=F", "S&P 500 (ES)", "tradingview", "indices"),
+    ("NQ=F", "Nasdaq 100 (NQ)", "tradingview", "indices"),
+    ("GC=F", "Gold (GC)", "tradingview", "metals"),
+    ("EURUSD=X", "EUR/USD", "tradingview", "fx"),
 ]
 
 
@@ -240,27 +240,23 @@ def _mk_binance(symbol: str) -> dict[str, Any] | None:
         return None
 
 
-def _mk_yahoo(symbol: str) -> dict[str, Any] | None:
+def _mk_tradingview(symbol: str) -> dict[str, Any] | None:
     try:
-        q = urllib.parse.quote(symbol)
-        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{q}?interval=1m&range=1d"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=2.5) as r:
-            d = json.loads(r.read().decode())
-        meta = (d.get("chart", {}).get("result") or [{}])[0].get("meta", {})
-        price = _safe_float(meta.get("regularMarketPrice"))
-        prev = _safe_float(meta.get("chartPreviousClose") or meta.get("previousClose"))
+        from bot import tradingview
+        snap = tradingview.snapshot(symbol, None)
+        price = _safe_float(snap.get("price"))
         if price <= 0:
             return None
-        chg = ((price - prev) / prev * 100.0) if prev > 0 else 0.0
-        return {"symbol": symbol, "price": price, "change_pct": chg, "source": "yahoo"}
+        chg = _safe_float(snap.get("change"))
+        return {"symbol": symbol, "price": price, "change_pct": chg,
+                "source": "tradingview"}
     except Exception:
         return None
 
 
 def _mk_fetch(row: tuple[str, str, str, str]) -> dict[str, Any]:
     symbol, label, src, kind = row
-    res = _mk_binance(symbol) if src == "binance" else _mk_yahoo(symbol)
+    res = _mk_binance(symbol) if src == "binance" else _mk_tradingview(symbol)
     if res:
         res.update(label=label, kind=kind, ok=True)
         return res

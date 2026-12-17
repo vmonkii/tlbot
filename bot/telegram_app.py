@@ -1048,6 +1048,8 @@ class TelegramTradingBot:
 
     def _append_chat_log(self, role: str, text: str) -> None:
         clean = re.sub(r"(/setcreds\s+\w+\s+\S+\s+)\S+", r"\1•••", (text or "").strip())
+        clean = re.sub(r"(/tvlogin\s+\S+\s+).*", r"\1•••", clean)
+        clean = re.sub(r"(/tvcookie\s+).*", r"\1•••", clean)
         if not clean:
             return
         try:
@@ -2556,6 +2558,10 @@ class TelegramTradingBot:
             "<code>/settrailing &lt;trailPoints&gt; [activationPoints] [lockInPoints]</code>\n"
             "<code>/settrailpreset &lt;cut_fast|balanced|runner|off&gt;</code>\n"
             "<code>/setlevels call=5400 put=5200 flip=5300 ivhi=5450 ivlo=5180</code> - GEX / IV levels (<code>/setlevels clear</code> to reset)\n\n"
+            "📺 <b>TradingView charts</b>\n"
+            "<code>/chart [symbol]</code>  ·  <code>/setups</code>  ·  <code>/alerts on|off</code>  ·  <code>/minscore 0-100</code>\n"
+            "<code>/tvlogin &lt;email&gt; &lt;password&gt;</code>  ·  <code>/tvcookie &lt;sessionid&gt;</code>  ·  <code>/tvchart &lt;url&gt;</code>  ·  <code>/tvlogout</code>\n"
+            "Charts and positions use TradingView. Login is optional and adds your own chart.\n\n"
             "🪙 <b>Symbols</b>\n"
             "<code>/listsymbols [prefix...]</code> - what your broker offers\n"
             "<code>/fix</code> - upload mode: drop .py/.zip/.pdf/.txt/.patch → pushes to GitHub (<code>/fix error</code> = AI error fixer)\n"
