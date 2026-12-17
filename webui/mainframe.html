@@ -180,6 +180,25 @@ pre.today{margin:0;white-space:pre-wrap;font-family:var(--mono);font-size:11.5px
 .mode-chip.legacy{opacity:.75}
 .mode-chip.honor{color:var(--gold);border-color:rgba(245,194,107,.3)}
 
+/* quant desk */
+.desk-board{display:grid;grid-template-columns:repeat(9,minmax(128px,1fr));gap:8px;overflow-x:auto;padding-bottom:4px}
+.desk-col{min-width:0;border:1px solid var(--line);border-radius:var(--r-sm);background:rgba(255,255,255,.02);padding:9px 9px 10px;display:flex;flex-direction:column;gap:6px}
+.desk-col.side{background:rgba(0,0,0,.16)}
+.desk-col .dc-head{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.desk-col .dc-head b{font-family:var(--mono);color:var(--txt);font-size:10.5px}
+.desk-col .dc-sub{font-size:9.5px;color:var(--dim);font-family:var(--mono)}
+.desk-card{display:block;text-decoration:none;padding:6px 7px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.03);transition:.18s;min-width:0}
+.desk-card:hover{border-color:rgba(45,226,255,.4);background:rgba(45,226,255,.06);transform:translateY(-1px)}
+.desk-card .dc-id{font-family:var(--mono);font-size:10px;color:var(--cyan);font-weight:600}
+.desk-card .dc-title{font-size:11px;color:var(--txt);line-height:1.3;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.desk-card .dc-meta{font-size:9px;color:var(--dim);letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.desk-result{font-size:11.5px;color:var(--muted);margin-top:8px;white-space:pre-wrap;word-break:break-word;max-height:110px;overflow:auto}
+.desk-empty{font-size:10px;color:var(--dim);font-style:italic}
+a.btn{text-decoration:none}
+.desk-chip{font-family:var(--mono);font-size:9.5px;padding:2px 6px;border-radius:6px;background:rgba(45,226,255,.08);border:1px solid rgba(45,226,255,.28);color:var(--cyan);text-decoration:none;display:inline-flex;align-items:center;gap:4px;margin-top:8px}
+.desk-chip .ic{width:11px;height:11px}
+.desk-chip:hover{border-color:var(--cyan);color:#fff}
+
 /* tables */
 .tbl{width:100%;border-collapse:collapse;font-size:12px}
 .tbl th{text-align:left;font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);font-weight:600;padding:6px 8px;border-bottom:1px solid var(--line)}
@@ -363,6 +382,7 @@ footer{position:relative;z-index:2;text-align:center;color:var(--dim);font-size:
   <a href="#overview" class="active">Overview</a>
   <a href="#markets">Markets</a>
   <a href="#strategies">Strategies</a>
+  <a href="/mf/desk">Quant Desk</a>
   <a href="#ai">AI Models</a>
   <a href="#brain">Brain</a>
   <a href="#risk">Risk</a>
@@ -443,6 +463,27 @@ footer{position:relative;z-index:2;text-align:center;color:var(--dim);font-size:
         <div class="chips" id="modes-chips"><div class="skeleton" style="width:70%;height:12px"></div></div>
         <div class="empty" style="margin-top:8px">Green = your current mode. Gold = Code of Honor.</div>
       </div>
+    </div>
+  </section>
+
+  <!-- QUANT DESK -->
+  <section id="desk">
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">ATH Quant Desk</div>
+        <h2>Quant Desk</h2>
+        <div class="sub" id="desk-meta">Nine AI roles work every strategy through one pipeline.</div>
+      </div>
+      <div class="sec-side">
+        <span class="pill" id="desk-library-pill"><b id="desk-library-text">DESK</b></span>
+        <a class="btn ghost sm" href="/mf/desk">Open Quant Desk →</a>
+        <button class="btn sm" id="desk-run-btn" type="button">▶ Run swarm</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="desk-board" id="desk-board"><div class="empty">Loading the desk pipeline…</div></div>
+      <div class="desk-result" id="desk-result"></div>
+      <div class="empty" style="margin-top:8px">Each card is a strategy idea moving from Research to Build, Verify, Validate, Hold-out, Incubation and Library. Desk-approved strategies join the Strategy Deck above. Telegram: <code>/desk run all</code>.</div>
     </div>
   </section>
 
@@ -654,7 +695,7 @@ const HONOR_RULES = [
   ['lock','Daily loss + daily target stop · no averaging losers']
 ];
 
-let S = null, M = null, B = null, BT = null, MK = null, FB = null, RK = null;
+let S = null, M = null, B = null, BT = null, MK = null, FB = null, RK = null, DK = null;
 let chatHistory = [];
 let voiceOn = false;
 let pollTimer = null;
@@ -991,26 +1032,45 @@ function renderStrategies(){
     if (BT && BT.variants_tested) bits.push(num(BT.variants_tested, 0) + ' variants tested');
     if (BT && BT.datasets) bits.push(num(BT.datasets, 0) + ' datasets');
     if (BT && BT.generated_at) bits.push('generated ' + String(BT.generated_at).slice(0, 19) + ' UTC');
+    const dkCount = (BT && Array.isArray(BT.desk)) ? BT.desk.length : ((DK && DK.counts && DK.counts.library) || 0);
+    if (dkCount) bits.push(dkCount + ' desk library');
     bits.push('net of fees · train/test split');
     meta.textContent = bits.join(' · ');
   }
   const winners = (BT && Array.isArray(BT.winners)) ? BT.winners : [];
+  const deskLib = (BT && Array.isArray(BT.desk) && BT.desk.length) ? BT.desk : ((DK && Array.isArray(DK.library)) ? DK.library : []);
+  const deskByName = {};
+  deskLib.forEach(d => { if (d && d.name) deskByName[String(d.name).toLowerCase()] = d; });
+  const merged = winners.slice(0, 5).map((w, i) => {
+    const d = deskByName[String(w.name || '').toLowerCase()];
+    return Object.assign({}, w, d && d.card_id ? {desk_card_id: d.card_id} : {});
+  });
+  const mergedNames = new Set(merged.map(w => String(w.name || '').toLowerCase()));
+  deskLib.forEach(d => {
+    if (d && d.name && !mergedNames.has(String(d.name).toLowerCase())) {
+      merged.push(Object.assign({}, d, {rank: merged.length + 1}));
+    }
+  });
   if (winEl) {
-    if (!winners.length) {
+    if (!merged.length) {
       winEl.innerHTML = '<div class="card"><div class="empty">Backtest research is not ready yet. The five Code of Honor winners will appear here.</div></div>';
     } else {
-      winEl.innerHTML = winners.slice(0, 5).map((w, i) => {
+      winEl.innerHTML = merged.map((w, i) => {
         const params = (w.params && typeof w.params === 'object') ? Object.keys(w.params).slice(0, 4).map(k => {
           const val = w.params[k];
           return '<span class="pchip">' + esc(k) + '=' + esc(typeof val === 'object' ? JSON.stringify(val) : val) + '</span>';
         }).join('') : '';
-        const demo = w.source === 'preset' || !w.trades;
-        const badge = w.code_of_honor ? '<span class="badge honor">' + icon('crown') + 'Code of Honor</span>' : '<span class="badge demo">' + esc(w.family || 'strategy') + '</span>';
+        const isDesk = w.source === 'desk';
+        const demo = w.source === 'preset' || (isDesk && !w.trades);
+        const badge = isDesk
+          ? '<span class="badge honor">' + icon('crown') + 'Quant Desk · Library</span>'
+          : (w.code_of_honor ? '<span class="badge honor">' + icon('crown') + 'Code of Honor</span>' : '<span class="badge demo">' + esc(w.family || 'strategy') + '</span>');
+        const presetChip = w.source === 'preset' ? ' <span class="badge demo">preset</span>' : '';
         return '<div class="card lift win-card">' +
           '<div class="w-top"><div><h4>' + esc(w.title || String(w.name || '').replace(/_/g, ' ')) + '</h4>' +
             '<div class="w-fam">' + esc(w.name || '') + (w.timeframe ? ' · ' + esc(w.timeframe) : '') + '</div></div>' +
             '<div class="w-rank">#' + esc(w.rank || i + 1) + '</div></div>' +
-          '<div style="margin-top:8px">' + badge + (demo ? ' <span class="badge demo">preset</span>' : '') + '</div>' +
+          '<div style="margin-top:8px">' + badge + presetChip + '</div>' +
           '<div class="w-stats">' +
             '<div class="w-stat"><small>Trades</small><b>' + (w.trades ? num(w.trades, 0) : '—') + '</b></div>' +
             '<div class="w-stat"><small>Win</small><b>' + (w.win_rate ? pct(w.win_rate) : '—') + '</b></div>' +
@@ -1023,6 +1083,7 @@ function renderStrategies(){
             (w.timeframe ? '<span class="pchip">TF ' + esc(w.timeframe) + '</span>' : '') +
             params +
           '</div>' +
+          (w.desk_card_id ? '<a class="desk-chip" href="/mf/desk" title="Open this card in the Quant Desk">' + icon('crown') + 'Desk card ' + esc(w.desk_card_id) + '</a>' : '') +
         '</div>';
       }).join('');
     }
@@ -1063,6 +1124,48 @@ function renderStrategies(){
       }).join('');
     }
   }
+}
+
+/* ---------- quant desk ---------- */
+function renderDesk(){
+  const board = $('#desk-board');
+  const meta = $('#desk-meta');
+  const libText = $('#desk-library-text');
+  const d = DK;
+  if (libText) {
+    const n = (d && d.counts && typeof d.counts.library === 'number') ? d.counts.library : ((BT && Array.isArray(BT.desk)) ? BT.desk.length : null);
+    libText.textContent = n === null ? 'DESK' : ('DESK · ' + n + ' IN LIBRARY');
+  }
+  if (!board) return;
+  if (!d || !d.ok) {
+    if (meta && !board.dataset.loaded) meta.textContent = (d && d.error) ? ('Quant Desk unavailable: ' + d.error) : 'Nine AI roles work every strategy through one pipeline.';
+    if (!board.dataset.loaded) board.innerHTML = '<div class="empty">The desk pipeline starts on the first board read. Refresh to try again.</div>';
+    return;
+  }
+  board.dataset.loaded = '1';
+  if (meta) {
+    const c = d.counts || {};
+    meta.textContent = ['Nine AI roles work every strategy through one pipeline', (c.library || 0) + ' in library', (c.open || 0) + ' open', (c.working || 0) + ' in hand', (c.parked || 0) + ' parked', (c.retired || 0) + ' retired'].join(' · ');
+  }
+  const stages = Array.isArray(d.stages) ? d.stages : [];
+  board.innerHTML = stages.map(st => {
+    const cards = Array.isArray(st.cards) ? st.cards : [];
+    const shown = cards.slice(0, 6);
+    const cnt = st.flat ? '' : [['ready', st.counts && st.counts.ready], ['working', st.counts && st.counts.working], ['waiting', st.counts && st.counts.waiting]].filter(x => x[1]).map(x => x[0] + ' ' + x[1]).join(' · ');
+    const items = shown.map(c => {
+      const sub = c.sub ? (' · ' + c.sub) : '';
+      const warn = (c.warnings && c.warnings.length) ? (' · ⚠ ' + c.warnings.length) : '';
+      return '<a class="desk-card" href="/mf/desk" title="' + esc(c.title || '') + '">' +
+        '<div class="dc-id">' + esc(c.id) + '</div>' +
+        '<div class="dc-title">' + esc(c.title || '') + '</div>' +
+        '<div class="dc-meta">' + esc((c.mode || c.location || '') + sub + warn) + '</div></a>';
+    }).join('');
+    const more = cards.length > shown.length ? '<div class="desk-empty">+' + (cards.length - shown.length) + ' more</div>' : '';
+    return '<div class="desk-col' + (st.side ? ' side' : '') + '">' +
+      '<div class="dc-head"><span>' + esc(st.title) + '</span><b>' + esc(st.total || 0) + '</b></div>' +
+      (cnt ? '<div class="dc-sub">' + esc(cnt) + '</div>' : '') +
+      (items || '<div class="desk-empty">empty</div>') + more + '</div>';
+  }).join('');
 }
 
 /* ---------- AI models ---------- */
@@ -1294,7 +1397,8 @@ async function refreshAll(force){
       api('/mf/api/brain'),
       api('/mf/api/backtest'),
       api('/mf/api/market'),
-      api('/mf/api/freebuff')
+      api('/mf/api/freebuff'),
+      api('/mf/api/desk')
     ]);
     let any = false;
     const handle = (idx, fn) => {
@@ -1307,6 +1411,7 @@ async function refreshAll(force){
     handle(3, v => { BT = v; });
     handle(4, v => { MK = v; });
     handle(5, v => { FB = v; });
+    handle(6, v => { DK = v; });
     if (S) {
       RK = S.risk || RK;
       if (M) renderHeader(); else renderHeader();
@@ -1315,12 +1420,14 @@ async function refreshAll(force){
       drawEquity();
       renderToday();
       renderStrategies();
+      renderDesk();
       renderModels();
       renderBrain();
       renderRisk();
       renderFreebuff();
     }
     if (MK) renderMarkets();
+    if (DK && !(S)) renderDesk();
     if (any) { setUpdated(true); if (authShown && S) hideLogin(); }
     else setUpdated(false);
   } catch (e) {
@@ -1473,7 +1580,7 @@ function tickClock(){
   if (el) el.textContent = new Date().toISOString().slice(11, 19) + ' UTC';
 }
 function initNav(){
-  const links = $$('nav.nav a');
+  const links = $$('nav.nav a').filter(a => (a.getAttribute('href') || '').startsWith('#'));
   links.forEach(a => a.addEventListener('click', () => {
     links.forEach(x => x.classList.remove('active'));
     a.classList.add('active');
@@ -1500,6 +1607,27 @@ function bind(){
   const br = $('#btn-refresh'); if (br) br.addEventListener('click', () => refreshAll(true));
   const bl = $('#btn-logout'); if (bl) bl.addEventListener('click', doLogout);
   const sm = $('#save-model-btn'); if (sm) sm.addEventListener('click', saveModelRouting);
+  const dr = $('#desk-run-btn');
+  if (dr) dr.addEventListener('click', async () => {
+    const out = $('#desk-result');
+    const old = dr.textContent;
+    dr.disabled = true;
+    dr.textContent = '⏳ Running…';
+    if (out) out.textContent = 'The desk swarm is working: each role checks its own stage.';
+    try {
+      const res = await api('/mf/api/desk/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({role:'all'})});
+      const acts = Array.isArray(res.actions) ? res.actions : [];
+      const errs = Array.isArray(res.errors) ? res.errors : [];
+      if (out) out.textContent = [res.summary || (res.ok ? 'Desk pass done.' : 'Desk pass failed.')].concat(acts.slice(0, 6).map(a => '• ' + a)).concat(errs.slice(0, 4).map(e => '⚠ ' + e)).join('\n');
+      toast(res.ok ? ('Quant Desk: ' + (res.summary || 'done')) : ('Quant Desk: ' + (res.error || res.summary || 'failed')));
+      await refreshAll(true);
+    } catch (e) {
+      if (out) out.textContent = 'Desk run failed: ' + (e && e.message ? e.message : e);
+    } finally {
+      dr.disabled = false;
+      dr.textContent = old;
+    }
+  });
   const lu = $('#local-url'); if (lu) lu.addEventListener('input', () => { lu.dataset.touched = '1'; });
   const lm = $('#local-model'); if (lm) lm.addEventListener('input', () => { lm.dataset.touched = '1'; });
   const cs = $('#chat-send'); if (cs) cs.addEventListener('click', sendChat);
@@ -1549,7 +1677,7 @@ async function boot(){
   initNav();
   tickClock();
   setInterval(tickClock, 1000);
-  addMsg('Mainframe online. I can see your book, risk rails, brain stats, AI providers and the latest backtest research. Ask me anything.', 'a');
+  addMsg('Mainframe online. I can see your book, risk rails, brain stats, AI providers, the Quant Desk and the latest backtest research. Ask me anything.', 'a');
   try {
     await refreshAll();
   } catch (e) {}

@@ -223,19 +223,20 @@ telegram-tradovate-bot/
 
 ## AI model chain
 
-Order: Gemini (3.5 and up) → Featherless abliterated → NVIDIA → Groq → Cloudflare → OpenRouter free → Hugging Face. Your local model is the last resort. A failing model is skipped for a while.
+Order: Free Claude Code gateway (optional) → Gemini (3.5 and up) → Featherless abliterated → NVIDIA → Groq → Cloudflare → OpenRouter free → Hugging Face. Your local model is the last resort. A failing model or key is skipped for a while. Any provider env var can hold comma-separated keys to rotate.
 
 | Env var | Needed for |
 | --- | --- |
-| `GEMINI_API_KEY` | Gemini |
-| `NVIDIA_API_KEY` | NVIDIA free endpoints (build.nvidia.com) |
+| `FCC_BASE_URL` (+ optional `FCC_API_KEY`, `FCC_MODELS`) | Free Claude Code gateway. See [FREE_CLAUDE_CODE.md](FREE_CLAUDE_CODE.md) |
+| `GEMINI_API_KEY` | Gemini (standard `AIza...` keys and new `AQ.` auth keys) |
+| `NVIDIA_API_KEY` (or `NVIDIA_NIM_API_KEY`) | NVIDIA free endpoints (build.nvidia.com) |
 | `GROQ_API_KEY` | Groq free tier |
-| `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Workers AI free daily allowance |
+| `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (also `CLOUDFARE_*`) | Cloudflare Workers AI free daily allowance |
 | `OPENROUTER_API_KEY` | OpenRouter free models |
 | `TAVILY_API_KEY` | Reliable web search (free plan). Without it DuckDuckGo is tried |
 | `FEATHERLESS_API_KEY` | Abliterated models (paid subscription) |
 | `HF_TOKEN` | Hugging Face router (needs paid credits or PRO) |
 | `GEMINI_PAID=1` | Also use `gemini-4-argon` for patches and diagnosis (billed) |
 
-Model lists can be overridden with `OPENROUTER_MODEL`, `FEATHERLESS_MODELS` and `HF_MODELS` (comma separated).
+Model lists can be overridden with `OPENROUTER_MODEL`, `FEATHERLESS_MODELS`, `HF_MODELS` and `FCC_MODELS` (comma separated). Copy [.env.example](.env.example) to `.env` for the full list.
 Commands suggested by an abliterated or local model, or by an answer that used the web, always ask before running. GitHub Models was retired in July 2026.

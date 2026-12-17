@@ -13,7 +13,7 @@ from bot import file_push
 
 log = logging.getLogger(__name__)
 
-ALWAYS_ASK = {"sh", "shell", "code",
+ALWAYS_ASK = {"sh", "shell", "code", "desk",
               # anything that starts or reconfigures trading needs a tap; /stop stays instant
               "run", "allout", "plan", "setmode", "setstrategy", "setsymbol", "setaccount", "setbroker",
               "setcreds", "clearcreds", "risk", "settargets", "settrailing", "settrailpreset", "setlevels", "levels"}  # fix/diagnose only prepare changes; pushing has its own button
@@ -40,6 +40,11 @@ CAPABILITIES = (
     "/settrailing, /allout. When asked to manage the engine, request these (changes get a Run button).\n"
     "- Chart pictures: /chart [symbol], /setups (cleanest of the day, with TradingView screenshots), /alerts on|off, /tvlogin <email> <password>, /tvcookie <sessionid>, /tvlogout. "
     "Use these whenever the user asks to see a chart or setups.\n"
+    "- Quant Desk: /desk (board), /desk run <role|all> [topic], /desk card <id>, /desk idea <title> | <thesis>, "
+    "/desk doc <role|charter|design|pipeline>, /desk library. The nine AI roles (scout, designer, analyst, builder, "
+    "verifier, quant, portfolio-manager, prop-strategist, head-of-desk) work every strategy through one pipeline. "
+    "Use /desk when the user asks about the desk, validating a strategy, or running a role; request /desk run <role> "
+    "instead of saying you cannot.\n"
     "- /think <question>: deep reasoning (draft, critique, final). /debate <trade idea>: bull vs bear vs verdict.\n"
     "If something needs doing, request the action instead of telling the user to type it. "
     "Request ONE /sh, /fix or /diagnose at a time and wait for its result. "

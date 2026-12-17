@@ -129,8 +129,8 @@ async def speak(message, text: str) -> bool:
 def make_image(prompt: str) -> bytes:
     """Cloudflare FLUX (free daily allowance) then Pollinations (no key). Empty on failure."""
     prompt = shell.redact(prompt)[:600]
-    token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
-    account = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip() or os.getenv("CLOUDFARE_API_TOKEN", "").strip()
+    account = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip() or os.getenv("CLOUDFARE_ACCOUNT_ID", "").strip()
     if token and account:
         try:
             r = requests.post(

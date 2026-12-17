@@ -1,9 +1,11 @@
-"""One model chain for the whole bot: Gemini → abliterated (Featherless) → NVIDIA → Groq → Cloudflare → OpenRouter → Hugging Face.
+"""One model chain for the whole bot: Free Claude Code gateway (optional) → Gemini → abliterated (Featherless) → NVIDIA → Groq → Cloudflare → OpenRouter → Hugging Face.
 
 A model that fails is rested for a while and the next one is tried. Providers without a key are skipped.
+A comma-separated env value gives a provider several keys (multi-key fallback).
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -16,7 +18,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from bot import websearch
+from bot import fcc, websearch
 
 log = logging.getLogger(__name__)
 
@@ -26,12 +28,12 @@ OPENAI_PROVIDERS = [
     # name, url, key env vars, override env var, default models
     ("featherless", "https://api.featherless.ai/v1/chat/completions", ("FEATHERLESS_API_KEY",), "FEATHERLESS_MODELS",
      ["huihui-ai/Huihui-Qwen3.8-27B-abliterated", "huihui-ai/Huihui-Qwen3.6-35B-A3B-abliterated"]),
-    ("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", ("NVIDIA_API_KEY",), "NVIDIA_MODELS",
+    ("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", ("NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY"), "NVIDIA_MODELS",
      ["z-ai/glm-5.3-flash", "nvidia/nemotron-3-ultra-550b-a55b", "deepseek-ai/deepseek-v4.1-flash"]),
     ("groq", "https://api.groq.com/openai/v1/chat/completions", ("GROQ_API_KEY",), "GROQ_MODELS",
      ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]),
     ("cloudflare", "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions",
-     ("CLOUDFLARE_API_TOKEN",), "CLOUDFLARE_MODELS", ["@cf/openai/gpt-oss-120b", "@cf/qwen/qwen3.8-27b"]),
+     ("CLOUDFLARE_API_TOKEN", "CLOUDFARE_API_TOKEN"), "CLOUDFLARE_MODELS", ["@cf/openai/gpt-oss-120b", "@cf/qwen/qwen3.8-27b"]),
     ("openrouter", "https://openrouter.ai/api/v1/chat/completions", ("OPENROUTER_API_KEY",), "OPENROUTER_MODEL",
      ["nvidia/nemotron-3-ultra-550b-a55b:free", "qwen/qwen3.8-27b:free", "openrouter/free"]),
     ("mistral", "https://api.mistral.ai/v1/chat/completions", ("MISTRAL_API_KEY",), "MISTRAL_MODELS",
@@ -55,7 +57,8 @@ PROVIDER_KEY_NAMES = (
     "GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "GROQ_API_KEY",
     "OPENROUTER_API_KEY", "FEATHERLESS_API_KEY", "NVIDIA_API_KEY", "MISTRAL_API_KEY",
     "TOGETHER_API_KEY", "ZAI_API_KEY", "COHERE_API_KEY", "HF_TOKEN", "HUGGINGFACE_API_KEY",
-    "CLOUDFLARE_API_TOKEN", "OLLAMA_BASE_URL",
+    "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFARE_API_TOKEN", "CLOUDFARE_ACCOUNT_ID",
+    "NVIDIA_NIM_API_KEY", "FCC_BASE_URL", "OLLAMA_BASE_URL",
 )
 DEADLINE = 150  # seconds for one question, all providers together
 
@@ -68,6 +71,34 @@ last_web = False  # did the last answer use web content
 def needs_tap() -> bool:
     """Commands from an abliterated or local model, or from an answer that read the web, ask first."""
     return last_web or "abliterated" in last_model.lower() or last_model.startswith("local:")
+
+
+def _env_keys(*names: str) -> list[str]:
+    """Return keys from the first non-empty env var. Commas or newlines allow many keys."""
+    for name in names:
+        raw = os.getenv(name, "").strip()
+        if not raw:
+            continue
+        keys = [k.strip().strip('"').strip("'") for k in re.split(r"[,\r\n]+", raw) if k.strip()]
+        if keys:
+            return list(dict.fromkeys(keys))
+    return []
+
+
+def _cf_account() -> str:
+    return (os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+            or os.getenv("CLOUDFARE_ACCOUNT_ID", "").strip())
+
+
+def _try_keys(keys: list[str], call):
+    """Call ``call(key)`` and try the next key when one fails."""
+    last: Optional[Exception] = None
+    for key in keys:
+        try:
+            return call(key)
+        except Exception as exc:  # noqa: BLE001 - keep the last error
+            last = exc
+    raise last if last is not None else RuntimeError("no API key")
 
 
 def _new_enough(model: str) -> bool:
@@ -97,26 +128,31 @@ def provider_status() -> list[dict[str, Any]]:
     """Health of every provider for the Mainframe / /ultron card. Never raises."""
     out: list[dict[str, Any]] = []
     try:
+        f_models = fcc.models()
+        f_keys = [f"fcc:{m}" for m in f_models]
+        out.append({"name": "free_claude_code", "configured": fcc.enabled(), "models": f_models,
+                    "cooldown_until": max([_COOLDOWNS.get(k, 0.0) for k in f_keys] + [0.0]),
+                    "dead_until": max([_DEAD.get(k, 0.0) for k in f_keys] + [0.0])})
         g_models = gemini_models("fast")
         g_keys = [*g_models, *(f"gemini:{m}" for m in g_models)]
         out.append({
-            "name": "gemini", "configured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+            "name": "gemini", "configured": bool(_env_keys("GEMINI_API_KEY")),
             "models": g_models,
             "cooldown_until": max([_COOLDOWNS.get(k, 0.0) for k in g_keys] + [0.0]),
             "dead_until": max([_DEAD.get(k, 0.0) for k in g_keys] + [0.0]),
         })
         for name, url, key_envs, override, defaults in OPENAI_PROVIDERS:
-            key = next((os.getenv(e, "").strip() for e in key_envs if os.getenv(e, "").strip()), "")
+            has_key = bool(_env_keys(*key_envs))
             chosen = [m.strip() for m in os.getenv(override, "").split(",") if m.strip()]
             models = list(dict.fromkeys(chosen + defaults))
             keys = [f"{name}:{m}" for m in models]
-            ok = bool(key)
+            ok = has_key
             if "{CLOUDFLARE_ACCOUNT_ID}" in url:
-                ok = ok and bool(os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip())
+                ok = ok and bool(_cf_account())
             out.append({"name": name, "configured": ok, "models": models,
                         "cooldown_until": max([_COOLDOWNS.get(k, 0.0) for k in keys] + [0.0]),
                         "dead_until": max([_DEAD.get(k, 0.0) for k in keys] + [0.0])})
-        a_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+        a_key = _env_keys("ANTHROPIC_API_KEY")
         a_models = anthropic_models()
         a_keys = [f"anthropic:{m}" for m in a_models]
         out.append({"name": "anthropic", "configured": bool(a_key), "models": a_models,
@@ -147,7 +183,15 @@ def set_cooldown(key: str, seconds: int) -> None:
 
 def get_cascade_tiers(task: str = "chat") -> list[dict[str, Any]]:
     g_models = gemini_models("smart" if task in ("coding", "vision") else "fast")
-    return [
+    tiers: list[dict[str, Any]] = []
+    if fcc.enabled():
+        tiers.append({
+            "name": "free_claude_code",
+            "base_url": fcc.base_url() + "/v1",
+            "env_key": "FCC_BASE_URL",
+            "models": fcc.models(),
+        })
+    tiers += [
         {
             "name": "openrouter",
             "base_url": "https://openrouter.ai/api/v1",
@@ -179,6 +223,48 @@ def get_cascade_tiers(task: str = "chat") -> list[dict[str, Any]]:
             "models": ["z-ai/glm-5.3-flash", "nvidia/nemotron-3-ultra-550b-a55b", "deepseek-ai/deepseek-v4.1-flash"],
         },
     ]
+    return tiers
+
+
+def _gemini_messages(messages: List[Dict[str, Any]]) -> tuple[str, List[Dict[str, Any]]]:
+    """Convert OpenAI-style chat messages (text + image_url) to native Gemini contents."""
+    system_parts: List[str] = []
+    contents: List[Dict[str, Any]] = []
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role", "user"))
+        content = m.get("content", "")
+        if role == "system":
+            if isinstance(content, str):
+                system_parts.append(content)
+            elif isinstance(content, list):
+                system_parts.append("".join(str(p.get("text", "")) for p in content if isinstance(p, dict)))
+            continue
+        parts: List[Dict[str, Any]] = []
+        if isinstance(content, str):
+            if content:
+                parts.append({"text": content})
+        elif isinstance(content, list):
+            for p in content:
+                if not isinstance(p, dict):
+                    continue
+                if p.get("type") == "text":
+                    parts.append({"text": str(p.get("text", ""))})
+                elif p.get("type") in ("image_url", "input_image"):
+                    img = p.get("image_url") or {}
+                    url = str(img.get("url", "") if isinstance(img, dict) else img)
+                    if url.startswith("data:"):
+                        head, _, b64 = url.partition(",")
+                        mime = head[5:].split(";")[0] or "image/jpeg"
+                        parts.append({"inline_data": {"mime_type": mime, "data": b64}})
+                    elif url:
+                        parts.append({"file_data": {"file_uri": url}})
+        if parts:
+            contents.append({"role": "model" if role == "assistant" else "user", "parts": parts})
+    if not contents:
+        contents = [{"role": "user", "parts": [{"text": ""}]}]
+    return "\n\n".join(x for x in system_parts if x), contents
 
 
 async def chat_completion(
@@ -190,20 +276,50 @@ async def chat_completion(
 ) -> str:
     tiers = get_cascade_tiers(task)
     errors = []
-    if not any(os.getenv(t["env_key"], "").strip() for t in tiers):
+    has_fcc = any(t["name"] == "free_claude_code" for t in tiers)
+    if not has_fcc and not any(os.getenv(t["env_key"], "").strip() for t in tiers):
         raise RuntimeError(
             "No AI provider key is configured. Set one of: " + ", ".join(PROVIDER_KEY_NAMES)
         )
     async with httpx.AsyncClient(timeout=90.0) as client:
         for tier in tiers:
-            api_key = os.getenv(tier["env_key"], "").strip()
-            if not api_key:
+            if tier["name"] == "free_claude_code":
+                api_key = fcc.api_key()
+            elif tier["name"] == "gemini":
+                api_key = next(iter(_env_keys("GEMINI_API_KEY")), "")
+            else:
+                api_key = os.getenv(tier["env_key"], "").strip()
+            if not api_key and tier["name"] != "free_claude_code":
+                continue
+            # Gemini auth keys (AQ.) only work on the native endpoint (x-goog-api-key).
+            if tier["name"] == "gemini" and not tools:
+                system, contents = _gemini_messages(messages)
+                for model in tier["models"]:
+                    cache_key = f"gemini:{model}"
+                    if is_on_cooldown(cache_key):
+                        continue
+                    for key in _env_keys("GEMINI_API_KEY"):
+                        try:
+                            content, _sources = await asyncio.to_thread(
+                                _gemini, model, key, system, contents, temperature, max_tokens,
+                                False, False, "smart" if task in ("coding", "vision") else "fast", 90.0)
+                            if content.strip():
+                                return content.strip()
+                        except urllib.error.HTTPError as he:
+                            errors.append(f"{cache_key}: HTTP {he.code}")
+                            if he.code == 429:
+                                set_cooldown(cache_key, 60)
+                                break
+                            if he.code in (401, 402, 403, 404):
+                                set_cooldown(cache_key, 3600)
+                        except Exception as e:  # noqa: BLE001
+                            errors.append(f"{cache_key}: {e}")
+                            set_cooldown(cache_key, 30)
                 continue
             url = f"{tier['base_url'].rstrip('/')}/chat/completions"
-            headers = {
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            }
+            headers: Dict[str, str] = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
             if "openrouter.ai" in url:
                 headers["HTTP-Referer"] = "https://github.com/vmonkii/tlbot"
                 headers["X-Title"] = "tlbot"
@@ -305,7 +421,10 @@ def _openai(url, key, model, system, contents, temperature, max_tokens, timeout)
     for c in contents:
         msgs.append({"role": "assistant" if c.get("role") == "model" else "user",
                      "content": "".join(p.get("text", "") for p in c.get("parts", []))})
-    data = _post(url, {"Authorization": f"Bearer {key}", "User-Agent": "lil-ronin"},
+    headers = {"User-Agent": "lil-ronin"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    data = _post(url, headers,
                  {"model": model, "messages": msgs, "temperature": temperature,
                   "max_tokens": max(max_tokens, 2048)}, timeout)
     text = (data["choices"][0]["message"].get("content") or "")
@@ -313,29 +432,34 @@ def _openai(url, key, model, system, contents, temperature, max_tokens, timeout)
 
 
 def _chain(system, contents, temperature, max_tokens, json_mode, search, tier, timeout, with_web):
-    key = os.getenv("GEMINI_API_KEY", "").strip()
-    if key:
+    if fcc.enabled():
+        for m in fcc.models():
+            yield f"fcc:{m}", lambda t, m=m: _openai(fcc.chat_url(), fcc.api_key(), m, system, with_web(),
+                                                    temperature, max_tokens, t)
+    gkeys = _env_keys("GEMINI_API_KEY")
+    if gkeys:
         for m in gemini_models(tier):
-            yield f"gemini:{m}", lambda t, m=m: _gemini(m, key, system, contents, temperature, max_tokens,
-                                                    json_mode, search, tier, t)
-    akey = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    if akey:
+            yield f"gemini:{m}", lambda t, m=m: _try_keys(
+                gkeys, lambda k, t=t: _gemini(m, k, system, contents, temperature, max_tokens,
+                                              json_mode, search, tier, t))
+    akeys = _env_keys("ANTHROPIC_API_KEY")
+    if akeys:
         for m in anthropic_models():
-            yield f"anthropic:{m}", lambda t, m=m: _anthropic(akey, m, system, contents, temperature,
-                                                               max_tokens, t)
+            yield f"anthropic:{m}", lambda t, m=m: _try_keys(
+                akeys, lambda k, t=t: _anthropic(k, m, system, contents, temperature, max_tokens, t))
     for name, url, key_envs, override, defaults in OPENAI_PROVIDERS:
-        pkey = next((os.getenv(e, "").strip() for e in key_envs if os.getenv(e, "").strip()), "")
-        if not pkey:
+        pkeys = _env_keys(*key_envs)
+        if not pkeys:
             continue
         if "{CLOUDFLARE_ACCOUNT_ID}" in url:
-            account = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+            account = _cf_account()
             if not account:
                 continue
             url = url.replace("{CLOUDFLARE_ACCOUNT_ID}", account)
         chosen = [m.strip() for m in os.getenv(override, "").split(",") if m.strip()]
         for m in dict.fromkeys(chosen + defaults):
-            yield f"{name}:{m}", lambda t, u=url, k=pkey, m=m: _openai(u, k, m, system, with_web(),
-                                                                      temperature, max_tokens, t)
+            yield f"{name}:{m}", lambda t, u=url, keys=pkeys, m=m: _try_keys(
+                keys, lambda k, t=t: _openai(u, k, m, system, with_web(), temperature, max_tokens, t))
     if os.getenv("OLLAMA_BASE_URL", "").strip() or os.getenv("OLLAMA_MODEL", "").strip():
         o_base = (os.getenv("OLLAMA_BASE_URL", "").strip() or "http://localhost:11434/v1").rstrip("/")
         o_url = o_base + "/chat/completions"

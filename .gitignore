@@ -4,6 +4,9 @@ node_modules/
 __pycache__/
 *.pyc
 .env
+.env.*
+!.env.example
+*.env
 
 # freebuff login/home + task log (credentials!) - never commit
 data/freebuff/
@@ -23,3 +26,7 @@ data/*.db-shm
 
 data/bot.db
 data/mainframe_preview.png
+
+# Quant Desk pipeline (private work: leads, cards, logs) and runtime auth
+data/desk/
+data/tradingview_auth.json

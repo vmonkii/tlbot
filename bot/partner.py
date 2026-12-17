@@ -111,6 +111,16 @@ def _brain(brain: Any, uid: int) -> str:
     return "\n".join(out)
 
 
+def _desk() -> str:
+    """Quant Desk board summary for the advisor. Never raises."""
+    try:
+        from bot import desk
+        return desk.brief() or ""
+    except Exception:  # noqa: BLE001
+        log.debug("desk brief failed", exc_info=True)
+        return ""
+
+
 def live_state(store: Any, manager: Any, uid: int) -> str:
     """Compact, factual snapshot injected into every advisor call."""
     from bot.brain import Brain
@@ -119,6 +129,7 @@ def live_state(store: Any, manager: Any, uid: int) -> str:
         ("ENGINE & ACCOUNT", _safe(lambda: _engine(manager, uid))),
         ("CURRENT SETTINGS", _safe(lambda: _settings(store, brain, uid))),
         ("BRAIN / PERFORMANCE", _safe(lambda: _brain(brain, uid))),
+        ("QUANT DESK", _safe(_desk)),
     ]
     body = "\n\n".join(f"[{t}]\n{b}" for t, b in parts if b)
     if not body:

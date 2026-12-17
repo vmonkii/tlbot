@@ -11,7 +11,7 @@ from bot.brain import Brain
 
 
 def _clear_provider_env(monkeypatch):
-    for name in llm.PROVIDER_KEY_NAMES:
+    for name in (*llm.PROVIDER_KEY_NAMES, "FCC_API_KEY", "FCC_MODELS", "FCC_MODEL", "FREE_CLAUDE_CODE_URL"):
         monkeypatch.delenv(name, raising=False)
     for name in ("OLLAMA_MODEL", "OLLAMA_MODELS", "OLLAMA_API_KEY", "LOCAL_LLM_URL", "LOCAL_LLM_MODEL"):
         monkeypatch.delenv(name, raising=False)
@@ -121,6 +121,86 @@ def test_ultron_ask_returns_friendly_error_without_keys(monkeypatch):
     monkeypatch.setattr(llm, "complete", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("No AI provider key is configured")))
     reply, actions = ultron.ask("hello there")
     assert "API wall" in reply and actions == []
+
+
+def test_cloudflare_env_typo_alias_and_multi_key(monkeypatch):
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("CLOUDFARE_API_TOKEN", "bad-key, good-key")
+    monkeypatch.setenv("CLOUDFARE_ACCOUNT_ID", "acct123")
+    row = next(r for r in llm.provider_status() if r["name"] == "cloudflare")
+    assert row["configured"] is True
+    seen = []
+
+    def fake_post(url, headers, body, timeout):
+        seen.append((url, headers, body))
+        if headers.get("Authorization") == "Bearer bad-key":
+            raise urllib.error.HTTPError(url, 401, "unauthorized", {}, None)
+        return {"choices": [{"message": {"content": "cf answered"}}]}
+
+    monkeypatch.setattr(llm, "_post", fake_post)
+    text, _ = llm.complete("system", "hi")
+    assert text == "cf answered"
+    assert "acct123" in seen[-1][0]
+    assert seen[-1][1]["Authorization"] == "Bearer good-key"
+    assert llm.last_model.startswith("cloudflare:")
+
+
+def test_nvidia_nim_alias(monkeypatch):
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("NVIDIA_NIM_API_KEY", "nv-key")
+    row = next(r for r in llm.provider_status() if r["name"] == "nvidia")
+    assert row["configured"] is True
+    seen = {}
+
+    def fake_post(url, headers, body, timeout):
+        seen.update(url=url, headers=headers, body=body)
+        return {"choices": [{"message": {"content": "nim answered"}}]}
+
+    monkeypatch.setattr(llm, "_post", fake_post)
+    text, _ = llm.complete("system", "hi")
+    assert text == "nim answered"
+    assert "integrate.api.nvidia.com" in seen["url"]
+    assert seen["headers"]["Authorization"] == "Bearer nv-key"
+
+
+def test_free_claude_code_gateway_is_first_provider(monkeypatch):
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("FCC_BASE_URL", "http://127.0.0.1:8082/v1")
+    monkeypatch.setenv("FCC_API_KEY", "fcc-token")
+    monkeypatch.setenv("FCC_MODELS", "open_router/openrouter/free")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    row = next(r for r in llm.provider_status() if r["name"] == "free_claude_code")
+    assert row["configured"] is True
+    assert "open_router/openrouter/free" in row["models"]
+    seen = {}
+
+    def fake_post(url, headers, body, timeout):
+        seen.update(url=url, headers=headers, body=body)
+        return {"choices": [{"message": {"content": "fcc answered"}}]}
+
+    monkeypatch.setattr(llm, "_post", fake_post)
+    text, _ = llm.complete("system", "hi")
+    assert text == "fcc answered"
+    assert seen["url"] == "http://127.0.0.1:8082/v1/chat/completions"
+    assert seen["headers"]["Authorization"] == "Bearer fcc-token"
+    assert seen["body"]["model"] == "open_router/openrouter/free"
+    assert llm.last_model == "fcc:open_router/openrouter/free"
+
+
+def test_free_claude_code_without_proxy_auth(monkeypatch):
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("FCC_BASE_URL", "fcc.local:8082")
+    seen = {}
+
+    def fake_post(url, headers, body, timeout):
+        seen.update(url=url, headers=headers)
+        return {"choices": [{"message": {"content": "open gateway"}}]}
+
+    monkeypatch.setattr(llm, "_post", fake_post)
+    text, _ = llm.complete("system", "hi")
+    assert text == "open gateway"
+    assert seen["url"] == "http://fcc.local:8082/v1/chat/completions"
+    assert "Authorization" not in seen["headers"]
 
 
 def test_websearch_async_falls_back_without_tavily(monkeypatch):

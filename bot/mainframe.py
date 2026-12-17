@@ -386,7 +386,7 @@ def _norm_winner(raw: Any, source: str, idx: int = 0) -> dict[str, Any] | None:
 def backtest_payload() -> dict[str, Any]:
     out: dict[str, Any] = {"winners": [], "legacy": [], "modes": [], "variants_tested": 0,
                            "datasets": 0, "generated_at": "", "strategy_mode": "", "preset": None,
-                           "files": []}
+                           "files": [], "desk": []}
     try:
         from bot.models import SUPPORTED_STRATEGY_MODES, StrategySettings
         out["modes"] = sorted(SUPPORTED_STRATEGY_MODES)
@@ -439,7 +439,23 @@ def backtest_payload() -> dict[str, Any]:
                            "total_r": 0.0, "max_dd": 0.0, "positive_pct": 0.0, "timeframe": "", "params": {},
                            "code_of_honor": p == "ronin_trinity", "verdict": ""}
                           for i, p in enumerate(out["presets"][:5])]
+    try:
+        from bot import desk
+        out["desk"] = desk.library_cards() or []
+    except Exception:  # noqa: BLE001 - the desk must never break the strategy deck
+        out["desk"] = []
     return out
+
+
+# ---------- quant desk ----------
+def desk_payload() -> dict[str, Any]:
+    """Board, seats, activity and library for the Mainframe Quant Desk view."""
+    try:
+        from bot import desk
+        return desk.board()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)[:160], "stages": [], "seats": [], "activity": [],
+                "cards": [], "library": [], "counts": {}, "roles": [], "docs": []}
 
 
 # ---------- risk ----------
@@ -646,6 +662,10 @@ def make_app():
     def page():
         return send_from_directory(web, "mainframe.html")
 
+    @app.get("/mf/desk")
+    def desk_page():
+        return send_from_directory(web, "desk.html")
+
     @app.get("/mf/login")
     def login():
         try:
@@ -712,6 +732,53 @@ def make_app():
             return jsonify(backtest_payload())
         except Exception as exc:  # noqa: BLE001
             return jsonify({"winners": [], "legacy": [], "modes": [], "error": str(exc)[:160]})
+
+    @app.get("/mf/api/desk")
+    @guard
+    def api_desk():
+        return jsonify(desk_payload())
+
+    @app.get("/mf/api/desk/doc")
+    @guard
+    def api_desk_doc():
+        try:
+            from bot import desk
+            doc = desk.read_doc(str(request.args.get("key", "")))
+            if not doc:
+                return jsonify({"error": "not found"}), 404
+            return jsonify(doc)
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"error": str(exc)[:160]}), 400
+
+    @app.post("/mf/api/desk/run")
+    @guard
+    def api_desk_run():
+        try:
+            from bot import desk
+            d = request.get_json(silent=True) or {}
+            role = str(d.get("role", "all")).strip().lower()
+            topic = str(d.get("topic", ""))[:240]
+            if role in ("", "all", "swarm", "desk"):
+                res = desk.run_swarm(topic)
+            else:
+                res = desk.run_role(role, topic)
+            return jsonify(res if isinstance(res, dict) else {"ok": False, "error": "bad result"})
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "actions": [], "summary": "", "error": str(exc)[:200]})
+
+    @app.post("/mf/api/desk/idea")
+    @guard
+    def api_desk_idea():
+        try:
+            from bot import desk
+            d = request.get_json(silent=True) or {}
+            title = str(d.get("title", ""))[:120].strip()
+            thesis = str(d.get("thesis", ""))[:2000].strip()
+            if not title:
+                return jsonify({"ok": False, "error": "title is required"}), 400
+            return jsonify(desk.create_lead(title, thesis, source="owner via Mainframe", role="owner"))
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "error": str(exc)[:200]})
 
     @app.get("/mf/api/freebuff")
     @guard

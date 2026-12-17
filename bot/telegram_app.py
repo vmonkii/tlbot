@@ -1,7 +1,7 @@
 import json
 import os
 from bot import media
-from bot import agent, diagnose, file_push, freebuff_tasks, llm, seed_data, shell, ultron
+from bot import agent, desk, diagnose, file_push, freebuff_tasks, llm, seed_data, shell, ultron
 from bot.advisor import get_last_runtime_error
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
 
@@ -977,6 +977,7 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("stop", self._stop))
         self._app.add_handler(CommandHandler("dashboard", self._dashboard))
         self._app.add_handler(CommandHandler("status", self._status))
+        self._app.add_handler(CommandHandler("desk", self._cmd_desk))
         self._app.add_handler(CommandHandler("ask", self._cmd_ask))
         self._app.add_handler(CommandHandler("freebuff", self._cmd_freebuff))
         self._app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_ronin_chat), group=10)
@@ -1616,6 +1617,147 @@ class TelegramTradingBot:
         self._bg_tasks = getattr(self, "_bg_tasks", set())
         self._bg_tasks.add(task_ref)
         task_ref.add_done_callback(self._bg_tasks.discard)
+
+    @staticmethod
+    def _desk_usage() -> str:
+        return (
+            "🗂 <b>Quant Desk</b>\n"
+            "<code>/desk</code> — board and library\n"
+            "<code>/desk run &lt;role|all&gt; [topic]</code> — run one AI role or the full swarm\n"
+            "<code>/desk card &lt;id&gt;</code> — card, warnings and last log lines\n"
+            "<code>/desk idea &lt;title&gt; | &lt;thesis&gt;</code> — put a new lead on the board\n"
+            "<code>/desk doc &lt;role|charter|design|pipeline&gt;</code> — read a playbook or document\n"
+            "<code>/desk library</code> — desk-approved strategies\n"
+            "Roles: scout, designer, analyst, builder, verifier, quant, portfolio-manager, "
+            "prop-strategist, head-of-desk.\n"
+            "Visual desk: Mainframe → <b>Quant Desk</b>."
+        )
+
+    @staticmethod
+    def _desk_run_text(res, label: str = "") -> str:
+        if not isinstance(res, dict):
+            return _esc(str(res))[:3900]
+        lines: list[str] = []
+        roles = res.get("roles")
+        if isinstance(roles, dict) and roles:
+            lines.append("🗂 <b>Quant Desk swarm</b>")
+            for key, r in roles.items():
+                if not isinstance(r, dict):
+                    continue
+                icon = "✅" if r.get("ok") else "⚠️"
+                acts = r.get("actions") or []
+                detail = "; ".join(str(a) for a in acts) if acts else str(r.get("error") or r.get("summary") or "no work waiting")
+                lines.append(f"{icon} <b>{_esc(key)}</b> — {_esc(detail[:280])}")
+            for err in res.get("errors") or []:
+                lines.append(f"⚠️ {_esc(str(err)[:280])}")
+        else:
+            icon = "✅" if res.get("ok") else "⚠️"
+            name = str(res.get("name") or label or "desk")
+            acts = res.get("actions") or []
+            detail = "; ".join(str(a) for a in acts) if acts else str(res.get("error") or res.get("summary") or "done")
+            lines.append(f"{icon} <b>{_esc(name)}</b> — {_esc(detail[:600])}")
+        text = "\n".join(lines) or "No actions."
+        return text[:3900]
+
+    async def _cmd_desk(self, update, context) -> None:
+        """Quant Desk: board, AI roles, cards, ideas, playbooks and library."""
+        if not file_push.is_authorized(update):
+            await update.message.reply_text("🚫 Not authorized.")
+            return
+        args = [str(a) for a in (getattr(context, "args", None) or [])]
+        sub = args[0].lower().lstrip("/") if args else ""
+        try:
+            if not sub or sub in ("board", "status"):
+                await update.message.reply_text((desk.status_text() or "Quant Desk is empty.")[:3900], parse_mode="HTML")
+                return
+            if sub in ("help", "?"):
+                await update.message.reply_text(self._desk_usage(), parse_mode="HTML")
+                return
+            if sub == "run":
+                role = args[1].strip().lower() if len(args) > 1 else "all"
+                topic = " ".join(args[2:]).strip()
+                if role in ("all", "swarm", "desk"):
+                    res = await asyncio.to_thread(desk.run_swarm, topic)
+                else:
+                    res = await asyncio.to_thread(desk.run_role, role, topic)
+                await update.message.reply_text(self._desk_run_text(res, role), parse_mode="HTML")
+                return
+            if sub == "idea" or sub == "new":
+                body = " ".join(args[1:]).strip()
+                if not body:
+                    await update.message.reply_text("Usage: /desk idea <title> | <thesis>")
+                    return
+                title, _, thesis = body.partition("|")
+                res = await asyncio.to_thread(
+                    desk.create_lead, title.strip(), thesis.strip(), "owner via Telegram", "owner")
+                if isinstance(res, dict) and res.get("ok"):
+                    cid = res.get("card") or ""
+                    await update.message.reply_text(
+                        f"🗂 New lead <code>{_esc(cid)}</code> added to 1-research/ready.\n"
+                        "Run <code>/desk run analyst</code> to pick it up.", parse_mode="HTML")
+                else:
+                    err = res.get("error") if isinstance(res, dict) else res
+                    await update.message.reply_text(f"⚠️ Could not add the idea: {_esc(str(err or 'unknown error')[:200])}", parse_mode="HTML")
+                return
+            if sub == "card":
+                cid = args[1].strip().upper() if len(args) > 1 else ""
+                if not cid:
+                    await update.message.reply_text("Usage: /desk card <id>\n" + self._desk_usage(), parse_mode="HTML")
+                    return
+                card = await asyncio.to_thread(desk.get_card, cid)
+                if not card:
+                    b = await asyncio.to_thread(desk.board)
+                    open_cards = [c for c in (b.get("cards") or []) if c.get("stage") not in ("library", "parked", "retired")]
+                    lines = [f"⚠️ Card <code>{_esc(cid)}</code> not found."]
+                    if open_cards:
+                        lines.append("Open cards:")
+                        lines += [f"• <code>{_esc(c['id'])}</code> {_esc(c.get('title', ''))} — {_esc(c.get('location', ''))}" for c in open_cards[:10]]
+                    else:
+                        lines.append("No open cards. Use /desk to see the library.")
+                    await update.message.reply_text("\n".join(lines)[:3900], parse_mode="HTML")
+                    return
+                lines = [f"🗂 <b>{_esc(card.get('id', cid))} · {_esc(card.get('title', ''))}</b>",
+                         f"Location: <code>{_esc(card.get('location', ''))}</code>"
+                         + (f" · mode <code>{_esc(card.get('mode'))}</code>" if card.get("mode") else "")]
+                warns = card.get("warnings") or []
+                if warns:
+                    lines.append(f"⚠️ Warnings ({len(warns)}): " + _esc("; ".join(str(w) for w in warns[:3])[:400]))
+                logs = (card.get("log") or "").strip().splitlines()[-6:]
+                if logs:
+                    lines.append("<b>Last log lines</b>\n<pre>" + _esc("\n".join(logs))[:1100] + "</pre>")
+                body = (card.get("card") or card.get("lead") or "").strip()
+                if body:
+                    lines.append("<pre>" + _esc(body[:1500]) + "</pre>")
+                await update.message.reply_text("\n".join(lines)[:3900], parse_mode="HTML")
+                return
+            if sub in ("doc", "docs"):
+                raw = " ".join(args[1:]).strip()
+                key = desk.resolve_doc_key(raw) if raw else ""
+                doc = await asyncio.to_thread(desk.read_doc, key) if key else None
+                if not doc:
+                    docs = await asyncio.to_thread(desk.documents)
+                    lines = ["Available desk documents:"]
+                    lines += [f"• <code>{_esc(d['key'])}</code> — {_esc(d['title'])}" for d in (docs or [])[:40]]
+                    lines.append("Usage: /desk doc <role|charter|design|pipeline|card id>")
+                    await update.message.reply_text("\n".join(lines)[:3900], parse_mode="HTML")
+                    return
+                text = f"📜 <b>{_esc(doc.get('title', ''))}</b> (<code>{_esc(doc.get('key', ''))}</code>)\n<pre>" + _esc((doc.get("text") or "")[:3500]) + "</pre>"
+                await update.message.reply_text(text[:3900], parse_mode="HTML")
+                return
+            if sub == "library":
+                rows = await asyncio.to_thread(desk.library_cards)
+                lines = ["🗂 <b>Quant Desk library</b>"]
+                for r in (rows or [])[:20]:
+                    lines.append(f"• <code>{_esc(r.get('card_id', ''))}</code> <b>{_esc(r.get('title', ''))}</b> — "
+                                 f"<code>{_esc(r.get('name', ''))}</code> · trades {r.get('trades', 0)} · PF {r.get('profit_factor', 0)}")
+                if not rows:
+                    lines.append("No strategies in the library yet.")
+                await update.message.reply_text("\n".join(lines)[:3900], parse_mode="HTML")
+                return
+            await update.message.reply_text("Unknown /desk subcommand.\n" + self._desk_usage(), parse_mode="HTML")
+        except Exception as exc:  # noqa: BLE001 - never let the desk crash a handler
+            logging.getLogger(__name__).exception("desk command failed")
+            await update.message.reply_text(f"❌ Quant Desk error: {_esc(str(exc)[:160])}", parse_mode="HTML")
 
     async def _cmd_memory(self, update, context) -> None:
         mem = load_memory()
@@ -2562,6 +2704,10 @@ class TelegramTradingBot:
             "<code>/chart [symbol]</code>  ·  <code>/setups</code>  ·  <code>/alerts on|off</code>  ·  <code>/minscore 0-100</code>\n"
             "<code>/tvlogin &lt;email&gt; &lt;password&gt;</code>  ·  <code>/tvcookie &lt;sessionid&gt;</code>  ·  <code>/tvchart &lt;url&gt;</code>  ·  <code>/tvlogout</code>\n"
             "Charts and positions use TradingView. Login is optional and adds your own chart.\n\n"
+            "🗂 <b>Quant Desk</b> (AI roles on every strategy)\n"
+            "<code>/desk</code> board  ·  <code>/desk run &lt;role|all&gt; [topic]</code>  ·  <code>/desk card &lt;id&gt;</code>\n"
+            "<code>/desk idea &lt;title&gt; | &lt;thesis&gt;</code>  ·  <code>/desk doc &lt;role|charter|design|pipeline&gt;</code>  ·  <code>/desk library</code>\n"
+            "Roles: scout, designer, analyst, builder, verifier, quant, portfolio-manager, prop-strategist, head-of-desk. Visual desk: Mainframe → Quant Desk.\n\n"
             "🪙 <b>Symbols</b>\n"
             "<code>/listsymbols [prefix...]</code> - what your broker offers\n"
             "<code>/fix</code> - upload mode: drop .py/.zip/.pdf/.txt/.patch → pushes to GitHub (<code>/fix error</code> = AI error fixer)\n"

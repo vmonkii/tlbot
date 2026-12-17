@@ -36,6 +36,13 @@ MINDS = {
     "strategy consultant": (r"strategy|backtest|improve|optimi[sz]e|edge|which mode|should i change",
         "Name the assumption behind the edge, how to test it on demo, and what result would reject it. "
         "Account for fees and overfitting.", False, False),
+    "quant desk": (r"desk|strategy|backtest|optimi[sz]e|hold.?out|overfit|walk.?forward|edge|idea|pipeline",
+        "Apply the Quant Desk roles for this message: analyst writes the card and decides gate R before any test; "
+        "builder writes the strategy as the card says (it may edit strategy code when the card is sound, staged and "
+        "tested, never auto-live); verifier checks conformance trade by trade; quant runs V1-V6 with the hold-out "
+        "sealed until the end; portfolio manager and prop strategist judge fit, margin and net expected value; head "
+        "of desk sets focus. Name the missing evidence, the next stage, and any tlbot gap instead of faking a result. "
+        "The owner always overrides.", False, False),
 }
 BROKER_ALIASES = {"NAS100": "NQ", "US100": "NQ", "USTEC": "NQ", "US30": "YM", "SPX500": "ES", "US500": "ES",
                   "USOIL": "CL", "XAGUSD": "SI", "XAUUSD": "GC"}
