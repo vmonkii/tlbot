@@ -638,8 +638,8 @@ def _fetch_bars(name: str, interval: str = "15", limit: int = 180) -> list[dict[
         return []
     yint = {"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h",
             "240": "1h", "D": "1d"}.get(str(interval), "15m")
-    rng = {"1m": "1d", "5m": "5d", "15m": "5d", "30m": "5d", "1h": "1mo",
-           "1d": "3mo"}.get(yint, "5d")
+    rng = {"1m": "1d", "5m": "1mo", "15m": "1mo", "30m": "1mo", "1h": "1mo",
+           "1d": "3mo"}.get(yint, "1mo")
     r = requests.get(YAHOO_CHART + urllib.parse.quote(ysym, safe=""), params={"range": rng, "interval": yint},
                      headers=headers, timeout=12)
     r.raise_for_status()
@@ -654,6 +654,20 @@ def _fetch_bars(name: str, interval: str = "15", limit: int = 180) -> list[dict[
         out.append({"t": int(t) * 1000, "o": float(o), "h": float(h), "l": float(l),
                     "c": float(c), "v": float(v or 0)})
     return out[-limit:]
+
+
+def history_closes(name: str, interval: str = "15", limit: int = 260) -> list[float]:
+    """Completed real bar closes for seeding indicators before live ticks arrive."""
+    tf_sec = {"1": 60, "5": 300, "15": 900, "30": 1800, "60": 3600}.get(str(interval), 0)
+    bars = _fetch_bars(name, interval, int(limit) + 1)
+    if not bars:
+        return []
+    if tf_sec > 0:
+        cutoff = (time.time() - tf_sec) * 1000.0
+        done = [b for b in bars if float(b.get("t", 0)) <= cutoff]
+        if done:
+            bars = done
+    return [float(b["c"]) for b in bars if b.get("c") is not None][-int(limit):]
 
 
 def _ema_series(values: list[float], span: int) -> list[float]:

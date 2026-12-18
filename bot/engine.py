@@ -12,6 +12,7 @@ from typing import Any, Callable
 from bot.indicators import structure_stop
 from bot.sizing import size_for_risk
 from bot.brain import Brain, is_paper_config
+from bot.desk_strategies import RAPID_TIMEFRAMES
 from bot.brokers import BrokerApiError, BrokerClient, create_broker_client, normalize_broker_name
 from bot.costs import round_trip_cost_money, round_trip_cost_price
 from bot.instruments import find_instrument
@@ -246,6 +247,7 @@ class UserTradingEngine:
         self._loss_streak: int = 0
         self._loss_streak_day: str = ""
         self._loss_pause_until: float = 0.0
+        self._seed_signature: tuple[Any, ...] | None = None
     def _meta(self, symbol: str) -> tuple[float, float]:
         """Tick size/value, using the broker's own lot value when known."""
         tick_size, tick_value = _symbol_meta(symbol)
@@ -841,6 +843,43 @@ class UserTradingEngine:
             max_multiplier=strategy.max_position_size_multiplier,
         )
 
+    async def _seed_rapid_history(self, price: float) -> None:
+        """Warm a kept rapid preset with real completed bars, once per config.
+
+        These presets run 5m or 15m bars; sampling live ticks alone would take
+        8-51 hours to arm EMA200. Public bar closes (same feed as the chart
+        fallback) are seeded and scaled to the live quote so the levels join
+        cleanly. Failures are ignored: the live sampler still fills the bars.
+        If the configured timeframe does not match the tested bar size, nothing
+        is seeded and the preset keeps waiting as usual.
+        """
+        st = self._config.strategy
+        mode = st.strategy_mode
+        want_tf = RAPID_TIMEFRAMES.get(mode)
+        if want_tf is None or int(st.timeframe_seconds) != int(want_tf):
+            return
+        signature = (st.symbol, mode, int(st.timeframe_seconds))
+        if self._seed_signature == signature:
+            return
+        self._seed_signature = signature
+        if self._strategy.bars_ready() >= 30 or not (price > 0):
+            return
+        interval = {300: "5", 900: "15"}.get(int(want_tf))
+        if interval is None:
+            return
+        try:
+            from bot.tradingview import history_closes
+            closes = await asyncio.to_thread(history_closes, st.symbol, interval, 260)
+        except Exception:  # noqa: BLE001 - warm-up data is best effort
+            return
+        closes = [float(c) for c in closes if math.isfinite(float(c)) and float(c) > 0]
+        if len(closes) < 30:
+            return
+        ratio = float(price) / closes[-1]
+        if not (0.5 <= ratio <= 2.0):
+            return
+        self._strategy.seed([c * ratio for c in closes])
+
     async def run(self) -> None:
         if not self._config.credentials:
             raise RuntimeError("Missing broker credentials.")
@@ -890,6 +929,7 @@ class UserTradingEngine:
                         await self._load_contract_value(client)
                     except Exception as exc:  # noqa: BLE001
                         self._state.last_error = str(exc)
+                    await self._seed_rapid_history(float(self._last_price or 0.0))
                     signal = self._strategy.update_price(
                         self._last_price,
                         event_timestamp=time.time(),

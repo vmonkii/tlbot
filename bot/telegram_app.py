@@ -217,26 +217,19 @@ STRATEGY_MODE_NAMES = {
     "orderflow_delta_divergence": "🌊 Delta Divergence (est. 52-60%)",
     "orderflow_stacked_imbalance": "📶 Stacked Imbalance (est. 45-55%)",
     "confluence_master": "👑 Confluence Master (est. 62-72%, fewer trades)",
-    # rapid setups (research_rapid.py): real sweep numbers are on every card
-    "rapid_orb_ny": "⚡ Rapid NY Open 30m ORB (PF 1.79, 261 trades)",
-    "rapid_vwap_reversion": "⚡ Rapid VWAP Z-Fade (PF 1.05, 725 trades)",
-    "rapid_fx_vwap_fade": "⚡ Rapid FX VWAP Z-Fade (PF 2.23, 348 trades)",
-    "rapid_rsi2_scalp": "⚡ Rapid RSI(2) Scalp (PF 1.09, 297 trades)",
-    "rapid_zscore_scalp": "⚡ Rapid Z-Score Scalp (PF 1.07, 628 trades)",
-    "rapid_sweep_reclaim": "⚡ Rapid Sweep Reclaim (PF 0.95, 8,582 trades)",
-    "rapid_donchian_breakout": "⚡ Rapid Donchian 10 Breakout (PF 0.91, 6,855 trades)",
-    "rapid_macd_momentum": "⚡ Rapid MACD Momentum (PF 0.86, 3,856 trades)",
-    "rapid_rsi_trend": "⚡ Rapid RSI(2) Trend Cross (PF 0.86, 11,629 trades)",
-    "rapid_s15_vwap_fade": "⚡ Rapid 15s VWAP Z-Fade (PF 0.19, 1,649 trades)",
+    # rapid setups (research_rapid.py): only PF >= 1.0 setups kept, on the bar size
+    # the live preset runs; every label states that it is below the 2.5 gate
+    "rapid_orb_ny": "⚠️ Rapid NY ORB 15m · PF 2.00 < 2.5 gate (109 trades)",
+    "rapid_vwap_reversion": "⚠️ Rapid VWAP Z-Fade 5m · PF 1.21 < 2.5 gate (368 trades)",
+    "rapid_fx_vwap_fade": "⚠️ Rapid FX VWAP Fade 5m · PF 2.23 < 2.5 gate (348 trades)",
+    "rapid_rsi2_scalp": "⚠️ Rapid RSI(2) Scalp 5m · PF 1.11 < 2.5 gate (164 trades)",
+    "rapid_zscore_scalp": "⚠️ Rapid Z-Score Scalp 5m · PF 1.17 < 2.5 gate (341 trades)",
 }
 STRATEGY_MODE_ALIASES.update({
     "rapid_orb": "rapid_orb_ny", "rapid_orb_ny": "rapid_orb_ny", "ny_orb": "rapid_orb_ny",
     "rapid_vwap": "rapid_vwap_reversion", "vwap_fade": "rapid_vwap_reversion",
     "fx_vwap": "rapid_fx_vwap_fade", "fx_vwap_fade": "rapid_fx_vwap_fade",
     "rsi2_scalp": "rapid_rsi2_scalp", "zscore_scalp": "rapid_zscore_scalp",
-    "sweep_reclaim": "rapid_sweep_reclaim", "donchian": "rapid_donchian_breakout",
-    "macd_momo": "rapid_macd_momentum", "rsi_trend": "rapid_rsi_trend",
-    "s15_fade": "rapid_s15_vwap_fade", "seconds_fade": "rapid_s15_vwap_fade",
 })
 
 # Modes that read user-supplied key levels (/setlevels). Any ONE of the listed
@@ -744,17 +737,14 @@ _DESK_PRESET_CONFIG: dict[str, dict[str, float | int | str]] = {
     "ntg_50ema_trend": {"timeframe_seconds": 15},
     "jakeryann_range_reversion": {"timeframe_seconds": 15, "asset_class": "indices"},
     "andre_diaz_imbalance": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 1},
-    # rapid setups (research_rapid.py, 2026-12-18): frequent intraday setups, risk still from /risk
-    "rapid_orb_ny": {"timeframe_seconds": 15, "orb_range_min": 30, "asset_class": "futures", "max_trades_per_day": 1, "cooldown_seconds": 5, "max_trades": 20},
-    "rapid_vwap_reversion": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
-    "rapid_fx_vwap_fade": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
-    "rapid_rsi2_scalp": {"timeframe_seconds": 5, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
-    "rapid_zscore_scalp": {"timeframe_seconds": 5, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
-    "rapid_sweep_reclaim": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
-    "rapid_donchian_breakout": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
-    "rapid_macd_momentum": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
-    "rapid_rsi_trend": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
-    "rapid_s15_vwap_fade": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
+    # rapid setups (research_rapid.py, 2026-12-18): only PF >= 1 setups kept; every
+    # preset runs the same bar size as its research (300s = 5m, 900s = 15m for ORB).
+    # Risk still comes from /risk.
+    "rapid_orb_ny": {"timeframe_seconds": 900, "orb_range_min": 30, "asset_class": "futures", "max_trades_per_day": 1, "cooldown_seconds": 900, "max_trades": 20},
+    "rapid_vwap_reversion": {"timeframe_seconds": 300, "cooldown_seconds": 300, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
+    "rapid_fx_vwap_fade": {"timeframe_seconds": 300, "cooldown_seconds": 300, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
+    "rapid_rsi2_scalp": {"timeframe_seconds": 300, "cooldown_seconds": 300, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
+    "rapid_zscore_scalp": {"timeframe_seconds": 300, "cooldown_seconds": 300, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
 }
 for _desk_mode, _desk_cfg in _DESK_PRESET_CONFIG.items():
     _preset: dict[str, float | int | bool | str] = {
@@ -2035,7 +2025,7 @@ class TelegramTradingBot:
                     ),
                 ],
                 [
-                    InlineKeyboardButton("⚡ Rapid Setups (1s-15s, real PF shown)", callback_data="menu:rapid"),
+                    InlineKeyboardButton("⚡ Rapid Setups (5, 5m/15m, below 2.5 gate)", callback_data="menu:rapid"),
                 ],
                 [
                     InlineKeyboardButton(
@@ -2061,7 +2051,7 @@ class TelegramTradingBot:
                 [InlineKeyboardButton("⚡ AllOut · all strategies, fires on active account", callback_data="allout:menu")],
                 [InlineKeyboardButton("🎯 Trader Models (Powell, PB, Aval, NTG, ...)", callback_data="menu:traders")],
                 [InlineKeyboardButton("📚 Public Strategy Library (20 modes)", callback_data="menu:library")],
-                [InlineKeyboardButton("⚡ Rapid Setups (10, 5s-15s, PF gate shown)", callback_data="menu:rapid")],
+                [InlineKeyboardButton("⚡ Rapid Setups (5, 5m/15m, below 2.5 gate)", callback_data="menu:rapid")],
                 [
                     InlineKeyboardButton("⚡ EURUSD Quick", callback_data="stratquick:fx_eurusd"),
                     InlineKeyboardButton("⚡ XAUUSD Quick", callback_data="stratquick:gold_xauusd"),
@@ -2154,7 +2144,7 @@ class TelegramTradingBot:
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Tight (0 buffer)", callback_data="preset:ronin_range_choch_tight")],
                 [InlineKeyboardButton("🎯 Trader Models (13)", callback_data="menu:traders")],
                 [InlineKeyboardButton("📚 Public Library (20 modes)", callback_data="menu:library")],
-                [InlineKeyboardButton("⚡ Rapid Setups (10, PF gate shown)", callback_data="menu:rapid")],
+                [InlineKeyboardButton("⚡ Rapid Setups (5, 5m/15m, below 2.5 gate)", callback_data="menu:rapid")],
                 [InlineKeyboardButton("🧠 More: Premium Setups", callback_data="menu:setups")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")],
             ]
@@ -2209,7 +2199,7 @@ class TelegramTradingBot:
     @staticmethod
     def _rapid_label(mode: str) -> str:
         label = STRATEGY_MODE_NAMES.get(mode, mode)
-        return f"⚠️ {label} (lead)" if mode in RAPID_LEAD_MODES else label
+        return label if label.startswith("⚠️") else f"⚠️ {label}"
 
     @staticmethod
     def _rapid_menu_markup() -> InlineKeyboardMarkup:
@@ -2223,33 +2213,44 @@ class TelegramTradingBot:
 
     @staticmethod
     def _rapid_menu_text() -> str:
-        passed = [m for m in RAPID_MODES if m not in RAPID_LEAD_MODES]
         lines = [
-            "⚡ RAPID SETUPS (1s-15s)",
+            "⚡ RAPID SETUPS (5 kept · all below the 2.5 gate)",
             "Tap a setup to apply its preset. The preset sets setup, entry, stop and target only. "
             "You set the risk amount with /risk.",
             "",
-            "Backtest: research_rapid.py swept real 1s, 1m, 5m and 15m bars "
-            "(Binance crypto + Yahoo ES/NQ/GC/CL/FX), net of fees, 70/30 train/test.",
-            f"PF gate result: {len(passed)} of {len(RAPID_MODES)} setups reached PF >= 2.5 over 500+ trades "
-            "with train AND test PF >= 2.0. The rest are marked ⚠️ lead.",
+            "Setups with PF below 1.0 were removed. Only positive-PF setups are listed. "
+            "None of the 5 passed the PF 2.5 / 500+ trade gate with train AND test PF >= 2.0.",
+            "Every preset runs the same bar size as the research: 5m for ES/NQ/GC/CL and "
+            "EURUSD/GBPUSD, 15m for the NY Open ORB.",
             "",
-            "Real sweep numbers:",
+            "⚠️ All 5 are research leads below the 2.5 gate. Use small size.",
+            "Live-timeframe sweep numbers (real data, net of fees, 70/30 train/test):",
         ]
         for m in RAPID_MODES:
             info = get_strategy(m) or {}
             met = info.get("metrics") or {}
+            tr = info.get("train") or {}
+            te = info.get("test") or {}
             pf = float(met.get("profit_factor") or 0.0)
             n = int(met.get("trades") or 0)
-            lines.append(f"• {STRATEGY_MODE_NAMES.get(m, m)} — PF {pf:.2f}, {n} trades")
+            tf = info.get("timeframe") or ""
+            title = info.get("title") or STRATEGY_MODE_NAMES.get(m, m)
+            lines.append(
+                f"• {title} — live {tf} bars, PF {pf:.2f}, {n} trades "
+                f"(train {float(tr.get('profit_factor') or 0.0):.2f}, "
+                f"test {float(te.get('profit_factor') or 0.0):.2f}) — below 2.5 gate"
+            )
         return "\n".join(lines)
 
     @staticmethod
     def _trader_lead_note(mode: str) -> str:
         if mode in RAPID_MODES:
             if mode in RAPID_LEAD_MODES:
+                info = get_strategy(mode) or {}
+                tf = info.get("timeframe") or "tested"
                 return (
-                    "\n\n⚠️ Rapid lead: below the PF 2.5 / 500+ trade gate after fees. "
+                    f"\n\n⚠️ Below the PF 2.5 gate: rapid research lead, not a validated edge. "
+                    f"The research and this preset both run {tf} bars. "
                     "Use small size. Risk amount comes from /risk."
                 )
             return "\n\nℹ️ Rapid setup passed the PF 2.5 / 500+ trade gate. Risk amount comes from /risk."
@@ -2270,7 +2271,7 @@ class TelegramTradingBot:
                 [InlineKeyboardButton("⚡ AllOut", callback_data="allout:menu")],
                 [InlineKeyboardButton("🎯 Trader Models (Powell, PB, Aval, NTG, ...)", callback_data="menu:traders")],
                 [InlineKeyboardButton("📚 Public Strategy Library (20 modes)", callback_data="menu:library")],
-                [InlineKeyboardButton("⚡ Rapid Setups (10, 5s-15s, PF gate shown)", callback_data="menu:rapid")],
+                [InlineKeyboardButton("⚡ Rapid Setups (5, 5m/15m, below 2.5 gate)", callback_data="menu:rapid")],
                 [InlineKeyboardButton("🔱 FVG Sweep Reclaim", callback_data="preset:ronin_fvg_reclaim")],
                 [InlineKeyboardButton("🔱 Range Sweep CHoCH", callback_data="preset:ronin_range_choch")],
                 [InlineKeyboardButton("🔱 Range Sweep CHoCH · Fast (5)", callback_data="preset:ronin_range_choch_fast")],
@@ -2533,7 +2534,8 @@ class TelegramTradingBot:
 
     @staticmethod
     def _clamp_timeframe(seconds: int) -> int:
-        return max(1, min(30, int(seconds)))
+        # Allow up to 15m so research presets keep their tested 5m/15m bar size.
+        return max(1, min(900, int(seconds)))
 
     @staticmethod
     def _apply_risk_bounds(strategy: Any, min_risk: float, max_risk: float) -> None:

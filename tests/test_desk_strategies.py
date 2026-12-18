@@ -1,7 +1,9 @@
 """Tests for the public desk strategies (research_desk_a/b/c/d)."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 from bot import desk
 from bot.desk_strategies import (
@@ -11,6 +13,7 @@ from bot.desk_strategies import (
     RAPID_LEAD_MODES,
     RAPID_MODES,
     RAPID_PASSED_MODES,
+    RAPID_TIMEFRAMES,
     STRATEGIES,
     TRADER_LEAD_MODES,
     TRADER_MODES,
@@ -30,10 +33,10 @@ def _ts(y: int, m: int, d: int, hh: int, mm: int) -> float:
 
 
 def test_catalog_counts_and_modes():
-    assert len(STRATEGIES) == 46
+    assert len(STRATEGIES) == 41
     assert len(LIBRARY_MODES) == 20
     assert len(LEAD_MODES) == 16
-    assert len(RAPID_MODES) == 10
+    assert len(RAPID_MODES) == 5
     assert set(LIBRARY_MODES) | set(LEAD_MODES) | set(RAPID_MODES) == set(STRATEGIES)
     assert len(TRADER_MODES) == 13 and len(TRADER_LEAD_MODES) == 8
     assert set(LIBRARY_MODES) <= set(SUPPORTED_STRATEGY_MODES)
@@ -57,18 +60,29 @@ def test_catalog_counts_and_modes():
             assert _normalize_strategy_mode(mode) == mode
             assert any("No exact public performance stats" in w for w in s["warnings"])
             assert any("Tested live proxy" in r for r in s["rules"])
-    # Rapid setups: real sweep metrics, honest gate label (none reached PF 2.5 / 500+ trades).
+    # Rapid setups: only PF >= 1.0 setups on their live bar size; honest gate label.
     assert RAPID_PASSED_MODES == ()
+    assert RAPID_LEAD_MODES == RAPID_MODES
     for mode in RAPID_MODES:
         s = get_strategy(mode)
         assert s and s["status"] == "rapid"
         assert s["metrics"]["trades"] > 0
-        assert s["metrics"]["profit_factor"] > 0
+        assert s["metrics"]["profit_factor"] >= 1.0
         assert s["train"]["trades"] > 0 and s["test"]["trades"] > 0
         assert s["params"] and s["rules"] and s["why"] and s["warnings"]
-        assert any("below the PF 2.5" in w or "far below the PF 2.5" in w for w in s["warnings"])
+        assert any("below the PF 2.5" in w for w in s["warnings"])
+        assert any(f"Live preset uses {s['timeframe']} bars" in w for w in s["warnings"])
         assert mode in STRATEGY_PRESETS and mode in STRATEGY_MODE_NAMES
         assert _normalize_strategy_mode(mode) == mode
+        expect_tf = {"5m": 300, "15m": 900}.get(s["timeframe"])
+        assert expect_tf is not None
+        assert s["timeframe"] == ("15m" if mode == "rapid_orb_ny" else "5m")
+        assert RAPID_TIMEFRAMES[mode] == expect_tf
+        assert STRATEGY_PRESETS[mode]["timeframe_seconds"] == expect_tf
+    for gone in ("rapid_sweep_reclaim", "rapid_donchian_breakout", "rapid_macd_momentum",
+                 "rapid_rsi_trend", "rapid_s15_vwap_fade"):
+        assert gone not in STRATEGIES and gone not in STRATEGY_PRESETS
+        assert gone not in STRATEGY_MODE_NAMES
 
 
 def test_active_modes_and_card_markdown():
@@ -128,25 +142,85 @@ def test_turnaround_tuesday_signal():
 
 
 def test_rapid_close_signals_fire():
-    settings = StrategySettings(strategy_mode="rapid_donchian_breakout", timeframe_seconds=15)
-    base = [100.0 + 0.05 * i for i in range(230)]
+    base = [100.0 + 0.05 * i for i in range(300)]
     ts = _ts(2026, 12, 17, 14, 0)
-    # Donchian: close breaks the prior 10-bar high above EMA200 -> long.
-    don = _desk_close_signal("rapid_donchian_breakout", base + [base[-1] + 0.2], 1.0, ts, settings)
-    assert don is not None and don[0] == 1
-    # Sweep reclaim: prior bar sweeps the 5-bar low, current close back inside -> long.
-    lo5 = min(base[-5:])
-    swp = _desk_close_signal("rapid_sweep_reclaim", base + [lo5 - 0.3, lo5 + 0.2], 1.0, ts, settings)
-    assert swp is not None and swp[0] == 1
     # RSI(2) scalp: sharp drop then an up close -> long.
     chop = [100.0 + 0.4 * ((-1) ** i) for i in range(30)] + [100.0, 90.0, 90.2]
-    rsi_sig = _desk_close_signal("rapid_rsi2_scalp", chop, 1.0, ts, settings)
+    rsi_sig = _desk_close_signal(
+        "rapid_rsi2_scalp", chop, 1.0, ts,
+        StrategySettings(strategy_mode="rapid_rsi2_scalp", timeframe_seconds=300))
     assert rsi_sig is not None and rsi_sig[0] == 1
+    # VWAP z-fade: z below -1.5 with turn up and close still above EMA200 -> long.
+    vw_sig = _desk_close_signal(
+        "rapid_vwap_reversion", base + [112.0, 111.0, 110.8, 110.9, 111.2], 1.0, ts,
+        StrategySettings(strategy_mode="rapid_vwap_reversion", timeframe_seconds=300))
+    assert vw_sig is not None and vw_sig[0] == 1
+    # Z-score scalp: 50-bar z below -2.5 with turn up -> long.
+    z_sig = _desk_close_signal(
+        "rapid_zscore_scalp", base + [105.0, 103.0, 102.0, 102.2], 1.0, ts,
+        StrategySettings(strategy_mode="rapid_zscore_scalp", timeframe_seconds=300))
+    assert z_sig is not None and z_sig[0] == 1
     # FX VWAP fade: z below -2.5 with turn up, target is the rolling mean (> entry).
     fx = [100.0 + 0.05 * i for i in range(120)]
     fx += [100.0, 100.0, 100.0, 99.0, 98.0, 98.2]
-    vw = _desk_close_signal("rapid_fx_vwap_fade", fx, 1.0, ts, settings)
-    assert vw is not None and vw[0] == 1 and vw[2] > vw[1]
+    fx_sig = _desk_close_signal(
+        "rapid_fx_vwap_fade", fx, 1.0, ts,
+        StrategySettings(strategy_mode="rapid_fx_vwap_fade", timeframe_seconds=300))
+    assert fx_sig is not None and fx_sig[0] == 1 and fx_sig[2] > fx_sig[1]
+    # NY ORB: break of the 30m range above EMA200 during the 10:00-11:00 ET window.
+    orb_base = [80.0 + 0.05 * i for i in range(250)]
+    hi = orb_base[-1]
+    orb_sig = _desk_close_signal(
+        "rapid_orb_ny", orb_base + [hi + 0.2], 1.0, _ts(2026, 12, 17, 15, 0),
+        StrategySettings(strategy_mode="rapid_orb_ny", timeframe_seconds=900,
+                         orb_range_min=30, asset_class="futures"),
+        orb=(hi - 1.0, hi))
+    assert orb_sig is not None and orb_sig[0] == 1
+
+
+def test_rapid_cards_match_live_timeframe_research_results():
+    data = json.loads((Path(__file__).resolve().parent.parent / "data"
+                       / "rapid_research_results.json").read_text(encoding="utf-8"))
+    mapping = {
+        "rapid_orb_ny": ("futures", "orb"),
+        "rapid_vwap_reversion": ("futures", "vwap_fade"),
+        "rapid_fx_vwap_fade": ("fx", "vwap_fade"),
+        "rapid_rsi2_scalp": ("futures", "rsi_scalp"),
+        "rapid_zscore_scalp": ("futures", "zscalp"),
+    }
+    for mode, (scope, fam) in mapping.items():
+        s = get_strategy(mode)
+        m = data["scopes"][scope][fam]["top"][0]["per_timeframe"][s["timeframe"]]
+        assert s["metrics"]["trades"] == m["all"]["trades"]
+        assert abs(s["metrics"]["profit_factor"] - m["all"]["profit_factor"]) < 0.01
+        assert s["train"]["trades"] == m["train"]["trades"]
+        assert abs(s["train"]["profit_factor"] - m["train"]["profit_factor"]) < 0.01
+        assert s["test"]["trades"] == m["test"]["trades"]
+        assert abs(s["test"]["profit_factor"] - m["test"]["profit_factor"]) < 0.01
+
+
+def test_rapid_history_is_seeded_at_preset_timeframe(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from bot import tradingview
+    from bot.engine import UserTradingEngine
+
+    st = StrategySettings(strategy_mode="rapid_fx_vwap_fade", timeframe_seconds=300)
+    strat = ScalpStrategy(st)
+    fake = SimpleNamespace(_config=SimpleNamespace(strategy=st), _strategy=strat,
+                           _seed_signature=None)
+    monkeypatch.setattr(tradingview, "history_closes", lambda *a, **k: [100.0] * 120)
+    asyncio.run(UserTradingEngine._seed_rapid_history(fake, 101.0))
+    assert strat.bars_ready() == 120
+    assert abs(strat._prices[-1] - 101.0) < 1e-6
+    # Wrong (seconds) timeframe must not seed or trade on untested bars.
+    st2 = StrategySettings(strategy_mode="rapid_fx_vwap_fade", timeframe_seconds=15)
+    strat2 = ScalpStrategy(st2)
+    fake2 = SimpleNamespace(_config=SimpleNamespace(strategy=st2), _strategy=strat2,
+                            _seed_signature=None)
+    asyncio.run(UserTradingEngine._seed_rapid_history(fake2, 101.0))
+    assert strat2.bars_ready() == 0
 
 
 def test_every_library_mode_runs_in_live_engine():

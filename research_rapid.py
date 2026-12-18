@@ -813,6 +813,12 @@ def cmd_sweep(include_seconds: bool = True, only: str = "") -> None:
                         "qualified": [m for m in best5 if _qualified(m)]}
             best = best5[0] if best5 else None
             if best:
+                per_tf: dict[str, Any] = {}
+                for tf_name in sorted({d["tf"] for d in scope_ds}):
+                    sub_ds = [d for d in scope_ds if d["tf"] == tf_name]
+                    if sub_ds:
+                        per_tf[tf_name] = eval_combo(fam, best["params"], sub_ds, feats)
+                best["per_timeframe"] = per_tf
                 a, tr, te = best["all"], best["train"], best["test"]
                 print(f"[{scope_name}] {fam:15s} tested={len(grid):4d} best trades={a['trades']:5d} "
                       f"PF={a['profit_factor']:.2f} exp={a['expectancy']:+.3f} WR={a['win_rate']:.1f} "

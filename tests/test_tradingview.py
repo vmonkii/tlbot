@@ -108,6 +108,17 @@ def test_chart_image_uses_real_bar_fallback_when_tv_is_blank(monkeypatch):
     assert tradingview.image_is_blank(png) is False
 
 
+def test_history_closes_drops_incomplete_bar(monkeypatch):
+    import time
+
+    now_ms = int(time.time() * 1000)
+    bars = [{"t": now_ms - 2_700_000, "c": 1.0}, {"t": now_ms - 1_800_000, "c": 2.0},
+            {"t": now_ms - 900_000, "c": 3.0}, {"t": now_ms - 10_000, "c": 4.0}]
+    monkeypatch.setattr(tradingview, "_fetch_bars",
+                        lambda name, interval="15", limit=180: bars[-limit:])
+    assert tradingview.history_closes("EURUSD", "15", 10) == [1.0, 2.0, 3.0]
+
+
 def test_position_strip_is_drawn():
     buf = io.BytesIO()
     Image.new("RGB", (400, 240), (15, 20, 30)).save(buf, "PNG")

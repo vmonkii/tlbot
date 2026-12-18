@@ -25,6 +25,7 @@ from bot.brokers import BrokerApiError, create_broker_client, normalize_broker_n
 from bot.costs import round_trip_cost_price
 from bot.instruments import ALL_INSTRUMENTS, find_instrument, futures_root, symbol_for_broker
 from bot.levels import fetch_levels, resolve_source
+from bot.desk_strategies import RAPID_TIMEFRAMES
 from bot.models import ALWAYS_IN_MODES, SUPPORTED_STRATEGY_MODES, UserConfig
 from bot.strategy import ScalpStrategy, StrategySignal
 
@@ -35,8 +36,7 @@ MODES = tuple(sorted(SUPPORTED_STRATEGY_MODES))
 # live tick stream, which is why AllOut sat idle.
 RAPID_MODES = tuple(m for m in (
     'rapid_orb_ny', 'rapid_vwap_reversion', 'rapid_fx_vwap_fade', 'rapid_rsi2_scalp',
-    'rapid_zscore_scalp', 'rapid_sweep_reclaim', 'rapid_donchian_breakout',
-    'rapid_macd_momentum', 'rapid_rsi_trend', 'rapid_s15_vwap_fade',
+    'rapid_zscore_scalp',
     'rapid_trend_flip', 'rapid_fire_sar', 'rapid_fire_pullback',
     'supertrend_flip_sma_filter', 'ema_retest_continuation',
     'breakout_sma_momentum', 'orb_ma_trend',
@@ -333,8 +333,21 @@ class AllOutScanner:
         self._seed_tries: dict[str, int] = {}
         self._stop_sync_ts = 0.0
         self._fee_blocked_at: dict[str, float] = {}
-        self.tfs = sorted(set(int(x) for x in settings.get('timeframes', [5, 15, 30, 60])))
-        if not 1 <= len(self.tfs) <= 8 or not all(1 <= x <= 86400 for x in self.tfs):
+        user_tfs = {int(x) for x in settings.get('timeframes', [5, 15, 30, 60])}
+        research_tfs = {RAPID_TIMEFRAMES[m] for m in self.modes if m in RAPID_TIMEFRAMES}
+        # Style rapid, hand-picked rapid setups, or a single rapid strategy always
+        # scan their tested 5m/15m bars, even if the saved /allout tf is seconds.
+        rapid_only = (self.style == 'rapid'
+                      or (bool(picks) and set(picks) <= set(RAPID_TIMEFRAMES)))
+        explicit_rapid = (bool(picks)
+                          or (self.scope not in {'all', 'strategies'} and bool(research_tfs)))
+        if rapid_only:
+            self.tfs = sorted(research_tfs)
+        elif explicit_rapid:
+            self.tfs = sorted(user_tfs | research_tfs)
+        else:
+            self.tfs = sorted(user_tfs)
+        if not 1 <= len(self.tfs) <= 10 or not all(1 <= x <= 86400 for x in self.tfs):
             raise ValueError('Choose 1–8 timeframes in the 1-second to 1-day range.')
         self.rr = float(settings.get('min_rr', 1.5))
         self.starting_balance = float(settings.get('paper_balance', 10000))
@@ -1194,7 +1207,10 @@ class AllOutScanner:
                 engine = self._engines[key] = ScalpStrategy(st)
             else:
                 engine.update_settings(st)
-            signals = engine.update_modes(price, self.modes, event_timestamp=now, once_per_bucket=True)
+            # Research rapid setups run only on the bar size they were tested on.
+            modes_tf = tuple(m for m in self.modes if RAPID_TIMEFRAMES.get(m, tf) == tf)
+            signals = (engine.update_modes(price, modes_tf, event_timestamp=now, once_per_bucket=True)
+                       if modes_tf else {})
             has_levels = any(getattr(st, k) > 0 for k in LEVEL_MAP)
             if holding:
                 continue        # bar recorded; nothing can be entered on this market
@@ -1445,13 +1461,13 @@ class AllOutScanner:
                 self.last_error = (f'{p.symbol} is still OPEN on account '
                                    f'{self.plan.account_label}. Close it manually.')
 
-    async def _seed(self, client: Any, symbol: str) -> None:
+    async def _seed(self, client: Any, symbol: str, price: float = 0.0) -> None:
         """Load real bar history into every strategy for this symbol, once.
 
         Without this the scanner had to sample one price per loop pass, so a
         wide market list could take hours to warm up and nothing ever fired.
-        Brokers that cannot serve candles are simply skipped - the live sampler
-        still fills the bars.
+        Brokers that cannot serve candles fall back to public bar closes for
+        the rapid research modes; otherwise the live sampler still fills bars.
         """
         if symbol in self._seeded or self._seed_tries.get(symbol, 0) >= HISTORY_ATTEMPTS:
             return
@@ -1463,6 +1479,7 @@ class AllOutScanner:
                 getter = candidate
                 break
         if getter is None:
+            await self._seed_public(symbol, price)
             self._seeded.add(symbol)
             return
         want = max(200, self._max_mode_bars())
@@ -1489,6 +1506,7 @@ class AllOutScanner:
             if math.isfinite(value) and value > 0:
                 closes.append(value)
         if len(closes) < 2:
+            await self._seed_public(symbol, price)
             return
         window = closes[-max(200, self._max_mode_bars()):]
         for tf in self.tfs:
@@ -1499,6 +1517,32 @@ class AllOutScanner:
             if engine.bars_ready() < 2:
                 engine.seed(window)
         self._seeded.add(symbol)
+
+    async def _seed_public(self, symbol: str, price: float = 0.0) -> None:
+        """Warm rapid research modes on their tested 5m/15m bars from public data."""
+        rapid_tfs = sorted({RAPID_TIMEFRAMES[m] for m in self.modes
+                            if m in RAPID_TIMEFRAMES and RAPID_TIMEFRAMES[m] in self.tfs})
+        for tf in rapid_tfs:
+            engine = self._engines.get((symbol, tf))
+            if engine is not None and engine.bars_ready() >= 2:
+                continue
+            interval = {300: '5', 900: '15'}.get(tf)
+            if interval is None:
+                continue
+            try:
+                from bot.tradingview import history_closes
+                closes = await asyncio.to_thread(history_closes, symbol, interval, 260)
+            except Exception:
+                continue
+            closes = [float(c) for c in closes if math.isfinite(float(c)) and float(c) > 0]
+            if len(closes) < 30:
+                continue
+            if price > 0 and 0.5 <= price / closes[-1] <= 2.0:
+                closes = [c * (price / closes[-1]) for c in closes]
+            if engine is None:
+                engine = self._engines[(symbol, tf)] = ScalpStrategy(
+                    self._strategy_settings(symbol, tf, time.time()))
+            engine.seed(closes)
 
     def _max_mode_bars(self) -> int:
         st = self._strategy_settings(next(iter(self.markets)), self.tfs[0], time.time())
@@ -1745,7 +1789,7 @@ class AllOutScanner:
                     return
                 self._misses.pop(symbol, None)
                 try:
-                    await self._seed(client, symbol)
+                    await self._seed(client, symbol, price)
                     await self._tick(symbol, price, time.time())
                 except Exception as exc:
                     self.last_error = f'{symbol}: scan failed ({self._why(exc)}).'

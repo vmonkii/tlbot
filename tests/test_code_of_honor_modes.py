@@ -5,7 +5,8 @@ import math
 from datetime import datetime, timezone
 
 from bot.desk_strategies import (
-    LIBRARY_MODES, RAPID_LEAD_MODES, RAPID_MODES, TRADER_LEAD_MODES, TRADER_MODES,
+    LIBRARY_MODES, RAPID_LEAD_MODES, RAPID_MODES, RAPID_TIMEFRAMES, TRADER_LEAD_MODES,
+    TRADER_MODES, get_strategy,
 )
 from bot.models import SUPPORTED_STRATEGY_MODES, StrategySettings
 from bot.strategy import COH_MODE_PARAMS, ScalpStrategy, _coh_close_signal
@@ -107,20 +108,48 @@ def test_all_trader_models_are_selectable_in_telegram():
 
 
 def test_all_rapid_setups_are_selectable_in_telegram():
-    assert len(RAPID_MODES) == 10
+    assert len(RAPID_MODES) == 5
     for mode in RAPID_MODES:
         assert mode in STRATEGY_PRESETS, f"missing preset for {mode}"
         assert mode in STRATEGY_MODE_NAMES, f"missing name for {mode}"
         assert _normalize_strategy_mode(mode) == mode
         assert StrategySettings.from_dict({"strategy_mode": mode}).strategy_mode == mode
         assert "Risk amount comes from /risk" in TelegramTradingBot._trader_lead_note(mode)
+        assert "Below the PF 2.5 gate" in TelegramTradingBot._trader_lead_note(mode)
     for mode in RAPID_LEAD_MODES:
-        assert "Rapid lead" in TelegramTradingBot._trader_lead_note(mode)
+        assert "Below the PF 2.5 gate" in TelegramTradingBot._trader_lead_note(mode)
     payloads = {b.callback_data for row in TelegramTradingBot._rapid_menu_markup().inline_keyboard for b in row}
     for mode in RAPID_MODES:
         assert f"preset:{mode}" in payloads
-    assert "1s-15s" in TelegramTradingBot._rapid_menu_text()
+    text = TelegramTradingBot._rapid_menu_text()
+    assert "below the 2.5 gate" in text.lower()
+    assert "5m" in text and "15m" in text
+    assert "1s-15s" not in text
+    for gone in ("rapid_sweep_reclaim", "rapid_donchian_breakout", "rapid_macd_momentum",
+                 "rapid_rsi_trend", "rapid_s15_vwap_fade"):
+        assert gone not in STRATEGY_PRESETS and gone not in STRATEGY_MODE_NAMES
+        try:
+            _normalize_strategy_mode(gone)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"removed rapid mode {gone} must be rejected")
     assert not RAPID_MODES[0] in ("rapid_trend_flip",)  # old removed mode is not reused
+
+
+def test_rapid_presets_run_researched_timeframes_and_are_below_gate():
+    expected = {"rapid_orb_ny": 900, "rapid_vwap_reversion": 300, "rapid_fx_vwap_fade": 300,
+                "rapid_rsi2_scalp": 300, "rapid_zscore_scalp": 300}
+    assert {m: RAPID_TIMEFRAMES[m] for m in RAPID_MODES} == expected
+    st = StrategySettings()
+    for mode, tf in expected.items():
+        TelegramTradingBot._apply_strategy_preset(st, STRATEGY_PRESETS[mode])
+        assert st.timeframe_seconds == tf
+        s = get_strategy(mode)
+        assert s["metrics"]["profit_factor"] >= 1.0
+        assert {"300": "5m", "900": "15m"}[str(tf)] == s["timeframe"]
+        assert "2.5 gate" in STRATEGY_MODE_NAMES[mode]
+        assert any("below the PF 2.5" in w for w in s["warnings"])
 
 
 def test_trader_presets_apply_rules_only_not_risk_amounts():

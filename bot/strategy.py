@@ -42,11 +42,6 @@ RAPID_MIN_BARS = {
     "rapid_fx_vwap_fade": 100,
     "rapid_rsi2_scalp": 30,
     "rapid_zscore_scalp": 50,
-    "rapid_sweep_reclaim": 200,
-    "rapid_donchian_breakout": 200,
-    "rapid_macd_momentum": 205,
-    "rapid_rsi_trend": 205,
-    "rapid_s15_vwap_fade": 100,
 }
 
 # Code of Honor winners from research.py (11,139 variants, 116 datasets, net of
@@ -587,68 +582,6 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
             return _long(c - 3.0 * atr, 0.5, "Rapid z-score scalp long: z below -2.5 and close turns up")
         if z > 2.5 and c < prev:
             return _short(c + 3.0 * atr, 0.5, "Rapid z-score scalp short: z above +2.5 and close turns down")
-        return None
-
-    if mode == "rapid_sweep_reclaim":
-        e200 = _ema(200)
-        if e200 is None or len(prices) < 7:
-            return None
-        lo5 = min(prices[-6:-1])
-        hi5 = max(prices[-6:-1])
-        if prev <= lo5 < c and c > e200:
-            return _long(c - 1.5 * atr, 3.0, "Rapid sweep reclaim long: swept 5-bar low, back inside")
-        if prev >= hi5 > c and c < e200:
-            return _short(c + 1.5 * atr, 3.0, "Rapid sweep reclaim short: swept 5-bar high, back inside")
-        return None
-
-    if mode == "rapid_donchian_breakout":
-        e200 = _ema(200)
-        if e200 is None or len(prices) < 12:
-            return None
-        hi10 = max(prices[-11:-1])
-        lo10 = min(prices[-11:-1])
-        if c > hi10 and c > e200:
-            return _long(c - 2.0 * atr, 3.0, "Rapid Donchian 10 breakout long + EMA200")
-        if c < lo10 and c < e200:
-            return _short(c + 2.0 * atr, 3.0, "Rapid Donchian 10 breakout short - EMA200")
-        return None
-
-    if mode == "rapid_macd_momentum":
-        e200 = _ema(200)
-        if e200 is None or len(prices) < 40:
-            return None
-        _line, _sig, hist = macd(prices, 12, 26, 9)
-        _l0, _s0, prev_hist = macd(prices[:-1], 12, 26, 9)
-        if hist > 0 and prev_hist <= 0 and c > e200:
-            return _long(c - 1.5 * atr, 2.0, "Rapid MACD momentum long + EMA200")
-        if hist < 0 and prev_hist >= 0 and c < e200:
-            return _short(c + 1.5 * atr, 2.0, "Rapid MACD momentum short - EMA200")
-        return None
-
-    if mode == "rapid_rsi_trend":
-        e200 = _ema(200)
-        if e200 is None or len(prices) < 30:
-            return None
-        r = rsi(prices, 2)
-        pr = rsi(prices[:-1], 2)
-        if pr < 50 <= r and c > e200:
-            return _long(c - 1.5 * atr, 2.0, "Rapid RSI(2) trend cross long + EMA200")
-        if pr > 50 >= r and c < e200:
-            return _short(c + 1.5 * atr, 2.0, "Rapid RSI(2) trend cross short - EMA200")
-        return None
-
-    if mode == "rapid_s15_vwap_fade":
-        if len(prices) < 100:
-            return None
-        mean = sma(prices, 100)
-        sd = pstdev(prices[-100:])
-        if sd <= 0:
-            return None
-        z = (c - mean) / sd
-        if z < -3.0 and c > prev and mean > c:
-            return (1, c - 2.0 * atr, mean, "Rapid 15s VWAP fade long: z below -3.0, target mean")
-        if z > 3.0 and c < prev and mean < c:
-            return (-1, c + 2.0 * atr, mean, "Rapid 15s VWAP fade short: z above +3.0, target mean")
         return None
 
     return None
