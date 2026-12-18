@@ -76,6 +76,12 @@ def main() -> None:
                   "Generate one with: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\"")
         sys.exit(3)
 
+    try:  # restore saved state from MongoDB before the bot opens its local files
+        from bot import cloud_store
+        cloud_store.restore(cfg.storage_path)
+    except Exception as exc:  # noqa: BLE001 - cloud restore must never stop startup
+        log.warning("Cloud restore skipped: %s", exc)
+
     try:
         store = UserConfigStore(cfg.storage_path, cipher)
         manager = EngineManager(store)
@@ -84,6 +90,12 @@ def main() -> None:
         log.error("Failed to initialize bot: %s", exc)
         traceback.print_exc()
         sys.exit(4)
+
+    try:  # keep the MongoDB backup in step with local state
+        from bot import cloud_store
+        cloud_store.start_autosync(cfg.storage_path)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Cloud backup not started: %s", exc)
 
     # Start the web mainframe FIRST so hosting platforms (Render) see an open
     # port right away, even if Telegram is slow or another instance is polling.

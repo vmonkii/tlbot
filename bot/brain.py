@@ -31,6 +31,15 @@ from bot import neural
 
 log = logging.getLogger("brain")
 
+
+def _cloud_touch() -> None:
+    """Wake the MongoDB backup thread after a settings or trade write."""
+    try:
+        from bot import cloud_store
+        cloud_store.request_sync()
+    except Exception:  # noqa: BLE001 - backup must never break trading
+        pass
+
 SCHEMA_VERSION = 2
 SESSION_HOURS = 4                      # session block length (UTC)
 MIN_ARM_TRADES_FOR_SCALE = 20          # n needed before an arm changes risk
@@ -295,6 +304,7 @@ class Brain:
                     (user_id, json.dumps(current)),
                 )
             self._cache.pop(("settings", user_id), None)
+        _cloud_touch()
         return current
 
     def users_with_background_work(self) -> list[int]:
@@ -354,6 +364,7 @@ class Brain:
             }), 1.0 if net > 0 else 0.0)
         except Exception:  # noqa: BLE001
             log.debug("neural learn failed", exc_info=True)
+        _cloud_touch()
         return trade_id
 
     # ----- neural network (pure-python MLP, see bot/neural.py) -------------
@@ -562,6 +573,7 @@ class Brain:
     def log_decision(self, user_id: int, kind: str, detail: str) -> None:
         with self._lock, self._conn() as c:
             c.execute("INSERT INTO decisions(user_id, ts, kind, detail) VALUES(?,?,?,?)", (user_id, time.time(), kind, detail))
+        _cloud_touch()
 
     def decisions(self, user_id: int, limit: int = 8) -> list[dict[str, Any]]:
         with self._conn() as c:

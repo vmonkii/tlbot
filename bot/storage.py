@@ -7,6 +7,15 @@ from bot.models import UserConfig
 from bot.security import CredentialCipher
 
 
+def _cloud_touch() -> None:
+    """Wake the MongoDB backup thread after a config change."""
+    try:
+        from bot import cloud_store
+        cloud_store.request_sync()
+    except Exception:  # noqa: BLE001 - backup must never break saving
+        pass
+
+
 class UserConfigStore:
     def __init__(self, db_path: str, cipher: CredentialCipher) -> None:
         self._db_path = Path(db_path)
@@ -56,8 +65,10 @@ class UserConfigStore:
                 (telegram_user_id, encrypted_payload),
             )
             conn.commit()
+        _cloud_touch()
 
     def delete_user_config(self, telegram_user_id: int) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM user_configs WHERE telegram_user_id = ?", (telegram_user_id,))
             conn.commit()
+        _cloud_touch()

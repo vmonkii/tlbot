@@ -17,3 +17,5 @@ pypdf>=4.0.0
 tradelocker
 pytest
 pyte>=0.8.2
+pymongo>=4.6
+dnspython>=2.4.0
