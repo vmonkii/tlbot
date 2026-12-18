@@ -4,7 +4,9 @@ from __future__ import annotations
 import math
 from datetime import datetime, timezone
 
-from bot.desk_strategies import LIBRARY_MODES, TRADER_LEAD_MODES, TRADER_MODES
+from bot.desk_strategies import (
+    LIBRARY_MODES, RAPID_LEAD_MODES, RAPID_MODES, TRADER_LEAD_MODES, TRADER_MODES,
+)
 from bot.models import SUPPORTED_STRATEGY_MODES, StrategySettings
 from bot.strategy import COH_MODE_PARAMS, ScalpStrategy, _coh_close_signal
 from bot.telegram_app import (
@@ -53,7 +55,9 @@ def _drive(prices: list[float], mode: str, ts0: float) -> list[tuple]:
 
 def test_supported_modes_are_the_five_winners():
     assert set(COH_MODE_PARAMS) == WINNERS
-    assert set(SUPPORTED_STRATEGY_MODES) == WINNERS | set(LIBRARY_MODES) | set(TRADER_LEAD_MODES)
+    assert set(SUPPORTED_STRATEGY_MODES) == (
+        WINNERS | set(LIBRARY_MODES) | set(TRADER_LEAD_MODES) | set(RAPID_MODES)
+    )
     # old money-drainer modes are no longer selectable
     assert "ema_cross_sma_filter" not in SUPPORTED_STRATEGY_MODES
     assert "ronin_trinity" not in SUPPORTED_STRATEGY_MODES
@@ -102,8 +106,25 @@ def test_all_trader_models_are_selectable_in_telegram():
     assert "Risk amount comes from /risk" in TelegramTradingBot._trader_lead_note("powell_10am_po3")
 
 
+def test_all_rapid_setups_are_selectable_in_telegram():
+    assert len(RAPID_MODES) == 10
+    for mode in RAPID_MODES:
+        assert mode in STRATEGY_PRESETS, f"missing preset for {mode}"
+        assert mode in STRATEGY_MODE_NAMES, f"missing name for {mode}"
+        assert _normalize_strategy_mode(mode) == mode
+        assert StrategySettings.from_dict({"strategy_mode": mode}).strategy_mode == mode
+        assert "Risk amount comes from /risk" in TelegramTradingBot._trader_lead_note(mode)
+    for mode in RAPID_LEAD_MODES:
+        assert "Rapid lead" in TelegramTradingBot._trader_lead_note(mode)
+    payloads = {b.callback_data for row in TelegramTradingBot._rapid_menu_markup().inline_keyboard for b in row}
+    for mode in RAPID_MODES:
+        assert f"preset:{mode}" in payloads
+    assert "1s-15s" in TelegramTradingBot._rapid_menu_text()
+    assert not RAPID_MODES[0] in ("rapid_trend_flip",)  # old removed mode is not reused
+
+
 def test_trader_presets_apply_rules_only_not_risk_amounts():
-    for mode in TRADER_MODES:
+    for mode in TRADER_MODES + RAPID_MODES:
         st = StrategySettings(
             risk_mode="usd", risk_value=50.0, min_risk_percent=1.0, max_risk_percent=2.0,
             daily_loss_mode="usd", daily_loss_value=100.0,

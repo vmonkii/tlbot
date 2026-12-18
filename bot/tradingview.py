@@ -31,7 +31,10 @@ log = logging.getLogger(__name__)
 
 SCANNER_URL = "https://scanner.tradingview.com/symbol"
 CHART_URL = "https://www.tradingview.com/chart/"
+WIDGET_URL = "https://s.tradingview.com/widgetembed/"
 SIGNIN_URL = "https://www.tradingview.com/accounts/signin/"
+BINANCE_KLINES = "https://data-api.binance.vision/api/v3/klines"
+YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
@@ -366,8 +369,9 @@ def save_chart_url(url: str) -> str:
 def _launch_browser(playwright: Any, headless: bool = True):
     return playwright.chromium.launch(
         headless=headless,
-        args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
-              "--disable-blink-features=AutomationControlled"],
+        args=["--no-sandbox", "--disable-dev-shm-usage",
+              "--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl",
+              "--ignore-gpu-blocklist", "--disable-blink-features=AutomationControlled"],
     )
 
 
@@ -494,68 +498,302 @@ def _overlay_positions(png: bytes, positions: list[dict[str, Any]]) -> bytes:
     return out.getvalue()
 
 
+def chart_url(name: str, interval: str = "15") -> str:
+    """Public TradingView chart link for a symbol and timeframe."""
+    tv = tv_symbol(name) or str(name or "").strip().upper()
+    return (f"{CHART_URL}?symbol={urllib.parse.quote(tv, safe='')}"
+            f"&interval={urllib.parse.quote(str(interval), safe='')}&theme=light")
+
+
+def _widget_url(tv: str, interval: str) -> str:
+    query = urllib.parse.urlencode({
+        "frameElementId": "tlbot_tv", "symbol": tv, "interval": str(interval),
+        "hidesidetoolbar": "0", "symboledit": "1", "saveimage": "0",
+        "toolbarbg": "f1f3f6", "studies": "[]", "theme": "light", "style": "1",
+        "timezone": "Etc/UTC", "locale": "en", "withdateranges": "1",
+        "hide_side_toolbar": "0", "allow_symbol_change": "1",
+    })
+    return f"{WIDGET_URL}?{query}"
+
+
+def image_is_blank(png: bytes) -> bool:
+    """True when a chart screenshot is a black/empty canvas with no candles."""
+    try:
+        from PIL import Image, ImageStat
+        img = Image.open(io.BytesIO(png)).convert("L")
+        w, h = img.size
+        crop = img.crop((int(w * 0.08), int(h * 0.12), int(w * 0.70), int(h * 0.90)))
+        small = crop.resize((200, 120))
+        std = ImageStat.Stat(small).stddev[0]
+        mean = ImageStat.Stat(small).mean[0]
+        pixels = list(small.tobytes())
+        bright = sum(1 for p in pixels if p > 45) / max(1, len(pixels))
+        return std < 6.0 or (mean < 10.0 and bright < 0.02)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _capture_tv(playwright: Any, auth: dict[str, Any], urls: list[str]) -> bytes | None:
+    """Try each TradingView URL until one paints a real (non-blank) chart."""
+    browser = _launch_browser(playwright)
+    try:
+        state = _storage_state(auth)
+        for url in urls:
+            kwargs: dict[str, Any] = {"viewport": {"width": 1366, "height": 820},
+                                      "user_agent": UA, "locale": "en-US",
+                                      "color_scheme": "light"}
+            if state:
+                kwargs["storage_state"] = state
+            context = browser.new_context(**kwargs)
+            try:
+                page = context.new_page()
+                page.set_default_timeout(20000)
+                resp = page.goto(url, wait_until="domcontentloaded", timeout=40000)
+                if resp is not None and resp.status >= 400:
+                    continue
+                for label in ("Accept all", "Accept all cookies", "Accept cookies"):
+                    btn = page.get_by_role("button", name=re.compile(label, re.I))
+                    if btn.count():
+                        try:
+                            if btn.first.is_visible():
+                                btn.first.click(timeout=1500)
+                                page.wait_for_timeout(400)
+                                break
+                        except Exception:  # noqa: BLE001
+                            pass
+                try:
+                    page.wait_for_selector("canvas", timeout=15000)
+                except Exception:  # noqa: BLE001
+                    pass
+                page.wait_for_timeout(4000)
+                png = b""
+                for _ in range(6):
+                    try:
+                        page.keyboard.press("Escape")
+                    except Exception:  # noqa: BLE001
+                        pass
+                    png = page.screenshot(type="png", full_page=False)
+                    if not image_is_blank(png):
+                        return png
+                    page.wait_for_timeout(2000)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("TradingView chart attempt failed (%s)", type(exc).__name__)
+            finally:
+                try:
+                    context.close()
+                except Exception:  # noqa: BLE001
+                    pass
+    finally:
+        try:
+            browser.close()
+        except Exception:  # noqa: BLE001
+            pass
+    return None
+
+
+_YAHOO_TV = {
+    "SP:SPX": "^GSPC", "NASDAQ:NDX": "^NDX", "TVC:DJI": "^DJI", "TVC:RUT": "^RUT",
+    "TVC:USOIL": "CL=F", "TVC:UKOIL": "BZ=F", "OANDA:XAUUSD": "GC=F",
+    "OANDA:XAGUSD": "SI=F",
+}
+_YAHOO_ROOTS = {
+    "ES": "ES=F", "MES": "ES=F", "ES=F": "ES=F", "NQ": "NQ=F", "MNQ": "NQ=F",
+    "NQ=F": "NQ=F", "YM": "YM=F", "MYM": "YM=F", "RTY": "RTY=F", "M2K": "RTY=F",
+    "GC": "GC=F", "MGC": "GC=F", "GC=F": "GC=F", "CL": "CL=F", "MCL": "CL=F",
+    "CL=F": "CL=F", "SI": "SI=F", "SIL": "SI=F", "XAUUSD": "GC=F", "GOLD": "GC=F",
+    "XAGUSD": "SI=F", "SILVER": "SI=F", "EURUSD": "EURUSD=X", "GBPUSD": "GBPUSD=X",
+    "USDJPY": "USDJPY=X", "AUDUSD": "AUDUSD=X", "USDCAD": "USDCAD=X",
+    "USDCHF": "USDCHF=X", "EURUSD=X": "EURUSD=X", "GBPUSD=X": "GBPUSD=X",
+}
+
+
+def _yahoo_symbol(name: str, tv: str) -> str:
+    raw = str(name or "").strip().upper()
+    if raw in _YAHOO_ROOTS:
+        return _YAHOO_ROOTS[raw]
+    if tv in _YAHOO_TV:
+        return _YAHOO_TV[tv]
+    if tv.startswith("FX:"):
+        return tv.split(":", 1)[1] + "=X"
+    if tv.startswith("BINANCE:"):
+        return tv.split(":", 1)[1].replace("USDT", "-USD")
+    return raw
+
+
+def _fetch_bars(name: str, interval: str = "15", limit: int = 180) -> list[dict[str, float]]:
+    """Real OHLC bars for the fallback chart (Binance for crypto, Yahoo for the rest)."""
+    tv = tv_symbol(name)
+    headers = {"User-Agent": UA}
+    if tv.startswith("BINANCE:"):
+        sym = tv.split(":", 1)[1]
+        bint = {"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h", "240": "1h",
+                "D": "1d"}.get(str(interval), "15m")
+        r = requests.get(BINANCE_KLINES, params={"symbol": sym, "interval": bint, "limit": limit},
+                         headers=headers, timeout=12)
+        r.raise_for_status()
+        return [{"t": int(k[0]), "o": float(k[1]), "h": float(k[2]), "l": float(k[3]),
+                 "c": float(k[4]), "v": float(k[5])} for k in r.json()]
+    ysym = _yahoo_symbol(name, tv)
+    if not ysym:
+        return []
+    yint = {"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h",
+            "240": "1h", "D": "1d"}.get(str(interval), "15m")
+    rng = {"1m": "1d", "5m": "5d", "15m": "5d", "30m": "5d", "1h": "1mo",
+           "1d": "3mo"}.get(yint, "5d")
+    r = requests.get(YAHOO_CHART + urllib.parse.quote(ysym, safe=""), params={"range": rng, "interval": yint},
+                     headers=headers, timeout=12)
+    r.raise_for_status()
+    res = r.json()["chart"]["result"][0]
+    ts = res.get("timestamp") or []
+    q = res["indicators"]["quote"][0]
+    vols = q.get("volume") or [0] * len(ts)
+    out = []
+    for t, o, h, l, c, v in zip(ts, q["open"], q["high"], q["low"], q["close"], vols):
+        if None in (o, h, l, c):
+            continue
+        out.append({"t": int(t) * 1000, "o": float(o), "h": float(h), "l": float(l),
+                    "c": float(c), "v": float(v or 0)})
+    return out[-limit:]
+
+
+def _ema_series(values: list[float], span: int) -> list[float]:
+    if not values:
+        return []
+    alpha = 2.0 / (span + 1.0)
+    out = [float(values[0])]
+    for v in values[1:]:
+        out.append((float(v) - out[-1]) * alpha + out[-1])
+    return out
+
+
+def render_chart(name: str, interval: str, bars: list[dict[str, float]], *,
+                 signal: dict[str, Any] | None = None,
+                 positions: list[dict[str, Any]] | None = None) -> bytes:
+    """Draw a light candlestick chart from real OHLC bars (fallback when TV is blank)."""
+    if len(bars) < 2:
+        raise TradingViewError("Not enough bars for the fallback chart.")
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from matplotlib.patches import Rectangle
+
+    bars = bars[-160:]
+    closes = [b["c"] for b in bars]
+    x = list(range(len(bars)))
+    fig = Figure(figsize=(13.66, 8.2), dpi=100, facecolor="#f5f7fb")
+    FigureCanvasAgg(fig)
+    ax = fig.add_axes([0.055, 0.12, 0.915, 0.76])
+    ax.set_facecolor("#ffffff")
+    for i, b in enumerate(bars):
+        up = b["c"] >= b["o"]
+        color = "#0a9d6e" if up else "#d9455f"
+        ax.vlines(i, b["l"], b["h"], color=color, linewidth=0.9, zorder=2)
+        body_b = min(b["o"], b["c"])
+        body_h = abs(b["c"] - b["o"])
+        if body_h <= 0:
+            ax.hlines(b["c"], i - 0.32, i + 0.32, color=color, linewidth=1.0, zorder=3)
+        else:
+            ax.add_patch(Rectangle((i - 0.32, body_b), 0.64, body_h, facecolor=color,
+                                   edgecolor=color, linewidth=0.6, zorder=3))
+    if len(closes) >= 20:
+        e20 = _ema_series(closes, 20)[-len(bars):]
+        ax.plot(x, e20, color="#2563eb", linewidth=1.2, label="EMA20", zorder=4)
+    if len(closes) >= 50:
+        e50 = _ema_series(closes, 50)[-len(bars):]
+        ax.plot(x, e50, color="#f59e0b", linewidth=1.2, label="EMA50", zorder=4)
+    if signal:
+        for key, color, label in (("entry", "#2563eb", "Entry"), ("stop", "#dc2626", "Stop"),
+                                  ("target", "#0a9d6e", "Target")):
+            val = signal.get(key)
+            if val:
+                ax.axhline(float(val), color=color, linewidth=1.1, linestyle="--", alpha=0.85, zorder=1)
+                ax.text(len(bars) - 0.5, float(val), f" {label} {float(val):.6g}", color=color,
+                        fontsize=9, va="bottom", ha="right", fontweight="bold")
+    last = closes[-1]
+    ax.axhline(last, color="#64748b", linewidth=0.8, linestyle=":", alpha=0.8, zorder=1)
+    ax.text(len(bars) - 0.5, last, f" {last:.6g}", color="#334155", fontsize=9, va="top", ha="right")
+    if len(bars) <= 8:
+        step = 1
+    else:
+        step = max(1, len(bars) // 7)
+    ticks = list(range(0, len(bars), step))
+    labels = []
+    for i in ticks:
+        try:
+            labels.append(time.strftime("%m-%d %H:%M", time.gmtime(bars[i]["t"] / 1000.0)))
+        except Exception:  # noqa: BLE001
+            labels.append(str(i))
+    ax.set_xticks(ticks)
+    ax.set_xticklabels(labels, fontsize=9)
+    ax.tick_params(axis="y", labelsize=9)
+    ax.grid(True, color="#e2e8f0", linewidth=0.7, zorder=0)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    tf_label = {"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h",
+                "240": "4h", "D": "1D"}.get(str(interval), f"{interval}")
+    when = time.strftime("%a %H:%M UTC", time.gmtime())
+    fig.text(0.055, 0.945, f"{str(name).upper()}  ·  {tf_label}  ·  {when}", fontsize=15,
+             fontweight="bold", color="#0f172a")
+    fig.text(0.055, 0.912, "tlbot fallback chart (TradingView screenshot was blank) · real OHLC bars",
+             fontsize=10, color="#64748b")
+    if len(closes) >= 50:
+        ax.legend(loc="upper left", fontsize=9, frameon=False)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
+    png = buf.getvalue()
+    return _overlay_positions(png, positions or [])
+
+
 def chart_image(name: str, *, positions: list[dict[str, Any]] | None = None,
-                interval: str = "15", use_saved_url: bool = False) -> bytes:
-    """Screenshot the TradingView chart for `name` (optionally with the user's session)."""
+                interval: str = "15", use_saved_url: bool = False,
+                signal: dict[str, Any] | None = None,
+                meta: dict[str, Any] | None = None) -> bytes:
+    """TradingView chart screenshot with a verified real chart and a clean fallback.
+
+    Tries the saved chart URL (if requested), the light TradingView widget and the
+    light chart page. A mostly black/empty screenshot is rejected. If TradingView
+    never paints, draws a light candlestick chart from real OHLC bars instead and
+    marks meta["fallback"] = True so the caller can add the live chart link.
+    """
+    auth = load_auth()
+    tv = tv_symbol(name)
+    if not tv:
+        raise TradingViewError("No symbol given.")
+    urls: list[str] = []
+    if use_saved_url and auth.get("chart_url"):
+        urls.append(str(auth["chart_url"]))
+    urls.append(_widget_url(tv, interval))
+    urls.append(chart_url(name, interval))
+    link = chart_url(name, interval)
     try:
         from playwright.sync_api import sync_playwright
-    except ImportError as exc:
-        raise TradingViewError("Playwright is not installed on the bot server.") from exc
-    auth = load_auth()
-    url = ""
-    if use_saved_url and auth.get("chart_url"):
-        url = str(auth["chart_url"])
-    if not url:
-        tv = tv_symbol(name)
-        if not tv:
-            raise TradingViewError("No symbol given.")
-        url = (f"{CHART_URL}?symbol={urllib.parse.quote(tv, safe='')}"
-               f"&interval={urllib.parse.quote(str(interval), safe='')}&theme=dark")
-    with sync_playwright() as p:
-        browser = _launch_browser(p)
-        kwargs: dict[str, Any] = {"viewport": {"width": 1366, "height": 820},
-                                  "user_agent": UA, "locale": "en-US"}
-        state = _storage_state(auth)
-        if state:
-            kwargs["storage_state"] = state
-        context = browser.new_context(**kwargs)
-        page = context.new_page()
-        page.set_default_timeout(20000)
+    except ImportError:
+        sync_playwright = None  # type: ignore[assignment]
+        log.warning("Playwright is not installed; using the fallback chart")
+    if sync_playwright is not None:
         try:
-            resp = page.goto(url, wait_until="domcontentloaded", timeout=45000)
-            if resp is not None and resp.status >= 400:
-                raise TradingViewError(f"TradingView chart page returned HTTP {resp.status}.")
-            try:
-                page.wait_for_selector("canvas", timeout=25000)
-            except Exception:
-                pass
-            page.wait_for_timeout(6500)
-            for label in ("Accept all", "Accept all cookies", "Accept cookies"):
-                btn = page.get_by_role("button", name=re.compile(label, re.I))
-                if btn.count():
-                    try:
-                        if btn.first.is_visible():
-                            btn.first.click(timeout=1500)
-                            page.wait_for_timeout(500)
-                            break
-                    except Exception:
-                        pass
-            try:
-                page.keyboard.press("Escape")
-            except Exception:
-                pass
-            page.wait_for_timeout(1200)
-            png = page.screenshot(type="png", full_page=False)
+            with sync_playwright() as p:
+                png = _capture_tv(p, auth, urls)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("TradingView screenshot failed (%s); using fallback", type(exc).__name__)
+            png = None
+        if png is not None:
+            if meta is not None:
+                meta.update({"source": "tradingview", "fallback": False, "url": link})
             return _overlay_positions(png, positions or [])
-        except TradingViewError:
-            raise
-        except Exception as exc:
-            raise TradingViewError(f"TradingView screenshot failed ({type(exc).__name__}).") from exc
-        finally:
-            try:
-                context.close()
-            finally:
-                browser.close()
+    bars: list[dict[str, float]] = []
+    try:
+        bars = _fetch_bars(name, interval)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Fallback chart bars failed (%s)", type(exc).__name__)
+    if bars:
+        try:
+            png = render_chart(name, interval, bars, signal=signal, positions=positions or [])
+            if meta is not None:
+                meta.update({"source": "tlbot", "fallback": True, "url": link})
+            return png
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Fallback chart render failed (%s)", type(exc).__name__)
+    raise TradingViewError("TradingView chart was blank and no fallback data was available.")
 
 
 # ---------------------------------------------------------------- telegram cmds

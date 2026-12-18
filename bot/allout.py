@@ -34,6 +34,9 @@ MODES = tuple(sorted(SUPPORTED_STRATEGY_MODES))
 # scanner used to arm 30 slow modes and almost none of them could fire on a
 # live tick stream, which is why AllOut sat idle.
 RAPID_MODES = tuple(m for m in (
+    'rapid_orb_ny', 'rapid_vwap_reversion', 'rapid_fx_vwap_fade', 'rapid_rsi2_scalp',
+    'rapid_zscore_scalp', 'rapid_sweep_reclaim', 'rapid_donchian_breakout',
+    'rapid_macd_momentum', 'rapid_rsi_trend', 'rapid_s15_vwap_fade',
     'rapid_trend_flip', 'rapid_fire_sar', 'rapid_fire_pullback',
     'supertrend_flip_sma_filter', 'ema_retest_continuation',
     'breakout_sma_momentum', 'orb_ma_trend',
@@ -935,8 +938,12 @@ class AllOutScanner:
             await asyncio.to_thread(self._place_order, symbol, 'buy' if trade.side > 0 else 'sell',
                                     qty, trade.stop, trade.target)
         except Exception as exc:
-            self.last_error = f'{symbol}: order rejected ({self._why(exc)}).'
-            self.skip = f'{symbol} {trade.mode}: order rejected by the broker.'
+            reason = self._why(exc)
+            self.last_error = f'{symbol}: order rejected ({reason}).'
+            low = reason.lower()
+            hint = (' Market is probably closed or the symbol is not tradable now; retry in 5 minutes.'
+                    if any(w in low for w in ('market closed', 'outside', 'session', 'not tradable', 'trading hours', 'closed')) else '')
+            self.skip = f'{symbol} {trade.mode}: order rejected by the broker ({reason}).{hint}'
             self._failed_until[symbol] = time.time() + 300
             return None
         entry, filled = price, qty

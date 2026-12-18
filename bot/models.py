@@ -7,7 +7,7 @@ from typing import Any
 
 import requests
 
-from bot.desk_strategies import DESK_STRATEGY_MODES, TRADER_LEAD_MODES
+from bot.desk_strategies import DESK_STRATEGY_MODES, RAPID_MODES, TRADER_LEAD_MODES
 
 log = logging.getLogger("models")
 
@@ -33,7 +33,7 @@ SUPPORTED_STRATEGY_MODES = {
     "ronin_range_choch_fast",   # same, swing lookback 5
     "ronin_range_choch_slow",   # same, swing lookback 13
     "ronin_range_choch_tight",  # same, swing lookback 5, zero stop buffer
-} | set(DESK_STRATEGY_MODES) | set(TRADER_LEAD_MODES)
+} | set(DESK_STRATEGY_MODES) | set(TRADER_LEAD_MODES) | set(RAPID_MODES)
 
 # Modes that are "always in the market": they emit a direction on every bar and
 # exit only through the trailing stop, which flips the position on the hit.

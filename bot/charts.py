@@ -111,7 +111,8 @@ def _positions_text(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _tv_caption(name: str, s: dict | None, rows: list[dict], note: str = "") -> str:
+def _tv_caption(name: str, s: dict | None, rows: list[dict], note: str = "",
+                fallback: bool = False) -> str:
     when = datetime.now(timezone.utc).strftime("%a %H:%M UTC")
     lines = []
     if s:
@@ -122,7 +123,10 @@ def _tv_caption(name: str, s: dict | None, rows: list[dict], note: str = "") -> 
     else:
         lines.append(f"📺 {name} · TradingView {BAR // 60}m chart · {when}")
         lines.append("No clean setup right now.")
+    if fallback:
+        lines.append("⚠️ TradingView screenshot was blank. This picture is tlbot's own chart from real bars.")
     lines.append(_positions_text(rows))
+    lines.append("📈 Live chart: " + tradingview.chart_url(name, str(BAR // 60)))
     if note:
         lines.append(note)
     return "\n".join(lines)[:1000]
@@ -139,10 +143,19 @@ def _setup_buttons(name: str, s: dict | None, confirm: bool = False) -> dict | N
             f"trade:{'ok' if confirm else 'ask'}:{name}:{s['side']}:{int(s['at'])}"}]]}
 
 
-def chart_picture(name: str, uid: int | None, *, use_saved_url: bool = False) -> bytes:
+def _chart_buttons(name: str, s: dict | None, confirm: bool = False) -> dict:
+    """Setup buttons (or none) plus a button that opens the live TradingView chart."""
+    base = _setup_buttons(name, s, confirm=confirm) or {"inline_keyboard": []}
+    base["inline_keyboard"].append(
+        [{"text": "📈 Open live TradingView chart", "url": tradingview.chart_url(name, str(BAR // 60))}])
+    return base
+
+
+def chart_picture(name: str, uid: int | None, *, use_saved_url: bool = False,
+                  signal: dict | None = None, meta: dict | None = None) -> bytes:
     rows = _collect_positions(uid)
     return tradingview.chart_image(name, positions=rows, interval=str(BAR // 60),
-                                   use_saved_url=use_saved_url)
+                                   use_saved_url=use_saved_url, signal=signal, meta=meta)
 
 
 def cleanest(limit: int = 3, uid: int | None = None) -> list[tuple[str, bytes]]:
@@ -152,14 +165,15 @@ def cleanest(limit: int = 3, uid: int | None = None) -> list[tuple[str, bytes]]:
         s = _safe_signal(name)
         if not s:
             continue
+        meta: dict = {}
         try:
-            png = chart_picture(name, uid)
+            png = chart_picture(name, uid, signal=s, meta=meta)
         except Exception as exc:  # noqa: BLE001
             log.warning("TradingView chart failed for %s (%s)", name, type(exc).__name__)
             continue
-        found.append((s["score"], name, s, png))
+        found.append((s["score"], name, s, png, bool(meta.get("fallback"))))
     found.sort(key=lambda t: t[0], reverse=True)
-    return [(_tv_caption(n, s, []), png) for _, n, s, png in found[:limit]]
+    return [(_tv_caption(n, s, [], fallback=fb), png) for _, n, s, png, fb in found[:limit]]
 
 
 def fresh_alerts() -> list[tuple[str, bytes, dict | None]]:
@@ -173,21 +187,22 @@ def fresh_alerts() -> list[tuple[str, bytes, dict | None]]:
         key = (s["tv_symbol"], s["tf"], s["bucket"])
         if key in _state["sent"]:
             continue
+        meta: dict = {}
         try:
-            png = chart_picture(name, uid)
+            png = chart_picture(name, uid, signal=s, meta=meta)
         except Exception as exc:  # noqa: BLE001
             log.warning("TradingView chart failed for %s (%s)", name, type(exc).__name__)
             continue
         _state["sent"].add(key)
         rows = _collect_positions(uid)
-        head, tail, markup = "", "", _setup_buttons(name, s)
-        if markup and engine_running():  # engine / AllOut on = auto-trade on, no tap
+        head, tail, markup = "", "", _chart_buttons(name, s)
+        if markup and engine_running() and _setup_buttons(name, s):  # engine / AllOut on = auto-trade on, no tap
             problem = auto_enter(name, s)
             head = "🤖 Auto-taking this one\n" if not problem else "👀 Setup (not taken)\n"
             markup = None
             tail = ("\n📨 Sent to AllOut/engine (its limits still apply)." if not problem
                     else f"\n❌ {problem}")
-        caption = "👀 Here's a nice one\n" + _tv_caption(name, s, rows) + tail
+        caption = "👀 Here's a nice one\n" + _tv_caption(name, s, rows, fallback=bool(meta.get("fallback"))) + tail
         found.append((caption[:1000], png, markup))
     return found
 
@@ -323,17 +338,19 @@ def register(app, bot) -> None:
         await update.message.reply_text("📈 Loading TradingView chart...")
         s = await _current_signal(target)
         rows = await asyncio.to_thread(_collect_positions, uid)
+        meta: dict = {}
         try:
             png = await asyncio.to_thread(tradingview.chart_image, target, positions=rows,
-                                          interval=str(BAR // 60), use_saved_url=use_saved)
+                                          interval=str(BAR // 60), use_saved_url=use_saved,
+                                          signal=s, meta=meta)
         except Exception as exc:  # noqa: BLE001
             await update.message.reply_text(
                 _tv_caption(target, s, rows, f"❌ TradingView screenshot failed: {exc}")[:3500])
             return
-        markup = _setup_buttons(target, s)
+        markup = _chart_buttons(target, s)
         await update.message.reply_photo(
             io.BytesIO(png),
-            caption=_tv_caption(target, s, rows),
+            caption=_tv_caption(target, s, rows, fallback=bool(meta.get("fallback"))),
             reply_markup=InlineKeyboardMarkup.de_json(markup, context.bot) if markup else None)
 
     async def setups(update, context):

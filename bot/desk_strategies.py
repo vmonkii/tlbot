@@ -34,7 +34,10 @@ _FAMILIES: dict[str, Any] = _RESULTS.get("families") or {}
 
 def _s(mode: str, title: str, family: str, timeframe: str, source: str, rules: list[str],
        why: list[str], warnings: list[str], *, status: str = "library",
-       default_params: dict[str, Any] | None = None) -> dict[str, Any]:
+       default_params: dict[str, Any] | None = None,
+       metrics: dict[str, Any] | None = None, train: dict[str, Any] | None = None,
+       test: dict[str, Any] | None = None,
+       positive_datasets_pct: float | None = None) -> dict[str, Any]:
     return {
         "mode": mode,
         "title": title,
@@ -47,6 +50,10 @@ def _s(mode: str, title: str, family: str, timeframe: str, source: str, rules: l
         "warnings": warnings,
         "status": status,
         "default_params": default_params or {},
+        "default_metrics": metrics or {},
+        "default_train": train or {},
+        "default_test": test or {},
+        "default_positive_datasets_pct": positive_datasets_pct,
     }
 
 
@@ -800,6 +807,220 @@ _add(_s(
 ))
 
 
+# ------------------------------------------------------------- rapid setups
+# research_rapid.py swept 9 families x ~3,000 parameter sets on real 1s, 1m, 3m,
+# 5m and 15m bars (Binance crypto + Yahoo ES/NQ/GC/CL/FX), net of tlbot fees,
+# 70/30 chronological train/test. Result: 0 combos reached PF >= 2.5 over 500+
+# trades with train AND test PF >= 2.0. The best setups are kept here as rapid
+# research leads so the bot fires frequent intraday setups; every card shows its
+# true sweep numbers and a warning because it is below the PF 2.5 gate.
+_RAPID_RISK_LINE = "Risk amount is set in the bot; this card defines only setup, entry, stop and target."
+_RAPID_SOURCE = ("research_rapid.py + data/rapid_research_results.json ; "
+                 "https://www.tradingview.com/script/q5fdznIi-Trend-Pullback-ATR-Strategy")
+
+_add(_s(
+    "rapid_orb_ny", "Rapid NY Open 30m ORB (ES/NQ/GC/CL)", "opening range breakout", "5m/15m",
+    "research_rapid.py (orb) ; https://papers.ssrn.com/abstract=4416622",
+    [
+        "Opening range: high/low of the first 30 minutes of the NY regular session (09:30-10:00 ET).",
+        "Entry: first close outside the 30m range before 11:00 ET, long only above EMA200 and short only below EMA200.",
+        "Stop: opposite side of the opening range. Target: 2R. Exit: flat by the session close (about 15:55 ET).",
+        "One trade per day per market; no new entry after the first breakout of the day.",
+        _RAPID_RISK_LINE,
+    ],
+    ["The first 30 minutes carry the overnight imbalance; a range break with the EMA200 trend often follows through.",
+     "Fails on chop days that break both sides of the range."],
+    ["Rapid lead: below the PF 2.5 gate. Sweep on ES/NQ/GC/CL 5m/15m/1m: 261 trades, 59.4% win rate, "
+     "+0.255R, PF 1.79, positive on 83.3% of datasets (train PF 1.95, test PF 1.35, 71 test trades). "
+     "Only 261 trades (below 500) and test PF is below 2.5. Use small size."],
+    status="rapid",
+    default_params={"xmin": 30, "cutoff": 660, "trend": 200, "stop": "range", "rr": 2.0, "hold_min": 390},
+    metrics={"trades": 261, "win_rate": 59.4, "expectancy": 0.255, "profit_factor": 1.79, "total_r": 66.6, "trades_per_day": 0.4},
+    train={"trades": 190, "profit_factor": 1.95},
+    test={"trades": 71, "profit_factor": 1.35},
+    positive_datasets_pct=83.3,
+))
+_add(_s(
+    "rapid_vwap_reversion", "Rapid VWAP Z-Fade (ES/NQ/GC/CL)", "mean reversion", "5m/15m",
+    "research_rapid.py (vwap_fade) ; https://quantreplay.ai/research/vwap-reversion",
+    [
+        "Baseline: 50-bar rolling VWAP proxy (mean of closes) and its standard deviation.",
+        "Entry long: z-score below -1.5, close turns up, and price is above EMA200. Short: mirror below EMA200.",
+        "Stop: 2.0 ATR(14). Target: 2R. Max hold: 10 bars.",
+        _RAPID_RISK_LINE,
+    ],
+    ["Stretched moves away from the mean often snap back in liquid index futures.",
+     "Trend days can keep price pinned away from the mean; the EMA200 filter and ATR stop limit damage."],
+    ["Rapid lead: below the PF 2.5 gate. Sweep on ES/NQ/GC/CL/FX 5m/15m/1m: 725 trades, 40.7% win rate, "
+     "+0.033R, PF 1.05, positive on 41.7% of datasets (train PF 1.06, test PF 1.04, 254 test trades). "
+     "Use small size."],
+    status="rapid",
+    default_params={"n": 50, "z": 1.5, "trend": 200, "k": 2.0, "rr": 2.0, "hold": 10},
+    metrics={"trades": 725, "win_rate": 40.7, "expectancy": 0.033, "profit_factor": 1.05, "total_r": 23.9, "trades_per_day": 1.2},
+    train={"trades": 471, "profit_factor": 1.06},
+    test={"trades": 254, "profit_factor": 1.04},
+    positive_datasets_pct=41.7,
+))
+_add(_s(
+    "rapid_fx_vwap_fade", "Rapid FX VWAP Z-Fade (EURUSD/GBPUSD)", "mean reversion", "5m",
+    "research_rapid.py (vwap_fade on FX) ; https://quantreplay.ai/research/vwap-reversion",
+    [
+        "Baseline: 100-bar rolling VWAP proxy (mean of closes) and its standard deviation.",
+        "Entry long: z-score below -2.5 and close turns up. Short: z-score above +2.5 and close turns down.",
+        "Stop: 1.0 ATR(14). Target: the 100-bar mean at the signal (can be much more than 2R). Max hold: 20 bars.",
+        "Tested on EURUSD and GBPUSD 5m bars; risk per trade still comes from /risk.",
+        _RAPID_RISK_LINE,
+    ],
+    ["FX ranges around its mean in quiet sessions; a 2.5-sigma stretch with a turn often reverts to the mean.",
+     "Tiny stops make R large and noisy; a single wide winner moves the result. Use small size."],
+    ["Rapid lead: below the PF 2.5 and 500-trade gates. Sweep on EURUSD/GBPUSD 5m: 348 trades, 19.5% win rate, "
+     "+3.253R, PF 2.23, positive on 100% of datasets (train PF 2.33, test PF 1.85, 120 test trades). "
+     "Only 348 trades and test PF is below 2.5. Mean target with tiny ATR stop creates large R outliers."],
+    status="rapid",
+    default_params={"n": 100, "z": 2.5, "trend": 0, "k": 1.0, "target": "mean", "hold": 20},
+    metrics={"trades": 348, "win_rate": 19.5, "expectancy": 3.253, "profit_factor": 2.23, "total_r": 1132.0, "trades_per_day": 2.1},
+    train={"trades": 228, "profit_factor": 2.33},
+    test={"trades": 120, "profit_factor": 1.85},
+    positive_datasets_pct=100.0,
+))
+_add(_s(
+    "rapid_rsi2_scalp", "Rapid RSI(2) Scalp (high win rate)", "mean reversion scalp", "5m",
+    "research_rapid.py (rsi_scalp) ; https://www.loomiai.io/learn/best-rsi-settings-for-day-trading",
+    [
+        "Signal: RSI(2) below 10 and close turns up (long); RSI(2) above 90 and close turns down (short).",
+        "Stop: 3.0 ATR(14). Target: 0.5R. Max hold: 10 bars.",
+        _RAPID_RISK_LINE,
+    ],
+    ["Short-term exhaustion snaps back; a wide stop and small target aim for a high win rate.",
+     "One big adverse move erases several small wins; needs a hard stop and discipline."],
+    ["Rapid lead: below the PF 2.5 gate. Sweep on futures 5m/15m/1m: 297 trades, 66.7% win rate, +0.028R, "
+     "PF 1.09, positive on 54.5% of datasets (train PF 1.17, test PF 0.90, 87 test trades). Use small size."],
+    status="rapid",
+    default_params={"rsip": 2, "thr": 10, "k": 3.0, "rr": 0.5, "hold": 10},
+    metrics={"trades": 297, "win_rate": 66.7, "expectancy": 0.028, "profit_factor": 1.09, "total_r": 8.3, "trades_per_day": 0.5},
+    train={"trades": 210, "profit_factor": 1.17},
+    test={"trades": 87, "profit_factor": 0.90},
+    positive_datasets_pct=54.5,
+))
+_add(_s(
+    "rapid_zscore_scalp", "Rapid Z-Score Scalp (high win rate)", "mean reversion scalp", "5m",
+    "research_rapid.py (zscalp) ; https://www.coinquant.ai/blog/crypto-scalping-with-bollinger-bands-3-months-of-5-minute-backtests-on-eth",
+    [
+        "Signal: 50-bar z-score below -2.5 and close turns up (long); above +2.5 and close turns down (short).",
+        "Stop: 3.0 ATR(14). Target: 0.5R. Max hold: 20 bars.",
+        _RAPID_RISK_LINE,
+    ],
+    ["A 2.5-sigma stretch with a turn often mean-reverts; small target aims for a high win rate.",
+     "Low reward-to-risk; a few large losses can outweigh many small wins."],
+    ["Rapid lead: below the PF 2.5 gate. Sweep on futures 5m/15m/1m: 628 trades, 69.0% win rate, +0.021R, "
+     "PF 1.07, positive on 33.3% of datasets (train PF 1.04, test PF 1.13, 204 test trades). Use small size."],
+    status="rapid",
+    default_params={"n": 50, "z": 2.5, "k": 3.0, "rr": 0.5, "hold": 20},
+    metrics={"trades": 628, "win_rate": 69.0, "expectancy": 0.021, "profit_factor": 1.07, "total_r": 13.2, "trades_per_day": 1.1},
+    train={"trades": 424, "profit_factor": 1.04},
+    test={"trades": 204, "profit_factor": 1.13},
+    positive_datasets_pct=33.3,
+))
+_add(_s(
+    "rapid_sweep_reclaim", "Rapid Sweep Reclaim (failed breakout)", "liquidity sweep", "5m",
+    "research_rapid.py (sweep_reclaim) ; https://www.tradingview.com/script/oSV81CXs-VWAP-SD2-Reversion-Long",
+    [
+        "Setup: prior bar sweeps the 5-bar high/low and the current close is back inside it.",
+        "Filter: long only above EMA200, short only below EMA200.",
+        "Stop: 1.5 ATR(14). Target: 3R. Max hold: 40 bars.",
+        _RAPID_RISK_LINE,
+    ],
+    ["Stop runs beyond a short-term extreme often fail and reverse back into the range.",
+     "Strong trends keep breaking new extremes; the EMA200 filter blocks counter-trend trades."],
+    ["Rapid lead: below the PF 2.5 gate. Sweep on futures 5m/15m/1m: 8,582 trades, 27.4% win rate, -0.041R, "
+     "PF 0.95, positive on 50.0% of datasets (train PF 0.97, test PF 0.90). Use small size."],
+    status="rapid",
+    default_params={"n": 5, "trend": 200, "k": 1.5, "rr": 3.0, "hold": 40},
+    metrics={"trades": 8582, "win_rate": 27.4, "expectancy": -0.041, "profit_factor": 0.95, "total_r": -351.9, "trades_per_day": 14.6},
+    train={"trades": 5797, "profit_factor": 0.97},
+    test={"trades": 2785, "profit_factor": 0.90},
+    positive_datasets_pct=50.0,
+))
+_add(_s(
+    "rapid_donchian_breakout", "Rapid Donchian 10 Breakout + EMA200", "momentum breakout", "5m",
+    "research_rapid.py (donchian_momo) ; https://www.tradingview.com/script/q5fdznIi-Trend-Pullback-ATR-Strategy",
+    [
+        "Setup: close breaks the prior 10-bar high (long) in an uptrend above EMA200, or the prior 10-bar low (short) below EMA200.",
+        "Stop: 2.0 ATR(14). Target: 3R. Max hold: 40 bars.",
+        _RAPID_RISK_LINE,
+    ],
+    ["Short-term momentum continues after a fresh 10-bar breakout in the EMA200 direction.",
+     "False breakouts in chop lose 1R each; the 3R target needs a few runners."],
+    ["Rapid lead: below the PF 2.5 gate. Sweep on futures 5m/15m/1m: 6,855 trades, 26.6% win rate, -0.073R, "
+     "PF 0.91, positive on 25.0% of datasets (train PF 0.91, test PF 0.91). Use small size."],
+    status="rapid",
+    default_params={"n": 10, "trend": 200, "k": 2.0, "rr": 3.0, "hold": 40},
+    metrics={"trades": 6855, "win_rate": 26.6, "expectancy": -0.073, "profit_factor": 0.91, "total_r": -500.4, "trades_per_day": 11.6},
+    train={"trades": 4620, "profit_factor": 0.91},
+    test={"trades": 2235, "profit_factor": 0.91},
+    positive_datasets_pct=25.0,
+))
+_add(_s(
+    "rapid_macd_momentum", "Rapid MACD Momentum + EMA200", "momentum", "5m",
+    "research_rapid.py (macd_momo) ; https://www.tradingview.com/script/q5fdznIi-Trend-Pullback-ATR-Strategy",
+    [
+        "Signal: MACD(12,26,9) histogram turns positive and close is above EMA200 (long); mirror for shorts.",
+        "Stop: 1.5 ATR(14). Target: 2R. Max hold: 20 bars.",
+        _RAPID_RISK_LINE,
+    ],
+    ["A fresh momentum shift with the EMA200 trend can continue for a few bars.",
+     "Whipsaws around zero cost 1R; sideways markets hurt."],
+    ["Rapid lead: below the PF 2.5 gate. Sweep on futures 5m/15m/1m: 3,856 trades, 34.5% win rate, -0.102R, "
+     "PF 0.86, positive on 33.3% of datasets (train PF 0.86, test PF 0.87). Use small size."],
+    status="rapid",
+    default_params={"fast": 12, "slow": 26, "sig": 9, "trend": 200, "k": 1.5, "rr": 2.0, "hold": 20},
+    metrics={"trades": 3856, "win_rate": 34.5, "expectancy": -0.102, "profit_factor": 0.86, "total_r": -393.3, "trades_per_day": 6.5},
+    train={"trades": 2626, "profit_factor": 0.86},
+    test={"trades": 1230, "profit_factor": 0.87},
+    positive_datasets_pct=33.3,
+))
+_add(_s(
+    "rapid_rsi_trend", "Rapid RSI(2) Trend Cross + EMA200", "momentum", "5m",
+    "research_rapid.py (rsi_trend) ; https://www.tradingview.com/script/q5fdznIi-Trend-Pullback-ATR-Strategy",
+    [
+        "Signal: RSI(2) crosses above 50 with close above EMA200 (long); crosses below 50 with close below EMA200 (short).",
+        "Stop: 1.5 ATR(14). Target: 2R. Max hold: 40 bars.",
+        _RAPID_RISK_LINE,
+    ],
+    ["RSI momentum crossing 50 in the EMA200 direction can mark the start of a short burst.",
+     "Frequent signals in chop; fees and false starts add up."],
+    ["Rapid lead: below the PF 2.5 gate. Sweep on futures 5m/15m/1m: 11,629 trades, 34.3% win rate, -0.101R, "
+     "PF 0.86, positive on 16.7% of datasets (train PF 0.86, test PF 0.87). Use small size."],
+    status="rapid",
+    default_params={"rsip": 2, "thr": 50, "trend": 200, "k": 1.5, "rr": 2.0, "hold": 40},
+    metrics={"trades": 11629, "win_rate": 34.3, "expectancy": -0.101, "profit_factor": 0.86, "total_r": -1174.5, "trades_per_day": 19.7},
+    train={"trades": 7784, "profit_factor": 0.86},
+    test={"trades": 3845, "profit_factor": 0.87},
+    positive_datasets_pct=16.7,
+))
+_add(_s(
+    "rapid_s15_vwap_fade", "Rapid 15s VWAP Z-Fade (seconds test)", "seconds mean reversion", "5s/15s",
+    "research_rapid.py (vwap_fade on 5s/15s) ; https://www.alirezamohseni.dev/blog/one-second-scalping-and-the-fees",
+    [
+        "Baseline: 100-bar rolling VWAP proxy (mean of closes) and its standard deviation on 5s/15s bars.",
+        "Entry long: z-score below -3.0 and close turns up; short: z-score above +3.0 and close turns down.",
+        "Stop: 2.0 ATR(14). Target: the 100-bar mean at the signal. Max hold: 20 bars.",
+        "Uses the 15-second live preset. Fees on seconds bars usually exceed the edge; this is a research lead.",
+        _RAPID_RISK_LINE,
+    ],
+    ["Short-term overreactions on seconds bars can revert to the local mean.",
+     "Round-trip fees and spread dominate on 5s/15s bars: every realistic sweep lost after fees."],
+    ["Rapid lead: far below the PF 2.5 gate. Sweep on BTC/ETH 5s/15s crypto bars after maker fees: 1,649 trades, "
+     "22.8% win rate, -1.784R, PF 0.19 (train PF 0.20, test PF 0.17). Do not use real size."],
+    status="rapid",
+    default_params={"n": 100, "z": 3.0, "k": 2.0, "hold": 20},
+    metrics={"trades": 1649, "win_rate": 22.8, "expectancy": -1.784, "profit_factor": 0.19, "total_r": -2941.8, "trades_per_day": 91.6},
+    train={"trades": 1146, "profit_factor": 0.2},
+    test={"trades": 503, "profit_factor": 0.17},
+    positive_datasets_pct=0.0,
+))
+
+
 def get_strategy(mode: str) -> dict[str, Any] | None:
     base = STRATEGIES.get(mode)
     if base is None:
@@ -807,10 +1028,12 @@ def get_strategy(mode: str) -> dict[str, Any] | None:
     out = dict(base)
     fam = _FAMILIES.get(mode) or {}
     out["params"] = fam.get("params") or base.get("default_params") or {}
-    out["metrics"] = fam.get("all") or {}
-    out["train"] = fam.get("train") or {}
-    out["test"] = fam.get("test") or {}
-    out["positive_datasets_pct"] = fam.get("positive_datasets_pct")
+    out["metrics"] = fam.get("all") or base.get("default_metrics") or {}
+    out["train"] = fam.get("train") or base.get("default_train") or {}
+    out["test"] = fam.get("test") or base.get("default_test") or {}
+    out["positive_datasets_pct"] = (fam.get("positive_datasets_pct")
+                                    if fam.get("positive_datasets_pct") is not None
+                                    else base.get("default_positive_datasets_pct"))
     out["passed"] = fam.get("passed")
     out["sweep"] = {k: fam.get(k) for k in ("params", "train", "test", "positive_datasets_pct", "passed") if k in fam}
     return out
@@ -849,3 +1072,13 @@ TRADER_MODES: tuple[str, ...] = (
 )
 TRADER_PASSED_MODES: tuple[str, ...] = tuple(m for m in TRADER_MODES if m in LIBRARY_MODES)
 TRADER_LEAD_MODES: tuple[str, ...] = tuple(m for m in TRADER_MODES if m in LEAD_MODES)
+
+# Rapid setups (research_rapid.py): all are research leads because none met the
+# PF >= 2.5 / 500+ trade gate after real fees in train AND test.
+RAPID_MODES: tuple[str, ...] = modes_with_status("rapid")
+RAPID_PASSED_MODES: tuple[str, ...] = tuple(
+    m for m in RAPID_MODES
+    if (get_strategy(m) or {}).get("metrics", {}).get("profit_factor", 0) >= 2.5
+    and (get_strategy(m) or {}).get("metrics", {}).get("trades", 0) >= 500
+)
+RAPID_LEAD_MODES: tuple[str, ...] = tuple(m for m in RAPID_MODES if m not in RAPID_PASSED_MODES)

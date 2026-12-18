@@ -6,7 +6,7 @@ import json
 from cryptography.fernet import Fernet
 from PIL import Image
 
-from bot import tradingview
+from bot import charts, tradingview
 
 
 def test_tv_symbol_mapping():
@@ -48,6 +48,64 @@ def test_auth_is_encrypted_and_chart_url_saved(tmp_path, monkeypatch):
     assert st["logged_in"] is False
     tradingview.logout()
     assert not (tmp_path / "tradingview_auth.json").exists()
+
+
+def _bars(n: int = 120) -> list[dict[str, float]]:
+    out = []
+    for i in range(n):
+        base = 100.0 + 0.08 * i + 0.4 * ((i % 7) - 3)
+        out.append({"t": 1766000000000 + i * 60000, "o": base, "h": base + 0.6,
+                    "l": base - 0.6, "c": base + 0.1, "v": 100 + i})
+    return out
+
+
+def test_chart_url_link_button_and_blank_detection():
+    url = tradingview.chart_url("MES", "15")
+    assert url.startswith("https://www.tradingview.com/chart/")
+    assert "symbol=SP%3ASPX" in url and "interval=15" in url and "theme=light" in url
+    buttons = charts._chart_buttons("MES", None)
+    flat = [b for row in buttons["inline_keyboard"] for b in row]
+    assert any(b.get("url") == url and "TradingView" in b["text"] for b in flat)
+    caption = charts._tv_caption("MES", None, [], fallback=True)
+    assert "blank" in caption.lower() and "Live chart: " + url in caption
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 240), (0, 0, 0)).save(buf, "PNG")
+    black = buf.getvalue()
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 240), (255, 255, 255)).save(buf, "PNG")
+    white = buf.getvalue()
+    assert tradingview.image_is_blank(black) is True
+    assert tradingview.image_is_blank(white) is True
+    chart = tradingview.render_chart("MES", "15", _bars(),
+                                     signal={"entry": 108.0, "stop": 107.0, "target": 110.0})
+    assert tradingview.image_is_blank(chart) is False
+
+
+def test_chart_image_uses_real_bar_fallback_when_tv_is_blank(monkeypatch):
+    import sys
+    import types
+
+    monkeypatch.setattr(tradingview, "load_auth", lambda: {})
+    monkeypatch.setattr(tradingview, "_capture_tv", lambda *a, **k: None)
+    monkeypatch.setattr(tradingview, "_fetch_bars", lambda name, interval="15": _bars())
+    fake = types.ModuleType("playwright.sync_api")
+
+    class _PW:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    fake.sync_playwright = lambda: _PW()
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake)
+    meta: dict = {}
+    png = tradingview.chart_image("MES", interval="15",
+                                  signal={"entry": 108.0, "stop": 107.0, "target": 110.0},
+                                  meta=meta)
+    assert meta.get("fallback") is True and meta.get("source") == "tlbot"
+    assert "tradingview.com" in meta.get("url", "")
+    assert tradingview.image_is_blank(png) is False
 
 
 def test_position_strip_is_drawn():

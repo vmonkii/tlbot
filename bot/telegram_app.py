@@ -39,7 +39,9 @@ from bot.allout import LiveConfirmationRequired, resolve_execution
 from bot import blocks as _blocks
 from types import SimpleNamespace as _NS
 from bot.brain import Brain
-from bot.desk_strategies import LIBRARY_MODES, TRADER_LEAD_MODES, TRADER_MODES
+from bot.desk_strategies import (
+    LIBRARY_MODES, RAPID_LEAD_MODES, RAPID_MODES, TRADER_LEAD_MODES, TRADER_MODES, get_strategy,
+)
 from bot.models import SUPPORTED_STRATEGY_MODES
 from bot.brokers import BrokerApiError, create_broker_client, normalize_broker_name
 from bot.costs import cost_in_ticks, required_move_price, round_trip_cost_money, round_trip_cost_price
@@ -215,7 +217,27 @@ STRATEGY_MODE_NAMES = {
     "orderflow_delta_divergence": "🌊 Delta Divergence (est. 52-60%)",
     "orderflow_stacked_imbalance": "📶 Stacked Imbalance (est. 45-55%)",
     "confluence_master": "👑 Confluence Master (est. 62-72%, fewer trades)",
+    # rapid setups (research_rapid.py): real sweep numbers are on every card
+    "rapid_orb_ny": "⚡ Rapid NY Open 30m ORB (PF 1.79, 261 trades)",
+    "rapid_vwap_reversion": "⚡ Rapid VWAP Z-Fade (PF 1.05, 725 trades)",
+    "rapid_fx_vwap_fade": "⚡ Rapid FX VWAP Z-Fade (PF 2.23, 348 trades)",
+    "rapid_rsi2_scalp": "⚡ Rapid RSI(2) Scalp (PF 1.09, 297 trades)",
+    "rapid_zscore_scalp": "⚡ Rapid Z-Score Scalp (PF 1.07, 628 trades)",
+    "rapid_sweep_reclaim": "⚡ Rapid Sweep Reclaim (PF 0.95, 8,582 trades)",
+    "rapid_donchian_breakout": "⚡ Rapid Donchian 10 Breakout (PF 0.91, 6,855 trades)",
+    "rapid_macd_momentum": "⚡ Rapid MACD Momentum (PF 0.86, 3,856 trades)",
+    "rapid_rsi_trend": "⚡ Rapid RSI(2) Trend Cross (PF 0.86, 11,629 trades)",
+    "rapid_s15_vwap_fade": "⚡ Rapid 15s VWAP Z-Fade (PF 0.19, 1,649 trades)",
 }
+STRATEGY_MODE_ALIASES.update({
+    "rapid_orb": "rapid_orb_ny", "rapid_orb_ny": "rapid_orb_ny", "ny_orb": "rapid_orb_ny",
+    "rapid_vwap": "rapid_vwap_reversion", "vwap_fade": "rapid_vwap_reversion",
+    "fx_vwap": "rapid_fx_vwap_fade", "fx_vwap_fade": "rapid_fx_vwap_fade",
+    "rsi2_scalp": "rapid_rsi2_scalp", "zscore_scalp": "rapid_zscore_scalp",
+    "sweep_reclaim": "rapid_sweep_reclaim", "donchian": "rapid_donchian_breakout",
+    "macd_momo": "rapid_macd_momentum", "rsi_trend": "rapid_rsi_trend",
+    "s15_fade": "rapid_s15_vwap_fade", "seconds_fade": "rapid_s15_vwap_fade",
+})
 
 # Modes that read user-supplied key levels (/setlevels). Any ONE of the listed
 # levels being set is enough for the mode to be able to trade.
@@ -722,6 +744,17 @@ _DESK_PRESET_CONFIG: dict[str, dict[str, float | int | str]] = {
     "ntg_50ema_trend": {"timeframe_seconds": 15},
     "jakeryann_range_reversion": {"timeframe_seconds": 15, "asset_class": "indices"},
     "andre_diaz_imbalance": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 1},
+    # rapid setups (research_rapid.py, 2026-12-18): frequent intraday setups, risk still from /risk
+    "rapid_orb_ny": {"timeframe_seconds": 15, "orb_range_min": 30, "asset_class": "futures", "max_trades_per_day": 1, "cooldown_seconds": 5, "max_trades": 20},
+    "rapid_vwap_reversion": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
+    "rapid_fx_vwap_fade": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
+    "rapid_rsi2_scalp": {"timeframe_seconds": 5, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
+    "rapid_zscore_scalp": {"timeframe_seconds": 5, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
+    "rapid_sweep_reclaim": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
+    "rapid_donchian_breakout": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
+    "rapid_macd_momentum": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
+    "rapid_rsi_trend": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
+    "rapid_s15_vwap_fade": {"timeframe_seconds": 15, "cooldown_seconds": 5, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
 }
 for _desk_mode, _desk_cfg in _DESK_PRESET_CONFIG.items():
     _preset: dict[str, float | int | bool | str] = {
@@ -729,12 +762,14 @@ for _desk_mode, _desk_cfg in _DESK_PRESET_CONFIG.items():
         "ema_fast_period": 9, "ema_slow_period": 21, "sma_period": 100,
         "atr_period": 14, "atr_multiplier": 2.0, "use_wilder": True,
         "timeframe_seconds": int(_desk_cfg["timeframe_seconds"]),
-        "cooldown_seconds": 30, "max_trades": 20,
+        "cooldown_seconds": int(_desk_cfg.get("cooldown_seconds", 30)),
+        "max_trades": int(_desk_cfg.get("max_trades", 20)),
         "stop_loss_points": 0.0, "take_profit_points": 0.0,
         "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
         "trailing_lock_in_points": 0.0,
         "max_trades_per_day": int(_desk_cfg.get("max_trades_per_day", 2)),
-        "loss_streak_pause": 2, "loss_streak_pause_minutes": 0,
+        "loss_streak_pause": int(_desk_cfg.get("loss_streak_pause", 2)),
+        "loss_streak_pause_minutes": 0,
     }
     for _k in ("orb_range_min", "orb_start_utc_min", "asset_class"):
         if _k in _desk_cfg:
@@ -2000,6 +2035,9 @@ class TelegramTradingBot:
                     ),
                 ],
                 [
+                    InlineKeyboardButton("⚡ Rapid Setups (1s-15s, real PF shown)", callback_data="menu:rapid"),
+                ],
+                [
                     InlineKeyboardButton(
                         "🪙 Instruments (Crypto/FX/Indices/Metals/Futures)",
                         callback_data="menu:instruments",
@@ -2023,6 +2061,7 @@ class TelegramTradingBot:
                 [InlineKeyboardButton("⚡ AllOut · all strategies, fires on active account", callback_data="allout:menu")],
                 [InlineKeyboardButton("🎯 Trader Models (Powell, PB, Aval, NTG, ...)", callback_data="menu:traders")],
                 [InlineKeyboardButton("📚 Public Strategy Library (20 modes)", callback_data="menu:library")],
+                [InlineKeyboardButton("⚡ Rapid Setups (10, 5s-15s, PF gate shown)", callback_data="menu:rapid")],
                 [
                     InlineKeyboardButton("⚡ EURUSD Quick", callback_data="stratquick:fx_eurusd"),
                     InlineKeyboardButton("⚡ XAUUSD Quick", callback_data="stratquick:gold_xauusd"),
@@ -2115,6 +2154,7 @@ class TelegramTradingBot:
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Tight (0 buffer)", callback_data="preset:ronin_range_choch_tight")],
                 [InlineKeyboardButton("🎯 Trader Models (13)", callback_data="menu:traders")],
                 [InlineKeyboardButton("📚 Public Library (20 modes)", callback_data="menu:library")],
+                [InlineKeyboardButton("⚡ Rapid Setups (10, PF gate shown)", callback_data="menu:rapid")],
                 [InlineKeyboardButton("🧠 More: Premium Setups", callback_data="menu:setups")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")],
             ]
@@ -2167,7 +2207,52 @@ class TelegramTradingBot:
         )
 
     @staticmethod
+    def _rapid_label(mode: str) -> str:
+        label = STRATEGY_MODE_NAMES.get(mode, mode)
+        return f"⚠️ {label} (lead)" if mode in RAPID_LEAD_MODES else label
+
+    @staticmethod
+    def _rapid_menu_markup() -> InlineKeyboardMarkup:
+        rows = [
+            [InlineKeyboardButton(TelegramTradingBot._rapid_label(m), callback_data=f"preset:{m}")]
+            for m in RAPID_MODES
+        ]
+        rows.append([InlineKeyboardButton("🎯 Trader Models (13)", callback_data="menu:traders")])
+        rows.append([InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")])
+        return InlineKeyboardMarkup(rows)
+
+    @staticmethod
+    def _rapid_menu_text() -> str:
+        passed = [m for m in RAPID_MODES if m not in RAPID_LEAD_MODES]
+        lines = [
+            "⚡ RAPID SETUPS (1s-15s)",
+            "Tap a setup to apply its preset. The preset sets setup, entry, stop and target only. "
+            "You set the risk amount with /risk.",
+            "",
+            "Backtest: research_rapid.py swept real 1s, 1m, 5m and 15m bars "
+            "(Binance crypto + Yahoo ES/NQ/GC/CL/FX), net of fees, 70/30 train/test.",
+            f"PF gate result: {len(passed)} of {len(RAPID_MODES)} setups reached PF >= 2.5 over 500+ trades "
+            "with train AND test PF >= 2.0. The rest are marked ⚠️ lead.",
+            "",
+            "Real sweep numbers:",
+        ]
+        for m in RAPID_MODES:
+            info = get_strategy(m) or {}
+            met = info.get("metrics") or {}
+            pf = float(met.get("profit_factor") or 0.0)
+            n = int(met.get("trades") or 0)
+            lines.append(f"• {STRATEGY_MODE_NAMES.get(m, m)} — PF {pf:.2f}, {n} trades")
+        return "\n".join(lines)
+
+    @staticmethod
     def _trader_lead_note(mode: str) -> str:
+        if mode in RAPID_MODES:
+            if mode in RAPID_LEAD_MODES:
+                return (
+                    "\n\n⚠️ Rapid lead: below the PF 2.5 / 500+ trade gate after fees. "
+                    "Use small size. Risk amount comes from /risk."
+                )
+            return "\n\nℹ️ Rapid setup passed the PF 2.5 / 500+ trade gate. Risk amount comes from /risk."
         if mode in TRADER_LEAD_MODES:
             return (
                 "\n\n⚠️ Research lead: the rules are complete, but this model failed the tlbot "
@@ -2185,6 +2270,7 @@ class TelegramTradingBot:
                 [InlineKeyboardButton("⚡ AllOut", callback_data="allout:menu")],
                 [InlineKeyboardButton("🎯 Trader Models (Powell, PB, Aval, NTG, ...)", callback_data="menu:traders")],
                 [InlineKeyboardButton("📚 Public Strategy Library (20 modes)", callback_data="menu:library")],
+                [InlineKeyboardButton("⚡ Rapid Setups (10, 5s-15s, PF gate shown)", callback_data="menu:rapid")],
                 [InlineKeyboardButton("🔱 FVG Sweep Reclaim", callback_data="preset:ronin_fvg_reclaim")],
                 [InlineKeyboardButton("🔱 Range Sweep CHoCH", callback_data="preset:ronin_range_choch")],
                 [InlineKeyboardButton("🔱 Range Sweep CHoCH · Fast (5)", callback_data="preset:ronin_range_choch_fast")],
@@ -4957,6 +5043,14 @@ class TelegramTradingBot:
                 update,
                 self._library_menu_text(),
                 reply_markup=self._library_menu_markup(),
+            )
+            return
+
+        if data == "menu:rapid":
+            await self._send_menu_message(
+                update,
+                self._rapid_menu_text(),
+                reply_markup=self._rapid_menu_markup(),
             )
             return
 

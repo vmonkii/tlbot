@@ -8,6 +8,9 @@ from bot.desk_strategies import (
     DESK_STRATEGIES,
     LEAD_MODES,
     LIBRARY_MODES,
+    RAPID_LEAD_MODES,
+    RAPID_MODES,
+    RAPID_PASSED_MODES,
     STRATEGIES,
     TRADER_LEAD_MODES,
     TRADER_MODES,
@@ -27,10 +30,11 @@ def _ts(y: int, m: int, d: int, hh: int, mm: int) -> float:
 
 
 def test_catalog_counts_and_modes():
-    assert len(STRATEGIES) == 36
+    assert len(STRATEGIES) == 46
     assert len(LIBRARY_MODES) == 20
     assert len(LEAD_MODES) == 16
-    assert set(LIBRARY_MODES) | set(LEAD_MODES) == set(STRATEGIES)
+    assert len(RAPID_MODES) == 10
+    assert set(LIBRARY_MODES) | set(LEAD_MODES) | set(RAPID_MODES) == set(STRATEGIES)
     assert len(TRADER_MODES) == 13 and len(TRADER_LEAD_MODES) == 8
     assert set(LIBRARY_MODES) <= set(SUPPORTED_STRATEGY_MODES)
     assert set(TRADER_LEAD_MODES) <= set(SUPPORTED_STRATEGY_MODES)
@@ -53,6 +57,18 @@ def test_catalog_counts_and_modes():
             assert _normalize_strategy_mode(mode) == mode
             assert any("No exact public performance stats" in w for w in s["warnings"])
             assert any("Tested live proxy" in r for r in s["rules"])
+    # Rapid setups: real sweep metrics, honest gate label (none reached PF 2.5 / 500+ trades).
+    assert RAPID_PASSED_MODES == ()
+    for mode in RAPID_MODES:
+        s = get_strategy(mode)
+        assert s and s["status"] == "rapid"
+        assert s["metrics"]["trades"] > 0
+        assert s["metrics"]["profit_factor"] > 0
+        assert s["train"]["trades"] > 0 and s["test"]["trades"] > 0
+        assert s["params"] and s["rules"] and s["why"] and s["warnings"]
+        assert any("below the PF 2.5" in w or "far below the PF 2.5" in w for w in s["warnings"])
+        assert mode in STRATEGY_PRESETS and mode in STRATEGY_MODE_NAMES
+        assert _normalize_strategy_mode(mode) == mode
 
 
 def test_active_modes_and_card_markdown():
@@ -70,7 +86,7 @@ def test_active_modes_and_card_markdown():
 def test_desk_close_signal_short_input_is_safe():
     settings = StrategySettings(strategy_mode="orb15_breakout", timeframe_seconds=15)
     assert _desk_close_signal("orb15_breakout", [100.0], 1.0, _ts(2026, 12, 17, 14, 0), settings) is None
-    for mode in tuple(dict.fromkeys(LIBRARY_MODES + TRADER_LEAD_MODES)):
+    for mode in tuple(dict.fromkeys(LIBRARY_MODES + TRADER_LEAD_MODES + RAPID_MODES)):
         assert _desk_close_signal(mode, [100.0, 100.1], 1.0, _ts(2026, 12, 17, 14, 0), settings) is None
 
 
@@ -111,8 +127,30 @@ def test_turnaround_tuesday_signal():
     assert _desk_close_signal("ath_turnaround_tuesday", falling, 1.0, _ts(2026, 12, 16, 14, 35), settings) is None
 
 
+def test_rapid_close_signals_fire():
+    settings = StrategySettings(strategy_mode="rapid_donchian_breakout", timeframe_seconds=15)
+    base = [100.0 + 0.05 * i for i in range(230)]
+    ts = _ts(2026, 12, 17, 14, 0)
+    # Donchian: close breaks the prior 10-bar high above EMA200 -> long.
+    don = _desk_close_signal("rapid_donchian_breakout", base + [base[-1] + 0.2], 1.0, ts, settings)
+    assert don is not None and don[0] == 1
+    # Sweep reclaim: prior bar sweeps the 5-bar low, current close back inside -> long.
+    lo5 = min(base[-5:])
+    swp = _desk_close_signal("rapid_sweep_reclaim", base + [lo5 - 0.3, lo5 + 0.2], 1.0, ts, settings)
+    assert swp is not None and swp[0] == 1
+    # RSI(2) scalp: sharp drop then an up close -> long.
+    chop = [100.0 + 0.4 * ((-1) ** i) for i in range(30)] + [100.0, 90.0, 90.2]
+    rsi_sig = _desk_close_signal("rapid_rsi2_scalp", chop, 1.0, ts, settings)
+    assert rsi_sig is not None and rsi_sig[0] == 1
+    # FX VWAP fade: z below -2.5 with turn up, target is the rolling mean (> entry).
+    fx = [100.0 + 0.05 * i for i in range(120)]
+    fx += [100.0, 100.0, 100.0, 99.0, 98.0, 98.2]
+    vw = _desk_close_signal("rapid_fx_vwap_fade", fx, 1.0, ts, settings)
+    assert vw is not None and vw[0] == 1 and vw[2] > vw[1]
+
+
 def test_every_library_mode_runs_in_live_engine():
-    for mode in tuple(dict.fromkeys(LIBRARY_MODES + TRADER_LEAD_MODES)):
+    for mode in tuple(dict.fromkeys(LIBRARY_MODES + TRADER_LEAD_MODES + RAPID_MODES)):
         strat = ScalpStrategy(StrategySettings(strategy_mode=mode, timeframe_seconds=15))
         ts0 = _ts(2026, 12, 17, 13, 30)
         for k in range(260):
