@@ -75,9 +75,22 @@ def _settings(store: Any, brain: Any, uid: int) -> str:
         out.append(f"Trailing {_g(s, 'trailing_stop_points', 0)}pts, activation {_g(s, 'trailing_activation_points', 0)}, "
                    f"lock-in {_g(s, 'trailing_lock_in_points', 0)} · SL/TP pts {_g(s, 'stop_loss_points', '?')}/{_g(s, 'take_profit_points', '?')}")
     a = st.get("allout", {})
+    broker = str(_g(cfg, "broker", "") or "") if cfg else ""
+    try:
+        from bot.instruments import route_symbol_for_broker
+        picked = list(a.get("symbols") or [])
+        src = picked or list(st.get("allout", {}).get("symbols") or [])
+        routed = []
+        for sym in src:
+            mapped, _cat = route_symbol_for_broker(sym, broker)
+            if mapped and mapped not in routed:
+                routed.append(mapped)
+        symbols_txt = ", ".join(routed) or "broker catalog"
+    except Exception:  # noqa: BLE001
+        symbols_txt = ", ".join(a.get("symbols") or []) or "broker catalog"
     out.append(f"AllOut {'ARMED' if a.get('on') else 'off'} · exec {a.get('exec')} · style {a.get('style')} · min R:R {a.get('min_rr')} · "
                f"trail {a.get('trail')} · slots {a.get('slots')} · tf(s) {a.get('timeframes')} · "
-               f"symbols {', '.join(a.get('symbols') or []) or 'broker catalog'} · "
+               f"symbols {symbols_txt} · "
                f"setups {', '.join(a.get('setups') or []) or 'every setup'}")
     out.append(f"Free options feed {'on' if st.get('auto_levels') else 'off'} · timezone {st.get('timezone') or 'auto (machine)'} · "
                f"brain adapt {'on' if st.get('adapt', True) else 'off'}")

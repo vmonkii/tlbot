@@ -97,7 +97,7 @@ class StrategySettings:
     supertrend_atr_period: int = 10
     supertrend_multiplier: float = 1.5
     supertrend_use_wilder: bool = True
-    timeframe_seconds: int = 3
+    timeframe_seconds: int = 300          # 5m default (tested bar size)
     min_risk_percent: float = 1.0
     max_risk_percent: float = 5.0
     max_position_size_multiplier: float = 5.0
@@ -108,18 +108,21 @@ class StrategySettings:
     loss_streak_pause: int = 0                 # consecutive losses that pause new entries (0 = off)
     loss_streak_pause_minutes: int = 0         # pause length in minutes (0 = rest of UTC day)
     max_daily_loss: float = 300.0
-    stop_loss_points: float = 10.0
-    take_profit_points: float = 20.0
+    # Default exits: the setup's own structural stop, no fixed target, and a
+    # trailing stop 0.8R behind price once the trade is +1R. /settargets and
+    # /settrailing still override each leg for a user who wants something else.
+    stop_loss_points: float = 0.0
+    take_profit_points: float = 0.0
     trailing_stop_points: float = 0.0
     trailing_activation_points: float = 0.0
-    trailing_lock_in_points: float = 1.0
+    trailing_lock_in_points: float = 0.0
     # Trailing units: points (legacy, asset-class scaled), percent, atr, r.
     # Each leg is resolved on its own; when mode is points and value <= 0 the
     # legacy *_points fields above are used.
-    trailing_mode: str = "points"
-    trailing_value: float = 0.0
-    trailing_activation_mode: str = "points"
-    trailing_activation_value: float = 0.0
+    trailing_mode: str = "r"
+    trailing_value: float = 0.8
+    trailing_activation_mode: str = "r"
+    trailing_activation_value: float = 1.0
     trailing_lock_mode: str = "points"
     trailing_lock_value: float = 0.0
     poll_interval_seconds: float = 0.2
@@ -178,6 +181,30 @@ class StrategySettings:
             if raw_strategy_mode in SUPPORTED_STRATEGY_MODES
             else "ronin_fvg_reclaim"
         )
+        # One-time upgrade of the old generic defaults (stop 10 / target 20 pts,
+        # trailing off with lock-in 1, 3-second bars). Keep every custom value.
+        raw_stop = float(raw.get("stop_loss_points", raw.get("stop_loss_percent", 0.0)) or 0.0)
+        raw_tp = float(raw.get("take_profit_points", raw.get("take_profit_percent", 0.0)) or 0.0)
+        raw_trail_mode = str(raw.get("trailing_mode", "points") or "points").lower()
+        raw_trail_val = float(raw.get("trailing_value", 0.0) or 0.0)
+        old_defaults = (
+            raw_stop == 10.0 and raw_tp == 20.0
+            and raw_trail_mode == "points" and raw_trail_val <= 0
+            and float(raw.get("trailing_stop_points", 0.0) or 0.0) <= 0
+            and float(raw.get("trailing_lock_in_points", 0.0) or 0.0) == 1.0
+        )
+        if old_defaults:
+            raw = dict(raw)
+            raw.update({
+                "stop_loss_points": 0.0, "take_profit_points": 0.0,
+                "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
+                "trailing_lock_in_points": 0.0,
+                "trailing_mode": "r", "trailing_value": 0.8,
+                "trailing_activation_mode": "r", "trailing_activation_value": 1.0,
+                "trailing_lock_mode": "points", "trailing_lock_value": 0.0,
+            })
+            if int(raw.get("timeframe_seconds", 3) or 3) in (2, 3, 5):
+                raw["timeframe_seconds"] = 300
         return cls(
             symbol=str(raw.get("symbol", "MESM6")),
             quantity=float(raw.get("quantity", 1.0)),
@@ -191,7 +218,7 @@ class StrategySettings:
                 raw.get("supertrend_use_wilder", True),
                 default=True,
             ),
-            timeframe_seconds=int(raw.get("timeframe_seconds", 3)),
+            timeframe_seconds=int(raw.get("timeframe_seconds", 300)),
             min_risk_percent=float(raw.get("min_risk_percent", 1.0)),
             max_risk_percent=float(raw.get("max_risk_percent", 5.0)),
             max_position_size_multiplier=float(
@@ -206,15 +233,15 @@ class StrategySettings:
             loss_streak_pause=int(raw.get("loss_streak_pause", 0)),
             loss_streak_pause_minutes=int(raw.get("loss_streak_pause_minutes", 0)),
             max_daily_loss=float(raw.get("max_daily_loss", 300.0)),
-            stop_loss_points=float(raw.get("stop_loss_points", raw.get("stop_loss_percent", 10.0))),
-            take_profit_points=float(raw.get("take_profit_points", raw.get("take_profit_percent", 20.0))),
+            stop_loss_points=float(raw.get("stop_loss_points", raw.get("stop_loss_percent", 0.0))),
+            take_profit_points=float(raw.get("take_profit_points", raw.get("take_profit_percent", 0.0))),
             trailing_stop_points=float(raw.get("trailing_stop_points", raw.get("trailing_stop_percent", 0.0))),
             trailing_activation_points=float(raw.get("trailing_activation_points", raw.get("trailing_activation_percent", 0.0))),
-            trailing_lock_in_points=float(raw.get("trailing_lock_in_points", raw.get("trailing_lock_in_percent", 1.0))),
-            trailing_mode=str(raw.get("trailing_mode", "points")).lower() or "points",
-            trailing_value=float(raw.get("trailing_value", 0.0)),
-            trailing_activation_mode=str(raw.get("trailing_activation_mode", "points")).lower() or "points",
-            trailing_activation_value=float(raw.get("trailing_activation_value", 0.0)),
+            trailing_lock_in_points=float(raw.get("trailing_lock_in_points", raw.get("trailing_lock_in_percent", 0.0))),
+            trailing_mode=str(raw.get("trailing_mode", "r")).lower() or "r",
+            trailing_value=float(raw.get("trailing_value", 0.8)),
+            trailing_activation_mode=str(raw.get("trailing_activation_mode", "r")).lower() or "r",
+            trailing_activation_value=float(raw.get("trailing_activation_value", 1.0)),
             trailing_lock_mode=str(raw.get("trailing_lock_mode", "points")).lower() or "points",
             trailing_lock_value=float(raw.get("trailing_lock_value", 0.0)),
             poll_interval_seconds=float(raw.get("poll_interval_seconds", 0.2)),

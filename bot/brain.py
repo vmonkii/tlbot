@@ -61,6 +61,22 @@ PRIOR_WR: dict[str, float] = {
     "orb_ma_trend": 0.45,
 }
 
+# Default AllOut basket: the three most popular indices, three crypto majors,
+# three FX majors and gold only. These are canonical names; AllOut routes each
+# one to the active broker's own ticker (SPX500 on TradeLocker, MESM6 on
+# Tradovate, and so on).
+DEFAULT_ALLOUT_SYMBOLS: list[str] = [
+    "SPX500", "NAS100", "US30",
+    "BTCUSD", "ETHUSD", "SOLUSD",
+    "EURUSD", "GBPUSD", "USDJPY",
+    "XAUUSD",
+]
+# Tested bar sizes: 1m for NY ORB, 5m for all-day/desk/trader setups, 15m for
+# the rapid ORB. AllOut also maps every mode to its own bar size internally.
+DEFAULT_ALLOUT_TIMEFRAMES: list[int] = [60, 300, 900]
+DEFAULT_ALLOUT_SLOTS: int = 10
+ALLOUT_DEFAULTS_VERSION: int = 2
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "adapt": True,                 # risk scaling + session skipping + benching (data-gated)
     "brain_auto": False,           # auto-switch the single running strategy
@@ -83,16 +99,17 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "allout": {
         "min_rr": 1.5,
         "paper_balance": 10000.0,
-        "on": False,
+        "on": True,                # armed by default: load an account and press Run
         "style": "all",            # all = every setup except always-in flip | rapid = flip + fast setups | classic = every strategy
         "setups": [],              # explicit setup picks (any of the strategy modes); [] = follow style
         "trail": True,             # False = fixed stop at entry (no ratchet), flips still happen
-        "slots": 1,                # how many markets AllOut may hold at once (1 = one at a time)
+        "slots": DEFAULT_ALLOUT_SLOTS,  # how many markets AllOut may hold at once
         "timezone": "",            # "" = follow the machine the bot runs on; else IANA name or offset
         "exec": "account",         # account = real orders on the ACTIVE account (demo or live) | paper = simulate only
         "scope": "all",            # all | crypto | fx | indices | metals | energy | futures | custom
-        "symbols": [],
-        "timeframes": [5, 15, 30, 60],
+        "symbols": list(DEFAULT_ALLOUT_SYMBOLS),
+        "timeframes": list(DEFAULT_ALLOUT_TIMEFRAMES),
+        "defaults_version": ALLOUT_DEFAULTS_VERSION,
     },
     "last_advice_hash": "",
     "daily": {
@@ -238,6 +255,27 @@ class Brain:
                 merged[key].update(value)
             else:
                 merged[key] = value
+        # One-time AllOut defaults upgrade. Keep every saved setting; only fill
+        # the old empty defaults (no symbols, old 5s..60s list, one slot) with
+        # the new basket/timeframes/slots when the user never picked their own.
+        ao = merged.get("allout")
+        raw_ao = stored.get("allout") if isinstance(stored.get("allout"), dict) else {}
+        if isinstance(ao, dict) and int(raw_ao.get("defaults_version", 0) or 0) < ALLOUT_DEFAULTS_VERSION:
+            if not raw_ao.get("symbols"):
+                ao["symbols"] = list(DEFAULT_ALLOUT_SYMBOLS)
+            if raw_ao.get("timeframes") in (None, [5, 15, 30, 60]):
+                ao["timeframes"] = list(DEFAULT_ALLOUT_TIMEFRAMES)
+            old_default_shape = (
+                not raw_ao.get("symbols")
+                and raw_ao.get("timeframes") in (None, [5, 15, 30, 60])
+                and int(raw_ao.get("slots", 1) or 1) <= 1
+                and str(raw_ao.get("style", "all") or "all").lower() == "all"
+                and not raw_ao.get("setups")
+                and str(raw_ao.get("scope", "all") or "all").lower() == "all"
+            )
+            if old_default_shape:
+                ao["slots"] = DEFAULT_ALLOUT_SLOTS
+            ao["defaults_version"] = ALLOUT_DEFAULTS_VERSION
         return merged
 
     def update_settings(self, user_id: int, patch: dict[str, Any]) -> dict[str, Any]:

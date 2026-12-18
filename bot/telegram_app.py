@@ -38,7 +38,9 @@ from bot.account_report import report_error_hint, trade_locker_report
 from bot.allout import LiveConfirmationRequired, resolve_execution
 from bot import blocks as _blocks
 from types import SimpleNamespace as _NS
-from bot.brain import Brain
+from bot.brain import (
+    DEFAULT_ALLOUT_SLOTS, DEFAULT_ALLOUT_SYMBOLS, DEFAULT_ALLOUT_TIMEFRAMES, Brain,
+)
 from bot.desk_strategies import (
     LIBRARY_MODES, MODE_TIMEFRAMES, RAPID_LEAD_MODES, RAPID_MODES, TRADER_LEAD_MODES,
     TRADER_MODES, get_strategy,
@@ -53,7 +55,10 @@ from bot.instruments import (
     CATEGORY_LABEL,
     INSTRUMENTS_BY_KEY,
     Instrument,
+    default_symbol_for_broker,
     instruments_by_category,
+    route_config_symbol,
+    route_symbol_for_broker,
     symbol_for_broker,
 )
 from bot.models import UserConfig
@@ -796,6 +801,19 @@ _PRESET_RISK_KEYS = (
 for _preset_entry in STRATEGY_PRESETS.values():
     for _risk_key in _PRESET_RISK_KEYS:
         _preset_entry.pop(_risk_key, None)
+# Every preset gets a real trailing rule and no loss-streak pause, so trades
+# keep firing. Older presets that only had legacy points get the tested
+# 0.8R trail after +1R default; desk/all-day presets keep their own rule.
+for _pn, _p in STRATEGY_PRESETS.items():
+    if "trailing_mode" not in _p:
+        _p.update({
+            "trailing_mode": "r", "trailing_value": 0.8,
+            "trailing_activation_mode": "r", "trailing_activation_value": 1.0,
+            "trailing_lock_mode": "r", "trailing_lock_value": 0.0,
+        })
+    _p.setdefault("loss_streak_pause", 0)
+    _p.setdefault("loss_streak_pause_minutes", 0)
+    _p.setdefault("max_trades_per_day", 8)
 STRATEGY_QUICK_SETUPS: dict[str, dict[str, float | str]] = {
     "fx_eurusd": {
         "label": "FX EURUSD One-Tap",
@@ -1072,12 +1090,117 @@ def _allout_title(snapshot: StatusSnapshot) -> str:
     return {"live": "AllOut · LIVE", "demo": "AllOut · DEMO"}.get(snapshot.allout_mode, "AllOut · Paper")
 
 
+def _route_symbol_for_config(symbol: str, broker: str, *, fallback: bool = True) -> str:
+    """Broker-aware symbol for single-strategy settings, same map as AllOut."""
+    raw = str(symbol or "").strip().upper()
+    br = str(broker or "").strip().lower()
+    mapped, category = route_symbol_for_broker(raw, br)
+    allowed = {"crypto_paper": {"crypto"}, "vest": {"crypto"},
+               "tradovate": {"futures"}, "ninjatrader": {"futures"}}.get(
+                   br, {"crypto", "fx", "indices", "metals", "energy"})
+    if mapped and (category is None or category in allowed):
+        return mapped
+    if fallback and (not raw or category not in allowed):
+        return default_symbol_for_broker(br)
+    return raw
+
+
+def _allout_tfs_text(tfs: Any) -> str:
+    """Friendly bar sizes with seconds: 1m (60s), 5m (300s), 15m (900s)."""
+    parts: list[str] = []
+    for raw in (tfs or []):
+        try:
+            tf = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if tf <= 0:
+            continue
+        if tf % 86400 == 0:
+            short = f"{tf // 86400}d"
+        elif tf % 3600 == 0:
+            short = f"{tf // 3600}h"
+        elif tf % 60 == 0:
+            short = f"{tf // 60}m"
+        else:
+            short = f"{tf}s"
+        parts.append(f"{short} ({tf}s)" if short != f"{tf}s" else short)
+    return ", ".join(parts) or "n/a"
+
+
+def _allout_symbols_text(symbols: Any, broker: str) -> str:
+    """Show the broker-routed tickers AllOut will actually scan."""
+    picked = [str(s).strip().upper() for s in (symbols or []) if str(s).strip()]
+    show_all = not picked
+    source = list(DEFAULT_ALLOUT_SYMBOLS) if show_all else picked
+    br = str(broker or "").strip().lower()
+    if not br:
+        return ", ".join(source)
+    routed: list[str] = []
+    skipped: list[str] = []
+    for sym in source:
+        mapped, _cat = route_symbol_for_broker(sym, br)
+        if mapped:
+            if mapped not in routed:
+                routed.append(mapped)
+        else:
+            skipped.append(sym)
+    if show_all:
+        text = "every broker market (defaults: " + (", ".join(routed) or "none") + ")"
+    else:
+        text = ", ".join(routed) or "none"
+    if skipped:
+        text += f" · not on {br}: {', '.join(skipped)}"
+    return text
+
+
+def _allout_exit_text(config: Any, allout: dict[str, Any]) -> str:
+    """Human summary of the stop, target and trailing rules AllOut will use."""
+    st = getattr(config, "strategy", None)
+    sl = float(getattr(st, "stop_loss_points", 0.0) or 0.0)
+    tp = float(getattr(st, "take_profit_points", 0.0) or 0.0)
+    tm = str(getattr(st, "trailing_mode", "r") or "r").lower()
+    tv = float(getattr(st, "trailing_value", 0.8) or 0.0)
+    am = str(getattr(st, "trailing_activation_mode", "r") or "r").lower()
+    av = float(getattr(st, "trailing_activation_value", 1.0) or 0.0)
+    legacy = (
+        sl == 10.0 and tp == 20.0 and tm == "points" and tv <= 0
+        and float(getattr(st, "trailing_stop_points", 0.0) or 0.0) <= 0
+        and float(getattr(st, "trailing_lock_in_points", 0.0) or 0.0) == 1.0
+    )
+    if legacy:
+        sl = tp = 0.0
+    stop_txt = f"fixed stop {sl:g} pts" if sl > 0 else "setup structural stop"
+    tp_txt = f"fixed TP {tp:g} pts" if tp > 0 else "no fixed TP"
+    if not allout.get("trail", True):
+        trail_txt = "trailing off"
+    elif legacy or (tm == "r" and abs(tv - 0.8) < 1e-9 and am == "r" and abs(av - 1.0) < 1e-9):
+        trail_txt = "trail 0.8R after +1R"
+    else:
+        def _unit(mode: str, val: float, legacy_pts: float) -> str:
+            if val <= 0 and mode == "points":
+                val = float(legacy_pts or 0.0)
+            if val <= 0:
+                return "off"
+            suffix = {"r": "R", "atr": " ATR", "percent": "%"}.get(mode, " pts")
+            return f"{val:g}{suffix}"
+        trail_txt = f"trail {_unit(tm, tv, float(getattr(st, 'trailing_stop_points', 0.0) or 0.0))}"
+        if av > 0 or (am == "points" and float(getattr(st, "trailing_activation_points", 0.0) or 0.0) > 0):
+            trail_txt += f" after +{_unit(am, av, float(getattr(st, 'trailing_activation_points', 0.0) or 0.0))}"
+    return f"{stop_txt} · {tp_txt} · {trail_txt}"
+
+
 def _paper_lines(snapshot: StatusSnapshot) -> list[str]:
     lines = ["", f"<b>⚡ AllOut · {_allout_badge(snapshot.allout_mode)}</b>"]
     if snapshot.allout_mode in {"demo", "live"}:
         lines.append(f"Trading account: <code>{_esc(snapshot.allout_account)}</code>")
     lines += [f"Scope: {_esc(snapshot.allout_scope)} | Quoted markets: {snapshot.allout_quoted}/{snapshot.allout_markets}",
-              f"Setup combinations: {snapshot.allout_slots} | Timeframes: {_esc(', '.join(str(tf) + 's' for tf in snapshot.allout_timeframes))}"]
+              f"Setup combinations: {snapshot.allout_slots} | Timeframes: {_esc(_allout_tfs_text(snapshot.allout_timeframes))}"]
+    if getattr(snapshot, "allout_symbols", ()):
+        lines.append(f"Symbols: {_esc(', '.join(snapshot.allout_symbols))}")
+    if getattr(snapshot, "allout_max_open", 0):
+        lines.append(f"Markets at once: {snapshot.allout_max_open}")
+    if getattr(snapshot, "allout_exit_summary", ""):
+        lines.append(f"Exits: {_esc(snapshot.allout_exit_summary)}")
     if snapshot.active_mode:
         lines.append(f"Open setup: {_esc(_strategy_mode_name(snapshot.active_mode))} · {snapshot.active_tf}s · risking ${snapshot.last_risk_usd:,.2f} ({snapshot.last_risk_percent:.2f}% · {snapshot.risk_multiplier:.2f}× learned)")
     if snapshot.skip_reason:
@@ -2030,8 +2153,14 @@ class TelegramTradingBot:
     def _get_or_create_config(self, user_id: int) -> UserConfig:
         existing = self._store.get_user_config(user_id)
         if existing:
+            try:
+                if route_config_symbol(existing, existing.broker):
+                    self._store.save_user_config(user_id, existing)
+            except Exception:  # noqa: BLE001
+                pass
             return existing
         config = UserConfig()
+        route_config_symbol(config, config.broker)
         self._store.save_user_config(user_id, config)
         return config
 
@@ -2048,23 +2177,12 @@ class TelegramTradingBot:
                     InlineKeyboardButton("⏹ Stop", callback_data="menu:stop"),
                 ],
                 [
-                    InlineKeyboardButton(
-                        "🎯 Strategy + Risk + Time",
-                        callback_data="menu:strategy",
-                    ),
-                    InlineKeyboardButton(
-                        "🧠 Trade Setups",
-                        callback_data="menu:setups",
-                    ),
+                    InlineKeyboardButton("🎯 Strategy & Risk", callback_data="menu:strategy"),
+                    InlineKeyboardButton("🧠 Trade Setups", callback_data="menu:setups"),
                 ],
                 [
-                    InlineKeyboardButton("⚡ Rapid Setups (5, 5m/15m, below 2.5 gate)", callback_data="menu:rapid"),
-                ],
-                [
-                    InlineKeyboardButton(
-                        "🪙 Instruments (Crypto/FX/Indices/Metals/Futures)",
-                        callback_data="menu:instruments",
-                    ),
+                    InlineKeyboardButton("⚡ Rapid Setups", callback_data="menu:rapid"),
+                    InlineKeyboardButton("🪙 Instruments", callback_data="menu:instruments"),
                 ],
                 [
                     InlineKeyboardButton("📂 Accounts", callback_data="menu:accounts"),
@@ -2081,10 +2199,12 @@ class TelegramTradingBot:
     def _strategy_menu_markup() -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton("⚡ AllOut · all strategies, fires on active account", callback_data="allout:menu")],
-                [InlineKeyboardButton("🎯 Trader Models (Powell, PB, Aval, NTG, ...)", callback_data="menu:traders")],
-                [InlineKeyboardButton(f"📚 Public Strategy Library ({len(LIBRARY_MODES)} modes)", callback_data="menu:library")],
-                [InlineKeyboardButton("⚡ Rapid Setups (5, 5m/15m, below 2.5 gate)", callback_data="menu:rapid")],
+                [InlineKeyboardButton("⚡ AllOut · every strategy, every market", callback_data="allout:menu")],
+                [
+                    InlineKeyboardButton("🎯 Trader Models", callback_data="menu:traders"),
+                    InlineKeyboardButton(f"📚 Library ({len(LIBRARY_MODES)})", callback_data="menu:library"),
+                ],
+                [InlineKeyboardButton("⚡ Rapid Setups", callback_data="menu:rapid")],
                 [
                     InlineKeyboardButton("⚡ EURUSD Quick", callback_data="stratquick:fx_eurusd"),
                     InlineKeyboardButton("⚡ XAUUSD Quick", callback_data="stratquick:gold_xauusd"),
@@ -2113,35 +2233,35 @@ class TelegramTradingBot:
                     InlineKeyboardButton("🔱 CHoCH Tight", callback_data="stratmode:ronin_range_choch_tight"),
                 ],
                 [
+                    InlineKeyboardButton("TF 1m", callback_data="tf:60"),
+                    InlineKeyboardButton("TF 5m", callback_data="tf:300"),
+                    InlineKeyboardButton("TF 15m", callback_data="tf:900"),
+                ],
+                [
                     InlineKeyboardButton("TF 1s", callback_data="tf:1"),
                     InlineKeyboardButton("TF 3s", callback_data="tf:3"),
                     InlineKeyboardButton("TF 5s", callback_data="tf:5"),
-                ],
-                [
                     InlineKeyboardButton("TF 10s", callback_data="tf:10"),
                     InlineKeyboardButton("TF 15s", callback_data="tf:15"),
                     InlineKeyboardButton("TF 30s", callback_data="tf:30"),
                 ],
                 [
-                    InlineKeyboardButton("SL/TP 10/20 pts", callback_data="targets:10:20"),
-                    InlineKeyboardButton("SL/TP 15/25 pts", callback_data="targets:15:25"),
+                    InlineKeyboardButton("Auto exits (best)", callback_data="targets:0:0"),
+                    InlineKeyboardButton("SL/TP 10/20", callback_data="targets:10:20"),
+                    InlineKeyboardButton("SL/TP 15/25", callback_data="targets:15:25"),
                 ],
                 [
                     InlineKeyboardButton("Trail 5 pts", callback_data="trail:5"),
                     InlineKeyboardButton("Trail 8 pts", callback_data="trail:8"),
                     InlineKeyboardButton("Trail 15 pts", callback_data="trail:15"),
-                ],
-                [
                     InlineKeyboardButton("Trail 25 pts", callback_data="trail:25"),
                     InlineKeyboardButton("Trail OFF", callback_data="trail:0"),
                 ],
                 [
-                    InlineKeyboardButton("Preset: Cut Fast", callback_data="trailpreset:cut_fast"),
-                    InlineKeyboardButton("Preset: Balanced", callback_data="trailpreset:balanced"),
-                ],
-                [
-                    InlineKeyboardButton("Preset: Runner", callback_data="trailpreset:runner"),
-                    InlineKeyboardButton("Preset: Off", callback_data="trailpreset:off"),
+                    InlineKeyboardButton("Cut Fast", callback_data="trailpreset:cut_fast"),
+                    InlineKeyboardButton("Balanced", callback_data="trailpreset:balanced"),
+                    InlineKeyboardButton("Runner (0.8R)", callback_data="trailpreset:runner"),
+                    InlineKeyboardButton("Trail preset OFF", callback_data="trailpreset:off"),
                 ],
                 [InlineKeyboardButton("📈 Advanced Presets", callback_data="menu:presets")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu:main")],
@@ -2726,7 +2846,8 @@ class TelegramTradingBot:
             f"📈 EMA {strategy.ema_fast_period}/{strategy.ema_slow_period}  ·  "
             f"TF {strategy.timeframe_seconds}s\n"
             f"⚖️ Risk: {strategy.min_risk_percent:.1f}-{strategy.max_risk_percent:.1f}%\n"
-            f"🛡 SL {strategy.stop_loss_points:.1f}pts  ·  TP {strategy.take_profit_points:.1f}pts\n"
+            f"🛡 SL {f'{strategy.stop_loss_points:.1f}pts' if strategy.stop_loss_points > 0 else 'structural'}  ·  "
+            f"TP {f'{strategy.take_profit_points:.1f}pts' if strategy.take_profit_points > 0 else 'trail-only'}\n"
             f"🔁 {TelegramTradingBot._trailing_brief(strategy)}"
         )
 
@@ -2957,7 +3078,10 @@ class TelegramTradingBot:
             except Exception:  # noqa: BLE001
                 plan = None
             if plan is not None:
-                lines.append(f"🎯 ⚡ AllOut · {_allout_badge(plan.mode)}")
+                n_markets = len(scan.get("symbols") or DEFAULT_ALLOUT_SYMBOLS)
+                lines.append(f"🎯 ⚡ AllOut · {_allout_badge(plan.mode)} · {n_markets} markets")
+                lines.append(f"⏱ {_esc(_allout_tfs_text(scan.get('timeframes') or DEFAULT_ALLOUT_TIMEFRAMES))}")
+                lines.append(f"🛡 {_esc(_allout_exit_text(config, scan))}")
             else:
                 lines.append(
                     f"🎯 {_esc(_strategy_mode_name(config.strategy.strategy_mode))}"
@@ -3063,10 +3187,13 @@ class TelegramTradingBot:
             "<code>/ultron</code> status  ·  \n"
             "<code>/setsymbol &lt;SYMBOL&gt; [qty]</code> - set the symbol manually\n\n"
             "⚡ <b>AllOut</b> (every strategy × market × timeframe)\n"
+            "Default basket: indices SPX500/NAS100/US30, crypto BTC/ETH/SOL, FX EURUSD/GBPUSD/USDJPY, gold XAUUSD. "
+            "Symbols route to your broker (TradeLocker names, Tradovate futures).\n"
+            "Defaults: 1m/5m/15m bars, 10 markets at once, setup structural stop, trailing 0.8R after +1R, no fixed TP.\n"
             "Fires real orders on whichever account is <b>active</b>: demo or live. Switch with /accounts. "
             "LIVE asks for a confirmation each time you /run.\n"
-            "<code>/allout</code> menu  ·  <code>/allout exec account|paper</code> (paper = simulate only)  ·  "
-            "<code>/setmode allout</code>\n\n"
+            "<code>/allout</code> menu  ·  <code>/allout market</code> + <code>/allout setups &lt;name&gt;</code> = 1 setup, 1 market  ·  "
+            "<code>/allout symbols all</code> = whole catalog  ·  <code>/allout exec account|paper</code>  ·  <code>/setmode allout</code>\n\n"
             "🕹 <b>Control</b>\n"
             "/run  ·  /stop  ·  /dashboard  ·  /status  ·  /showconfig  ·  /menu  ·  /link\n\n"
             "💡 <b>Tips</b>\n"
@@ -3096,8 +3223,11 @@ class TelegramTradingBot:
         config = self._get_or_create_config(user_id)
         config.broker = broker
         config.enabled = False
+        route_config_symbol(config, broker)
         self._store.save_user_config(user_id, config)
-        await update.message.reply_text(f"Broker set to: {broker}")
+        await update.message.reply_text(
+            f"Broker set to: {broker}\nDefault symbol for this broker: {config.strategy.symbol}"
+        )
 
     async def _vestscan(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Log into Vest server-side and send back screenshots + a page map (for selector capture)."""
@@ -3267,6 +3397,7 @@ class TelegramTradingBot:
 
         config.broker = broker
         config.enabled = False
+        route_config_symbol(config, broker)
         self._store.save_user_config(user_id, config)
         accounts: list[dict[str, Any]] = []
         fetch_error: str | None = None
@@ -3621,8 +3752,11 @@ class TelegramTradingBot:
             notice = str(exc)
         settings = brain.settings(uid)
         opts = settings["allout"]
-        symbols = ", ".join(opts.get("symbols") or []) or "broker catalog"
         config = self._store.get_user_config(uid)
+        symbols = _allout_symbols_text(opts.get("symbols"), config.broker if config else "")
+        tfs_text = _allout_tfs_text(opts.get("timeframes") or DEFAULT_ALLOUT_TIMEFRAMES)
+        exits_text = (_allout_exit_text(config, opts) if config
+                      else "setup structural stop · no fixed TP · trail 0.8R after +1R")
         plan = resolve_execution(config, opts) if config else None
         if plan is None:
             target = "⚠️ No broker linked yet: /setcreds, then /accounts."
@@ -3641,14 +3775,16 @@ class TelegramTradingBot:
                 f"🎯 Fires on: {target}\n"
                 f"Scope: {_esc(opts.get('scope'))} | Style: {_esc(opts.get('style', 'all'))} | R:R ≥ {opts['min_rr']:g} after costs\n"
                 f"Trailing stop: {'on (rides behind price)' if opts.get('trail', True) else 'off (fixed at entry)'}"
-                f" | Slots: {opts.get('slots', 1)}\n"
-                f"Timeframes (seconds): {_esc(opts.get('timeframes'))}\nSymbols: {_esc(symbols)}\n"
+                f" | Slots: {opts.get('slots', DEFAULT_ALLOUT_SLOTS)}\n"
+                f"Timeframes: {_esc(tfs_text)}\nSymbols: {_esc(symbols)}\n"
+                f"Exits: {_esc(exits_text)}\n"
                 f"Setups: {_esc(', '.join(opts.get('setups') or []) or 'every setup (style ' + str(opts.get('style', 'all')) + ')')}\n"
                 f"Free options feed: {'on' if settings.get('auto_levels') else 'off'}\n\n"
                 "It fires on whichever account is active: pick a demo or live account under 📂 and AllOut follows. "
                 "Rapid style keeps you in the market: the stop sits under a long and over a short, and every hit "
                 "flips the position (buy with the sell stop under it, sell with the buy stop over it) - no take-profit. "
-                "One position at a time; your quantity, risk % and daily-loss limit always apply.\n\n"
+                "Each market risks its own share; slots limit how many markets can be open at once. "
+                "Your quantity, risk % and daily-loss limit always apply.\n\n"
                 "/allout setups list|all|<name>... · /allout tf 5s 15s 1m · /allout symbols all · /allout rr 1.5 · /allout style all|rapid|classic\n"
                 "/allout trail on|off · /allout slots 3 · "
                 "/allout exec account|paper · /allout levels on · /fees · /brain · /run · /stop")
@@ -3659,7 +3795,7 @@ class TelegramTradingBot:
             [InlineKeyboardButton("All strategies · all markets", callback_data="allout:all")],
             [InlineKeyboardButton("All strategies", callback_data="allout:strategies"),
              InlineKeyboardButton("All markets", callback_data="allout:markets")],
-            [InlineKeyboardButton("Current market + strategy", callback_data="allout:market")],
+            [InlineKeyboardButton("🎯 1 setup · 1 market (current)", callback_data="allout:market")],
             [InlineKeyboardButton(("✅ " if opts.get("trail", True) else "") + "Trailing stop",
                                   callback_data="allout:trailon"),
              InlineKeyboardButton(("✅ " if not opts.get("trail", True) else "") + "Fixed stop",
@@ -4235,18 +4371,26 @@ class TelegramTradingBot:
         st.trailing_value = trail_val
         if trail_mode == "points":
             st.trailing_stop_points = trail_val
+        else:
+            st.trailing_stop_points = 0.0
         if act is not None:
             st.trailing_activation_mode, st.trailing_activation_value = act
             if act[0] == "points":
                 st.trailing_activation_points = act[1]
+            else:
+                st.trailing_activation_points = 0.0
         elif disabled:
             st.trailing_activation_mode, st.trailing_activation_value = "points", 0.0
+            st.trailing_activation_points = 0.0
         if lock is not None:
             st.trailing_lock_mode, st.trailing_lock_value = lock
             if lock[0] == "points":
                 st.trailing_lock_in_points = lock[1]
+            else:
+                st.trailing_lock_in_points = 0.0
         elif disabled:
             st.trailing_lock_mode, st.trailing_lock_value = "points", 0.0
+            st.trailing_lock_in_points = 0.0
         self._store.save_user_config(user_id, config)
 
         if disabled:
@@ -4405,10 +4549,10 @@ class TelegramTradingBot:
                 "⚡ <b>AllOut is ON — this is what trades</b>",
                 row("Scope", scope_text),
                 row("Setups", ", ".join(allout.get("setups") or []) or f"every setup ({allout.get('style', 'all')})"),
-                row("Markets at once", allout.get("slots", 1)),
-                row("Timeframes", ", ".join(f"{tf}s" for tf in tfs) or "n/a"),
-                row("Symbols", ", ".join(picked) if picked else f"the whole {config.broker} catalog"),
-                row("Exits", "trailing stop + flip" if allout.get("trail", True) else "fixed stop + flip"),
+                row("Markets at once", allout.get("slots", DEFAULT_ALLOUT_SLOTS)),
+                row("Timeframes", _allout_tfs_text(tfs or DEFAULT_ALLOUT_TIMEFRAMES)),
+                row("Symbols", _allout_symbols_text(picked, config.broker)),
+                row("Exits", _allout_exit_text(config, allout)),
                 row("Size", "balance x risk % / stop, per trade"),
             ]
         lines += [
@@ -4422,7 +4566,7 @@ class TelegramTradingBot:
             row("EMA fast/slow", f"{st.ema_fast_period}/{st.ema_slow_period}"),
             row("SMA", st.sma_period),
             row("ATR period / mult", f"{st.supertrend_atr_period} / {st.supertrend_multiplier}"),
-            row("Timeframe", f"{st.timeframe_seconds}s"),
+            row("Timeframe", _allout_tfs_text([st.timeframe_seconds])),
         ]
         if detailed:
             lines.append(row("Wilder ATR", st.supertrend_use_wilder))
@@ -4448,8 +4592,8 @@ class TelegramTradingBot:
             row("Cooldown", f"{st.cooldown_seconds}s"),
             "",
             "🛡 <b>Exits</b>",
-            row("Stop loss", f"{st.stop_loss_points:.1f} pts" if st.stop_loss_points > 0 else "strategy stop"),
-            row("Take profit", f"{st.take_profit_points:.1f} pts" if st.take_profit_points > 0 else "strategy target"),
+            row("Stop loss", f"{st.stop_loss_points:.1f} pts" if st.stop_loss_points > 0 else "structural stop (setup)"),
+            row("Take profit", f"{st.take_profit_points:.1f} pts" if st.take_profit_points > 0 else "trail-only (no fixed TP)"),
             row("Trailing stop", self._trail_unit_text(st.trailing_mode, st.trailing_value, st.trailing_stop_points)),
             row("Trail activation", self._trail_unit_text(st.trailing_activation_mode, st.trailing_activation_value, st.trailing_activation_points)),
             row("Trail lock-in", self._trail_unit_text(st.trailing_lock_mode, st.trailing_lock_value, st.trailing_lock_in_points)),
@@ -4617,8 +4761,12 @@ class TelegramTradingBot:
             return
         user_id = update.effective_user.id
         config = self._get_or_create_config(user_id)
-        new_symbol = args[0].strip().upper()
+        entered = args[0].strip().upper()
+        new_symbol = _route_symbol_for_config(entered, config.broker, fallback=False)
         config.strategy.symbol = new_symbol
+        inst = find_instrument(new_symbol)
+        if inst is not None:
+            config.strategy.asset_class = inst.category
         if len(args) > 1:
             try:
                 config.strategy.quantity = max(0.00001, float(args[1]))
@@ -4830,10 +4978,11 @@ class TelegramTradingBot:
             config = self._get_or_create_config(user_id)
             config.broker = normalize_broker_name(broker)
             config.enabled = False
+            route_config_symbol(config, config.broker)
             self._store.save_user_config(user_id, config)
             await self._send_menu_message(
                 update,
-                f"Broker set to {config.broker}. Now run /setcreds for this broker.",
+                f"Broker set to {config.broker}. Default symbol: {config.strategy.symbol}. Now run /setcreds for this broker.",
                 reply_markup=self._add_account_markup(),
             )
             return
@@ -5028,7 +5177,11 @@ class TelegramTradingBot:
             config = self._get_or_create_config(user_id)
             strategy = config.strategy
             self._apply_strategy_preset(strategy, preset)
-            strategy.symbol = str(quick_setup["symbol"]).upper()
+            qsym = _route_symbol_for_config(str(quick_setup["symbol"]), config.broker)
+            strategy.symbol = qsym
+            inst = find_instrument(qsym)
+            if inst is not None:
+                strategy.asset_class = inst.category
             strategy.quantity = max(0.01, float(quick_setup["quantity"]))
             self._store.save_user_config(user_id, config)
             await self._send_menu_message(
@@ -5100,7 +5253,16 @@ class TelegramTradingBot:
             except ValueError:
                 trail_pts = 0.0
             config = self._get_or_create_config(user_id)
-            config.strategy.trailing_stop_points = max(0.0, trail_pts)
+            st = config.strategy
+            st.trailing_stop_points = max(0.0, trail_pts)
+            st.trailing_mode = "points"
+            st.trailing_value = max(0.0, trail_pts)
+            st.trailing_activation_points = 0.0
+            st.trailing_activation_mode = "points"
+            st.trailing_activation_value = 0.0
+            st.trailing_lock_in_points = 0.0
+            st.trailing_lock_mode = "points"
+            st.trailing_lock_value = 0.0
             self._store.save_user_config(user_id, config)
             if trail_pts == 0:
                 await self._send_menu_message(

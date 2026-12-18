@@ -450,6 +450,33 @@ FUTURES_INSTRUMENTS: list[Instrument] = [
                open_24_7=False,
                aliases={"default": "NGM6", "tradovate": "NGM6",
                         "tradelocker": "NATGAS", "yahoo": "NG=F"}),
+    # Micro crypto and micro FX futures: Tradovate futures equivalent of the
+    # spot/CFD tickers in the default AllOut basket.
+    Instrument(key="mbt", label="MBT (Micro Bitcoin)", category="futures",
+               default_qty=1.0, tick_size=5.0, tick_value=0.50,
+               open_24_7=False,
+               aliases={"default": "MBTM6", "tradovate": "MBTM6",
+                        "tradelocker": "BTCUSD", "yahoo": "BTC-USD"}),
+    Instrument(key="met", label="MET (Micro Ether)", category="futures",
+               default_qty=1.0, tick_size=0.5, tick_value=0.05,
+               open_24_7=False,
+               aliases={"default": "METM6", "tradovate": "METM6",
+                        "tradelocker": "ETHUSD", "yahoo": "ETH-USD"}),
+    Instrument(key="m6e", label="M6E (Micro EUR/USD)", category="futures",
+               default_qty=1.0, tick_size=0.0001, tick_value=1.25,
+               open_24_7=False,
+               aliases={"default": "M6EM6", "tradovate": "M6EM6",
+                        "tradelocker": "EURUSD", "yahoo": "EURUSD=X"}),
+    Instrument(key="m6b", label="M6B (Micro GBP/USD)", category="futures",
+               default_qty=1.0, tick_size=0.0001, tick_value=0.625,
+               open_24_7=False,
+               aliases={"default": "M6BM6", "tradovate": "M6BM6",
+                        "tradelocker": "GBPUSD", "yahoo": "GBPUSD=X"}),
+    Instrument(key="m6a", label="M6A (Micro AUD/USD)", category="futures",
+               default_qty=1.0, tick_size=0.0001, tick_value=0.625,
+               open_24_7=False,
+               aliases={"default": "M6AM6", "tradovate": "M6AM6",
+                        "tradelocker": "AUDUSD", "yahoo": "AUDUSD=X"}),
 ]
 
 # ---------------------------------------------------------------- INDEX ---
@@ -510,7 +537,7 @@ TRADELOCKER_CFD_NAMES: dict[str, tuple[str, ...]] = {
 
 # Root, optionally followed by: MESZ6 / MESZ26, MES1!, ES=F, MES 12-26.
 _FUTURES_SYMBOL_RE = re.compile(
-    r"^(MGC|GC|MES|ES|MNQ|NQ|MYM|YM|M2K|RTY|SIL|SI|MCL|CL|NG)(?:[FGHJKMNQUVXZ]\d{1,2}|\d!|=F| \d{2}-\d{2})?$"
+    r"^(MGC|GC|MES|ES|MNQ|NQ|MYM|YM|M2K|RTY|SIL|SI|MCL|CL|NG|MBT|MET|M6E|M6B|M6A|M6J)(?:[FGHJKMNQUVXZ]\d{1,2}|\d!?|=F| \d{2}-\d{2})?$"
 )
 
 
@@ -626,6 +653,112 @@ TRADELOCKER_SYMBOL_ALIASES: dict[str, str] = {
 }
 
 
+# Canonical AllOut symbols -> futures instrument key on futures-only brokers
+# (Tradovate, NinjaTrader). Micro contracts come first so one tick stays small.
+FUTURES_EQUIVALENTS: dict[str, str] = {
+    "SPX500": "mes", "US500": "mes", "SP500": "mes", "ES": "mes", "MES": "mes",
+    "NAS100": "mnq", "US100": "mnq", "USTEC": "mnq", "NDX100": "mnq", "NQ": "mnq", "MNQ": "mnq",
+    "US30": "mym", "DJ30": "mym", "WS30": "mym", "DOW30": "mym", "YM": "mym", "MYM": "mym",
+    "US2000": "m2k", "RTY": "m2k", "M2K": "m2k",
+    "XAUUSD": "mgc", "GOLD": "mgc", "GC": "mgc", "MGC": "mgc",
+    "XAGUSD": "si", "SILVER": "si", "SI": "si",
+    "USOIL": "mcl", "WTI": "mcl", "CRUDOIL": "mcl", "CL": "mcl", "MCL": "mcl",
+    "NATGAS": "ng", "NG": "ng",
+    "BTCUSD": "mbt", "BTCUSDT": "mbt", "BTC": "mbt", "XBTUSD": "mbt",
+    "ETHUSD": "met", "ETHUSDT": "met", "ETH": "met",
+    "EURUSD": "m6e", "GBPUSD": "m6b", "AUDUSD": "m6a",
+}
+FUTURES_ONLY_BROKERS = {"tradovate", "ninjatrader"}
+
+
+def route_symbol_for_broker(symbol: str, broker: str) -> tuple[str | None, str | None]:
+    """Map a requested symbol onto the active broker's own ticker.
+
+    Returns (broker_symbol, category). None means this broker has no equivalent
+    market for that symbol. Canonical CFD names route to futures contracts on
+    Tradovate/NinjaTrader (SPX500 -> MESM6, NAS100 -> MNQM6, XAUUSD -> MGCM6),
+    and futures names route to CFDs on TradeLocker (MES -> SPX500).
+    """
+    raw = str(symbol or "").strip().upper()
+    if not raw:
+        return None, None
+    br = str(broker or "").strip().lower()
+    br = {"crypto": "crypto_paper", "paper": "crypto_paper", "tl": "tradelocker",
+          "tv": "tradovate"}.get(br, br)
+    inst = find_instrument(raw)
+    if br in FUTURES_ONLY_BROKERS:
+        fut = inst if (inst is not None and inst.category == "futures") else None
+        if fut is None:
+            key = FUTURES_EQUIVALENTS.get(raw)
+            if key is None:
+                root = futures_root(raw)
+                key = FUTURES_EQUIVALENTS.get(root)
+                fut = fut or (INSTRUMENTS_BY_KEY.get(root.lower()) if root else None)
+            if key:
+                fut = INSTRUMENTS_BY_KEY.get(key)
+        if fut is not None and fut.category == "futures":
+            return str(symbol_for_broker(fut, br)).upper(), "futures"
+        return None, None
+    if inst is None:
+        return raw, None
+    mapped = str(symbol_for_broker(inst, br) or inst.default_symbol).upper()
+    if br == "tradelocker":
+        mapped = str(TRADELOCKER_SYMBOL_ALIASES.get(mapped, mapped)).upper()
+    # A futures contract mapped to a CFD broker gets the CFD's category, so
+    # MESM6 -> SPX500 is an index (not a futures symbol the CFD broker blocks).
+    mapped_inst = find_instrument(mapped)
+    category = mapped_inst.category if mapped_inst is not None else inst.category
+    return mapped, category
+
+
+BROKER_DEFAULT_SYMBOLS: dict[str, str] = {
+    "tradovate": "MESM6", "ninjatrader": "MESM6",
+    "tradelocker": "SPX500",
+    "crypto_paper": "BTCUSDT", "vest": "BTCUSDT",
+}
+
+
+def default_symbol_for_broker(broker: str) -> str:
+    """Best first symbol for a fresh config or when a symbol has no route."""
+    br = str(broker or "").strip().lower()
+    br = {"tv": "tradovate", "tl": "tradelocker", "crypto": "crypto_paper",
+          "paper": "crypto_paper", "ninja": "ninjatrader", "nt8": "ninjatrader"}.get(br, br)
+    return BROKER_DEFAULT_SYMBOLS.get(br, "SPX500")
+
+
+def route_config_symbol(config: Any, broker: str) -> bool:
+    """Make config.strategy.symbol match the broker the same way AllOut does.
+
+    GOLD -> XAUUSD on TradeLocker, MESM6 -> SPX500 on TradeLocker, NAS100 ->
+    US100, SPX500 -> MESM6 on Tradovate, futures -> BTCUSDT on crypto_paper.
+    Keeps a custom broker-specific ticker when the broker has no route for it.
+    Returns True when the symbol changed.
+    """
+    st = getattr(config, "strategy", None)
+    if st is None:
+        return False
+    br = str(broker or "").strip().lower()
+    br = {"crypto": "crypto_paper", "paper": "crypto_paper", "tl": "tradelocker",
+          "tv": "tradovate"}.get(br, br)
+    allowed = {"crypto_paper": {"crypto"}, "vest": {"crypto"},
+               "tradovate": {"futures"}, "ninjatrader": {"futures"}}.get(
+                   br, {"crypto", "fx", "indices", "metals", "energy"})
+    cur = str(getattr(st, "symbol", "") or "").strip().upper()
+    mapped, category = route_symbol_for_broker(cur, br) if cur else (None, None)
+    new = cur
+    if mapped and (category is None or category in allowed):
+        new = mapped
+    elif not cur or category not in allowed:
+        new = default_symbol_for_broker(br)
+    changed = new != cur
+    if changed:
+        st.symbol = new
+    inst = find_instrument(new) or find_instrument(cur)
+    if inst is not None:
+        st.asset_class = inst.category
+    return changed
+
+
 __all__: Iterable[str] = (
     "Instrument",
     "ALL_INSTRUMENTS",
@@ -646,4 +779,9 @@ __all__: Iterable[str] = (
     "TRADELOCKER_SYMBOL_ALIASES",
     "futures_root",
     "tradelocker_names",
+    "FUTURES_EQUIVALENTS",
+    "route_symbol_for_broker",
+    "BROKER_DEFAULT_SYMBOLS",
+    "default_symbol_for_broker",
+    "route_config_symbol",
 )

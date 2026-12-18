@@ -62,6 +62,9 @@ class StatusSnapshot:
     allout_timeframes: tuple[int, ...] = ()
     allout_mode: str = ""        # sim | demo | live (where AllOut actually fires)
     allout_account: str = ""
+    allout_symbols: tuple[str, ...] = ()
+    allout_max_open: int = 0
+    allout_exit_summary: str = ""
 
 
 SYMBOL_META = {
@@ -78,6 +81,11 @@ SYMBOL_META = {
     "CL": {"tick_size": 0.01, "tick_value": 10.0},
     "MCL": {"tick_size": 0.01, "tick_value": 1.0},
     "SI": {"tick_size": 0.005, "tick_value": 25.0},
+    "MBT": {"tick_size": 5.0, "tick_value": 0.5},
+    "MET": {"tick_size": 0.5, "tick_value": 0.05},
+    "M6E": {"tick_size": 0.0001, "tick_value": 1.25},
+    "M6B": {"tick_size": 0.0001, "tick_value": 0.625},
+    "M6A": {"tick_size": 0.0001, "tick_value": 0.625},
 }
 
 
@@ -1749,6 +1757,12 @@ class EngineManager:
         config = self._store.get_user_config(user_id)
         if not config:
             raise RuntimeError("No configuration saved. Use /setcreds first.")
+        try:
+            from bot.instruments import route_config_symbol
+            if route_config_symbol(config, config.broker):
+                self._store.save_user_config(user_id, config)
+        except Exception:  # noqa: BLE001 - never block starting on routing
+            pass
         brain = Brain.for_store(self._store)
         scan = brain.settings(user_id)["allout"]
         if scan.get("on"):

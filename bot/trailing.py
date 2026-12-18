@@ -87,6 +87,28 @@ def resolve_trailing(
     entry = _float(entry_price)
     stop = _float(stop_price)
     risk = abs(entry - stop) if entry > 0 and stop > 0 else 0.0
+    # Backward compatibility: old callers/tests set only the legacy
+    # trailing_stop_points field. The new defaults are trailing_mode='r',
+    # trailing_value=0.8, activation 1R, lock 0, so when the legacy points are
+    # non-zero and the new R rule is still untouched, honor the points rule.
+    legacy_points = (
+        _normalize_mode(getattr(settings, "trailing_mode", "points")) == "r"
+        and abs(_float(getattr(settings, "trailing_value", 0.0)) - 0.8) < 1e-9
+        and _float(getattr(settings, "trailing_stop_points", 0.0)) > 0
+        and abs(_float(getattr(settings, "trailing_activation_value", 0.0)) - 1.0) < 1e-9
+        and _float(getattr(settings, "trailing_lock_value", 0.0)) <= 0
+    )
+    if legacy_points:
+        trail = _distance(
+            "points", 0, legacy_points=getattr(settings, "trailing_stop_points", 0.0),
+            symbol=symbol, entry_price=entry, risk=risk, atr=atr)
+        activation = _distance(
+            "points", 0, legacy_points=getattr(settings, "trailing_activation_points", 0.0),
+            symbol=symbol, entry_price=entry, risk=risk, atr=atr)
+        lock = _distance(
+            "points", 0, legacy_points=getattr(settings, "trailing_lock_in_points", 0.0),
+            symbol=symbol, entry_price=entry, risk=risk, atr=atr)
+        return trail, activation, lock
     trail = _distance(
         getattr(settings, "trailing_mode", "points"),
         getattr(settings, "trailing_value", 0.0),

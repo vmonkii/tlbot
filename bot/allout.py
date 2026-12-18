@@ -20,10 +20,16 @@ from datetime import datetime, timezone
 from typing import Any
 
 from bot.sizing import size_for_risk
-from bot.brain import Brain
+from bot.brain import (
+    ALLOUT_DEFAULTS_VERSION, DEFAULT_ALLOUT_SLOTS, DEFAULT_ALLOUT_SYMBOLS,
+    DEFAULT_ALLOUT_TIMEFRAMES, Brain,
+)
 from bot.brokers import BrokerApiError, create_broker_client, normalize_broker_name
 from bot.costs import round_trip_cost_price
-from bot.instruments import ALL_INSTRUMENTS, find_instrument, futures_root, symbol_for_broker
+from bot.instruments import (
+    ALL_INSTRUMENTS, find_instrument, futures_root, route_symbol_for_broker,
+    symbol_for_broker,
+)
 from bot.levels import fetch_levels, resolve_source
 from bot.desk_strategies import MODE_TIMEFRAMES, RAPID_TIMEFRAMES
 from bot.models import ALWAYS_IN_MODES, SUPPORTED_STRATEGY_MODES, UserConfig
@@ -267,14 +273,18 @@ def _markets(config: UserConfig, broker: str, scope: str, requested: list[str]) 
     allowed = categories.get(broker, {'crypto', 'fx', 'indices', 'metals', 'energy'})
     result: dict[str, str] = {}
     if scope in {'market', 'strategies'} or requested:
-        for symbol in ([base] if scope in {'market', 'strategies'} else requested):
-            symbol = symbol.upper()
-            inst = find_instrument(symbol)
-            category = inst.category if inst else _asset_class_for(symbol)
-            if category in allowed:
-                mapped = symbol_for_broker(inst, broker) if inst and symbol != base else symbol
-                if mapped:
-                    result[str(mapped).upper()] = category
+        wanted = [base] if scope in {'market', 'strategies'} else list(requested)
+        for symbol in wanted:
+            symbol = str(symbol or '').strip().upper()
+            if not symbol:
+                continue
+            mapped, category = route_symbol_for_broker(symbol, broker)
+            if category is None:
+                inst = find_instrument(symbol)
+                category = inst.category if inst else _asset_class_for(symbol)
+                mapped = mapped or symbol
+            if mapped and category in allowed:
+                result[str(mapped).upper()] = category
         return result
     catalog = ALL_INSTRUMENTS.values() if isinstance(ALL_INSTRUMENTS, dict) else ALL_INSTRUMENTS
     for inst in catalog:
@@ -310,7 +320,7 @@ class AllOutScanner:
         self.scope = settings.get('scope', 'all')
         if self.scope not in SCOPES:
             raise ValueError('Invalid paper scan scope.')
-        self.markets = _markets(config, self.broker, self.scope, settings.get('symbols') or [])
+        self.markets = _markets(config, self.broker, self.scope, list(settings.get('symbols') or []))
         if not self.markets:
             raise ValueError('No symbols for this broker. Choose a supported instrument or /allout symbols …')
         self.style = str(settings.get('style', 'all')).lower()
@@ -334,7 +344,7 @@ class AllOutScanner:
         self._seed_tries: dict[str, int] = {}
         self._stop_sync_ts = 0.0
         self._fee_blocked_at: dict[str, float] = {}
-        user_tfs = {int(x) for x in settings.get('timeframes', [5, 15, 30, 60])}
+        user_tfs = {int(x) for x in (settings.get('timeframes') or DEFAULT_ALLOUT_TIMEFRAMES)}
         research_tfs = {MODE_TIMEFRAMES[m] for m in self.modes if m in MODE_TIMEFRAMES}
         # Every mode runs on its tested bar size (5m/15m/1m), not on the old
         # 5s-60s sampler timeout. This also lets AllOut seed real public bars
@@ -382,7 +392,7 @@ class AllOutScanner:
         # AllOut can run several markets at once. slots=1 keeps the old
         # one-trade-at-a-time behaviour.
         self.positions: dict[str, PaperTrade] = {}
-        self.max_open = max(1, int(settings.get('slots', 1) or 1))
+        self.max_open = max(1, int(settings.get('slots', DEFAULT_ALLOUT_SLOTS) or DEFAULT_ALLOUT_SLOTS))
         self._marks: dict[str, float] = {}
         self.last_symbol: str | None = None
         self.last_price: float | None = None
@@ -416,7 +426,28 @@ class AllOutScanner:
             act = _p2d(float(getattr(base, 'trailing_activation_points', 0.0) or 0.0), symbol=symbol, reference_price=price)
             lock = _p2d(float(getattr(base, 'trailing_lock_in_points', 0.0) or 0.0), symbol=symbol, reference_price=price)
         if not (math.isfinite(trail) and trail > 0):
-            return None
+            # Legacy configs saved before R trailing existed have no trailing
+            # rule (old default: points 0, lock-in 1). Give them the tested
+            # default: trail 0.8R behind price after +1R. An explicit
+            # /settrailing 0 / off clears the lock too, so it stays off.
+            legacy_unset = (
+                str(getattr(base, 'trailing_mode', 'points') or 'points').lower() == 'points'
+                and float(getattr(base, 'trailing_value', 0.0) or 0.0) <= 0
+                and float(getattr(base, 'trailing_stop_points', 0.0) or 0.0) <= 0
+                and float(getattr(base, 'trailing_lock_in_points', 0.0) or 0.0) > 0
+            )
+            if not legacy_unset:
+                return None
+            risk = 0.0
+            if stop_price is not None and math.isfinite(stop_price) and stop_price > 0 and price > 0:
+                risk = abs(price - stop_price)
+            if risk <= 0 and atr is not None and math.isfinite(atr) and atr > 0:
+                risk = 1.25 * float(atr)
+            if risk <= 0 and price > 0:
+                risk = price * 0.006
+            if risk <= 0:
+                return None
+            return 0.8 * risk, 1.0 * risk, 0.0
         return max(0.0, trail), max(0.0, act), max(0.0, lock)
 
     @property
@@ -490,6 +521,16 @@ class AllOutScanner:
         wanted += [self._squash(key)]
         for alias in SYMBOL_ALIASES.get(base, ()):
             wanted.append((alias.upper() + dot + suffix) if dot else alias.upper())
+        root = futures_root(key)
+        if root:
+            wanted.append(root.upper())
+            inst = find_instrument(key)
+            if inst is not None:
+                for alias in (inst.aliases.get('tradovate'), inst.aliases.get('default'), inst.key.upper()):
+                    if alias:
+                        wanted.append(str(alias).upper())
+            for alias in SYMBOL_ALIASES.get(root.upper(), ()):
+                wanted.append(alias.upper())
         squashed = []
         for w in wanted:
             s = self._squash(w)
@@ -723,6 +764,40 @@ class AllOutScanner:
     def request_stop(self) -> None:
         self._stop.set()
 
+    def _exit_summary(self) -> str:
+        base = self.config.strategy
+        sl = float(getattr(base, 'stop_loss_points', 0.0) or 0.0)
+        tp = float(getattr(base, 'take_profit_points', 0.0) or 0.0)
+        tm = str(getattr(base, 'trailing_mode', 'r') or 'r').lower()
+        tv = float(getattr(base, 'trailing_value', 0.8) or 0.0)
+        am = str(getattr(base, 'trailing_activation_mode', 'r') or 'r').lower()
+        av = float(getattr(base, 'trailing_activation_value', 1.0) or 0.0)
+        legacy = (
+            sl == 10.0 and tp == 20.0 and tm == 'points' and tv <= 0
+            and float(getattr(base, 'trailing_stop_points', 0.0) or 0.0) <= 0
+            and float(getattr(base, 'trailing_lock_in_points', 0.0) or 0.0) == 1.0
+        )
+        if legacy:
+            sl = tp = 0.0
+        stop_txt = f'fixed stop {sl:g} pts' if sl > 0 else 'setup structural stop'
+        tp_txt = f'fixed TP {tp:g} pts' if tp > 0 else 'no fixed TP'
+        if not self.trail_enabled:
+            trail_txt = 'trailing off'
+        elif legacy or (tm == 'r' and abs(tv - 0.8) < 1e-9 and am == 'r' and abs(av - 1.0) < 1e-9):
+            trail_txt = 'trail 0.8R after +1R'
+        else:
+            def _unit(mode: str, val: float, legacy_pts: float) -> str:
+                if val <= 0 and mode == 'points':
+                    val = float(legacy_pts or 0.0)
+                if val <= 0:
+                    return 'off'
+                suffix = {'r': 'R', 'atr': ' ATR', 'percent': '%'}.get(mode, ' pts')
+                return f'{val:g}{suffix}'
+            trail_txt = f"trail {_unit(tm, tv, float(getattr(base, 'trailing_stop_points', 0.0) or 0.0))}"
+            if av > 0 or (am == 'points' and float(getattr(base, 'trailing_activation_points', 0.0) or 0.0) > 0):
+                trail_txt += f" after +{_unit(am, av, float(getattr(base, 'trailing_activation_points', 0.0) or 0.0))}"
+        return f'{stop_txt} · {tp_txt} · {trail_txt}'
+
     @property
     def snapshot(self):
         from bot.engine import StatusSnapshot
@@ -739,6 +814,8 @@ class AllOutScanner:
             allout_slots=len(self.markets) * len(self.tfs) * len(self.modes),
             allout_scope=self.scope, allout_timeframes=tuple(self.tfs),
             allout_mode=self.plan.mode, allout_account=self.plan.account_label,
+            allout_symbols=tuple(self.markets.keys()), allout_max_open=self.max_open,
+            allout_exit_summary=self._exit_summary(),
             symbol=p.symbol if p else self.last_symbol, last_price=mark,
             entry_price=p.entry if p else None,
             position=(f'{"long" if p.side == 1 else "short"} x{p.qty:.8g}'
@@ -1280,6 +1357,17 @@ class AllOutScanner:
         fee_gate = float(brain_settings.get('fee_gate_x', 1.5))
         eligible: list[tuple[float, PaperTrade]] = []
         blocked = 0
+        sl_points = float(getattr(base, 'stop_loss_points', 0.0) or 0.0)
+        tp_points = float(getattr(base, 'take_profit_points', 0.0) or 0.0)
+        legacy_targets = (
+            sl_points == 10.0 and tp_points == 20.0
+            and str(getattr(base, 'trailing_mode', 'points') or 'points').lower() == 'points'
+            and float(getattr(base, 'trailing_value', 0.0) or 0.0) <= 0
+            and float(getattr(base, 'trailing_stop_points', 0.0) or 0.0) <= 0
+            and float(getattr(base, 'trailing_lock_in_points', 0.0) or 0.0) == 1.0
+        )
+        if legacy_targets:
+            sl_points = tp_points = 0.0
         for tf, mode, s, has_levels in found:
             always_in = mode in ALWAYS_IN_MODES
             trail = act = lock = 0.0
@@ -1304,15 +1392,12 @@ class AllOutScanner:
             else:
                 levels = bracket(
                     price, s.entry_signal, s, tick, cost, self.rr, fee_gate,
-                    sl_points=float(getattr(base, 'stop_loss_points', 0.0) or 0.0),
-                    tp_points=float(getattr(base, 'take_profit_points', 0.0) or 0.0),
-                    symbol=symbol,
+                    sl_points=sl_points, tp_points=tp_points, symbol=symbol,
                 )
                 if levels is None:
                     blocked += 1
                     continue
                 stop, target = levels
-                tp_points = float(getattr(base, 'take_profit_points', 0.0) or 0.0)
                 if getattr(s, 'trail_only', False) and tp_points <= 0:
                     target = None          # trailing-only exit; let the winner run
                 rules = (self._trail_rules(symbol, price, stop_price=stop, atr=getattr(s, 'atr', None))
@@ -1645,6 +1730,9 @@ class AllOutScanner:
         have = {self._squash(m): m for m in self.markets if m not in self.dropped}
         inst = find_instrument(raw)
         cands: list[str] = []
+        routed, _cat = route_symbol_for_broker(raw, self.broker)
+        if routed:
+            cands.append(str(routed).upper())
         if inst is not None:                    # the broker's own name for it comes first
             cands.append(str(symbol_for_broker(inst, self.broker)).upper())
         cands.append(raw)
