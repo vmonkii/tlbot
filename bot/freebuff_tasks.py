@@ -432,9 +432,12 @@ def freebuff_env() -> dict:
     env.setdefault("LANG", "C.UTF-8")
     env.setdefault("LC_ALL", "C.UTF-8")
     # The freebuff CLI is a Node app; keep it inside the 512 MB container budget.
-    opts = env.get("NODE_OPTIONS", "").strip()
-    if "--max-old-space-size" not in opts:
-        env["NODE_OPTIONS"] = (opts + " --max-old-space-size=384").strip()
+    opts = re.sub(r"--max-old-space-size=\d+", "", env.get("NODE_OPTIONS", "").strip()).strip()
+    try:
+        node_mb = max(64, min(384, int(os.getenv("FREEBUFF_NODE_MEM_MB", "192") or 192)))
+    except ValueError:
+        node_mb = 192
+    env["NODE_OPTIONS"] = (opts + f" --max-old-space-size={node_mb}").strip()
     # Optional: keep Freebuff's login + binary on a persistent disk,
     # e.g. FREEBUFF_HOME=/app/data/freebuff-home
     fb_home = os.environ.get("FREEBUFF_HOME", "").strip()

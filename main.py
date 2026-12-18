@@ -28,6 +28,11 @@ def _setup_logging() -> None:
 def main() -> None:
     _setup_logging()
     log = logging.getLogger("startup")
+    try:
+        from bot import memory
+        memory.log_status("startup")
+    except Exception:  # noqa: BLE001 - logging must never stop the bot
+        pass
 
     log.info("=" * 60)
     log.info("Starting Telegram Trading Bot")

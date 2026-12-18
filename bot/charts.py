@@ -152,10 +152,14 @@ def _chart_buttons(name: str, s: dict | None, confirm: bool = False) -> dict:
 
 
 def chart_picture(name: str, uid: int | None, *, use_saved_url: bool = False,
-                  signal: dict | None = None, meta: dict | None = None) -> bytes:
+                  signal: dict | None = None, meta: dict | None = None,
+                  allow_browser: bool = False) -> bytes:
+    """Chart picture for alerts and /setups. Uses the light renderer by default
+    so a browser never takes memory from the web service."""
     rows = _collect_positions(uid)
     return tradingview.chart_image(name, positions=rows, interval=str(BAR // 60),
-                                   use_saved_url=use_saved_url, signal=signal, meta=meta)
+                                   use_saved_url=use_saved_url, signal=signal, meta=meta,
+                                   allow_browser=allow_browser)
 
 
 def cleanest(limit: int = 3, uid: int | None = None) -> list[tuple[str, bytes]]:
@@ -180,6 +184,9 @@ def fresh_alerts() -> list[tuple[str, bytes, dict | None]]:
     """One alert per new setup (per 15m bucket). Returns (caption, png, markup)."""
     found = []
     uid = _uid()
+    current_bucket = int(time.time() // max(60, BAR))
+    for key in [k for k in _state["sent"] if int(k[2]) < current_bucket - 8]:
+        _state["sent"].discard(key)
     for name in active_watchlist():
         s = _safe_signal(name)
         if not s or s["score"] < _state["min"]:

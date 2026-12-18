@@ -28,6 +28,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
+from bot import memory
 from bot.brokers import BrokerApiError, CryptoPaperBrokerClient
 
 _log = logging.getLogger(__name__)
@@ -86,6 +87,12 @@ class _VestBrowser:
     def _ensure_ctx(self) -> None:
         if self._ctx is not None:
             return
+        reason = memory.browser_block_reason()
+        if reason:
+            raise BrokerApiError(
+                f"Vest needs a browser, but this server has low memory ({reason}). "
+                "Use dry mode or a larger instance."
+            )
         try:
             from playwright.sync_api import sync_playwright
         except ImportError as exc:
@@ -95,7 +102,9 @@ class _VestBrowser:
         self._profile.mkdir(parents=True, exist_ok=True)
         self._pw = sync_playwright().start()
         self._ctx = self._pw.chromium.launch_persistent_context(
-            str(self._profile), headless=True, args=["--no-sandbox"]
+            str(self._profile), headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-extensions",
+                  "--disable-background-networking", "--renderer-process-limit=2"],
         )
 
     def _start(self) -> None:
@@ -264,6 +273,9 @@ class VestBrokerClient(CryptoPaperBrokerClient):
                 balance = self._browser().balance()
                 ready = bool(balance and balance > 0)
                 why = f"balance {balance}" if ready else "no funds in the account"
+        except BrokerApiError as exc:
+            why = str(exc)[:160]
+            _log.warning("Vest auto check failed: %r", exc)
         except Exception as exc:  # noqa: BLE001
             why = f"login/balance check failed ({type(exc).__name__})"
             _log.warning("Vest auto check failed: %r", exc)

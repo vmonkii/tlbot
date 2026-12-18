@@ -104,6 +104,20 @@ def symbol_candidates(symbol: str) -> list[str]:
     elif len(sym) >= 6 and sym.isalpha():
         add(sym[:3] + '/' + sym[3:])
     return out
+
+_INSTRUMENT_ROW_FIELDS = {
+    'symbol', 'name', 'instrument', 'tradableinstrumentname',
+    'contractsize', 'tradecontractsize', 'lotsize', 'qtymultiplier',
+    'quotecurrency', 'profitcurrency', 'countercurrency', 'currency', 'quoteccy',
+}
+
+
+def _trim_instrument_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Keep only fields the scanner reads, so a big broker list stays small in RAM."""
+    return {k: v for k, v in row.items()
+            if isinstance(k, str) and k.lower() in _INSTRUMENT_ROW_FIELDS}
+
+
 HISTORY_ATTEMPTS = 3          # candle-seed retries before we fall back to ticking
 TRAIL_SYNC_SECONDS = 1.0      # how often a real account's trailing stop is pushed
 LEVEL_MAP = {'gex_call_wall': 'call_wall', 'gex_put_wall': 'put_wall',
@@ -496,7 +510,8 @@ class AllOutScanner:
             try:
                 from bot.brokers import _records_from_any
                 payload = await asyncio.to_thread(caller, ['get_all_instruments'])
-                rows = [r for r in _records_from_any(payload) if isinstance(r, dict)]
+                rows = [_trim_instrument_row(r) for r in _records_from_any(payload)
+                        if isinstance(r, dict)]
             except Exception:
                 rows = []
         if rows:

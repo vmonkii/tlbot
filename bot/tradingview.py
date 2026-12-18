@@ -17,13 +17,16 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import urllib.parse
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import requests
 
+from bot import memory
 from bot.instruments import find_instrument
 from bot.security import CredentialCipher
 
@@ -41,6 +44,36 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 class TradingViewError(RuntimeError):
     """A TradingView request, login or screenshot failed."""
+
+
+class BrowserBlocked(TradingViewError):
+    """A chart browser was not started because free memory is too low."""
+
+
+_BROWSER_LOCK = threading.Lock()
+_browser_block_logged = False
+
+
+def _warn_browser_blocked(reason: str) -> None:
+    global _browser_block_logged
+    if not _browser_block_logged:
+        _browser_block_logged = True
+        log.warning("Browser chart skipped: %s. Using the light chart from real bars.", reason)
+
+
+@contextmanager
+def _browser_session(factory):
+    """Run one Playwright browser at a time, and only when memory is enough."""
+    reason = memory.browser_block_reason()
+    if reason:
+        raise BrowserBlocked(reason)
+    if not _BROWSER_LOCK.acquire(timeout=30):
+        raise TradingViewError("Another chart browser is busy. Try again in a moment.")
+    try:
+        with factory() as p:
+            yield p
+    finally:
+        _BROWSER_LOCK.release()
 
 
 # Common bot/broker spellings -> TradingView symbol (exchange:symbol).
@@ -369,7 +402,8 @@ def save_chart_url(url: str) -> str:
 def _launch_browser(playwright: Any, headless: bool = True):
     return playwright.chromium.launch(
         headless=headless,
-        args=["--no-sandbox", "--disable-dev-shm-usage",
+        args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-extensions",
+              "--disable-background-networking", "--renderer-process-limit=2",
               "--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl",
               "--ignore-gpu-blocklist", "--disable-blink-features=AutomationControlled"],
     )
@@ -384,11 +418,17 @@ def _storage_state(auth: dict[str, Any]) -> dict[str, Any] | None:
 
 def login(email: str, password: str) -> dict[str, Any]:
     """Sign in to TradingView in headless Chromium and save the session (encrypted)."""
+    reason = memory.browser_block_reason()
+    if reason:
+        _warn_browser_blocked(reason)
+        raise TradingViewError(
+            f"Browser login is off on this server: {reason}. Use /tvcookie <sessionid> instead."
+        )
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
         raise TradingViewError("Playwright is not installed on the bot server.") from exc
-    with sync_playwright() as p:
+    with _browser_session(sync_playwright) as p:
         browser = _launch_browser(p)
         context = browser.new_context(viewport={"width": 1366, "height": 820},
                                       user_agent=UA, locale="en-US")
@@ -752,15 +792,24 @@ def render_chart(name: str, interval: str, bars: list[dict[str, float]], *,
     if len(closes) >= 50:
         ax.legend(loc="upper left", fontsize=9, frameon=False)
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
-    png = buf.getvalue()
+    try:
+        fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
+        png = buf.getvalue()
+    finally:
+        try:
+            fig.clear()
+        except Exception:  # noqa: BLE001
+            pass
+        buf.close()
+        del fig
     return _overlay_positions(png, positions or [])
 
 
 def chart_image(name: str, *, positions: list[dict[str, Any]] | None = None,
                 interval: str = "15", use_saved_url: bool = False,
                 signal: dict[str, Any] | None = None,
-                meta: dict[str, Any] | None = None) -> bytes:
+                meta: dict[str, Any] | None = None,
+                allow_browser: bool = True) -> bytes:
     """TradingView chart screenshot with a verified real chart and a clean fallback.
 
     Tries the saved chart URL (if requested), the light TradingView widget and the
@@ -778,22 +827,30 @@ def chart_image(name: str, *, positions: list[dict[str, Any]] | None = None,
     urls.append(_widget_url(tv, interval))
     urls.append(chart_url(name, interval))
     link = chart_url(name, interval)
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        sync_playwright = None  # type: ignore[assignment]
-        log.warning("Playwright is not installed; using the fallback chart")
-    if sync_playwright is not None:
+    png: bytes | None = None
+    reason = memory.browser_block_reason() if allow_browser else ""
+    if allow_browser and not reason:
         try:
-            with sync_playwright() as p:
-                png = _capture_tv(p, auth, urls)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("TradingView screenshot failed (%s); using fallback", type(exc).__name__)
-            png = None
-        if png is not None:
-            if meta is not None:
-                meta.update({"source": "tradingview", "fallback": False, "url": link})
-            return _overlay_positions(png, positions or [])
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            sync_playwright = None  # type: ignore[assignment]
+            log.warning("Playwright is not installed; using the fallback chart")
+        if sync_playwright is not None:
+            try:
+                with _browser_session(sync_playwright) as p:
+                    png = _capture_tv(p, auth, urls)
+            except BrowserBlocked as exc:
+                reason = str(exc)
+                png = None
+            except Exception as exc:  # noqa: BLE001
+                log.warning("TradingView screenshot failed (%s); using fallback", type(exc).__name__)
+                png = None
+    if reason:
+        _warn_browser_blocked(reason)
+    if png is not None:
+        if meta is not None:
+            meta.update({"source": "tradingview", "fallback": False, "url": link})
+        return _overlay_positions(png, positions or [])
     bars: list[dict[str, float]] = []
     try:
         bars = _fetch_bars(name, interval)
