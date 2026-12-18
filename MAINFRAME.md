@@ -14,7 +14,7 @@ Runs inside `python -u main.py` (same process as the Telegram bot). Render: **We
 ## Use
 - Telegram: `/web` or dashboard **🌐 Open Mainframe** -> opens the browser already logged in (link valid 15 min).
 - Home screen = brain cloud + chat + mic + voice. Sidebar: PNL, BRAIN (setups, sessions, self-learned lessons), MODELS.
-- Self keep-alive ping every 5 min so Render free tier doesn't sleep.
+- Self keep-alive ping to `/mf/health` every 3 min on its own thread (`RENDER_EXTERNAL_URL`, `RENDER_EXTERNAL_HOSTNAME`, `PUBLIC_URL`, or `KEEPALIVE_URL`) so Render free tier doesn't sleep. Set `KEEPALIVE_SECONDS` to change the interval (30–600). Logs show `Keepalive OK via ...` or a failure warning.
 
 ## Local / abliterated models from your PC
 1. Serve the model with anything OpenAI-compatible: Ollama (`ollama create` from a GGUF), LM Studio, or `llama-server -m model.gguf`.

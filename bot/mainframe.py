@@ -104,6 +104,45 @@ def public_url() -> str:
     return (os.getenv("PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").rstrip("/")
 
 
+def keepalive_urls() -> list[str]:
+    """Public base URLs to ping. Render's own URL goes first so it is always tried."""
+    host = os.getenv("RENDER_EXTERNAL_HOSTNAME", "").strip()
+    candidates = [
+        os.getenv("KEEPALIVE_URL", ""),
+        os.getenv("RENDER_EXTERNAL_URL", ""),
+        ("https://" + host) if host else "",
+        os.getenv("PUBLIC_URL", ""),
+    ]
+    out: list[str] = []
+    for raw in candidates:
+        url = str(raw or "").strip().rstrip("/")
+        if url.startswith(("http://", "https://")) and url not in out:
+            out.append(url)
+    return out
+
+
+def keepalive_interval() -> float:
+    raw = os.getenv("KEEPALIVE_SECONDS", "").strip()
+    try:
+        value = float(raw) if raw else 180.0
+    except ValueError:
+        value = 180.0
+    return max(30.0, min(value, 600.0))
+
+
+def ping_keepalive(urls: list[str], timeout: float = 15.0) -> str:
+    """GET /mf/health through the public URL. Returns the base URL that answered, or ''."""
+    for base in urls:
+        try:
+            req = urllib.request.Request(base + "/mf/health", headers={"User-Agent": "tlbot-keepalive"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if 200 <= int(getattr(resp, "status", 200)) < 300:
+                    return base
+        except Exception:  # noqa: BLE001 - try the next URL
+            continue
+    return ""
+
+
 def login_link(uid: int) -> str:
     base = public_url()
     return f"{base}/mf/login?t={_signer().dumps({'u': int(uid)})}" if base else ""
@@ -616,18 +655,42 @@ def learn_once() -> None:
     save(c)
 
 
-def _loops(base: str) -> None:
-    last_learn = 0.0
+def _keepalive_loop(urls: list[str], interval: float) -> None:
+    """Keep a Render free web service awake. Telegram polling is outbound, so it
+    does not count as inbound traffic; Render sleeps after 15 idle minutes."""
+    if not urls:
+        log.warning("Keepalive off: set PUBLIC_URL or KEEPALIVE_URL to the public https URL.")
+        return
+    log.info("Keepalive every %.0fs via %s/mf/health", interval, urls[0])
+    ok_base = ""
+    last_warn = 0.0
+    first = True
     while True:
-        time.sleep(300)
+        time.sleep(10.0 if first else interval)
+        first = False
+        base = ping_keepalive(urls)
+        if not base:
+            time.sleep(5.0)
+            base = ping_keepalive(urls)
+        if base:
+            if base != ok_base:
+                log.info("Keepalive OK via %s/mf/health", base)
+            ok_base = base
+        else:
+            ok_base = ""
+            if time.time() - last_warn >= 1800:
+                last_warn = time.time()
+                log.warning("Keepalive ping failed. Check PUBLIC_URL / KEEPALIVE_URL: %s", ", ".join(urls))
+
+
+def _learn_loop() -> None:
+    time.sleep(300)
+    while True:
         try:
-            if base:  # keeps Render free web service awake (Telegram polling lives in this process)
-                urllib.request.urlopen(base + "/mf/health", timeout=15).read()
-            if time.time() - last_learn > 6 * 3600:
-                last_learn = time.time()
-                learn_once()
-        except Exception:  # noqa: BLE001
-            pass
+            learn_once()
+        except Exception as exc:  # noqa: BLE001 - learning must never stop the bot
+            log.info("learn skipped: %s", exc)
+        time.sleep(6 * 3600)
 
 
 # ---------- flask ----------
@@ -949,5 +1012,8 @@ def start(store, manager, tg_app=None) -> None:
             log.exception("Mainframe web server failed on :%s", port)
 
     threading.Thread(target=_serve, name="mainframe-web", daemon=True).start()
-    threading.Thread(target=_loops, args=(public_url(),), name="mainframe-loops", daemon=True).start()
-    log.info("Mainframe web on :%s (%s)", port, public_url() or "set PUBLIC_URL")
+    urls = keepalive_urls()
+    threading.Thread(target=_keepalive_loop, args=(urls, keepalive_interval()),
+                     name="mainframe-keepalive", daemon=True).start()
+    threading.Thread(target=_learn_loop, name="mainframe-learn", daemon=True).start()
+    log.info("Mainframe web on :%s (%s)", port, public_url() or (urls[0] if urls else "set PUBLIC_URL"))
