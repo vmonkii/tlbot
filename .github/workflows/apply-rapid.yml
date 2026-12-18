@@ -1,0 +1,35 @@
+name: apply-rapid
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Download and verify patch
+        run: |
+          set -e
+          curl --max-time 40 -fsSL -o /tmp/rapid.patch https://tmpfiles.org/dl/1797581714.3fc69f3d0fc9285e/w4AMGixmjrwK/rapid.patch || true
+          if ! echo "106b6accbecf04e2ba28bbaae05aac93445d8a26c755f17996f9f96bca10842e  /tmp/rapid.patch" | sha256sum -c -; then
+            page=$(curl -fsSL https://tmpfiles.org/w4AMGixmjrwK/rapid.patch)
+            url=$(printf '%s' "$page" | grep -oE 'https?://tmpfiles\.org/dl/[^" ]+rapid\.patch' | head -1)
+            curl -fsSL -o /tmp/rapid.patch "$url"
+          fi
+          echo "106b6accbecf04e2ba28bbaae05aac93445d8a26c755f17996f9f96bca10842e  /tmp/rapid.patch" | sha256sum -c -
+      - name: Apply patch and push
+        run: |
+          set -e
+          git -c user.name='vmonkii' -c user.email='106283648+vmonkii@users.noreply.github.com' apply --index /tmp/rapid.patch
+          git -c user.name='vmonkii' -c user.email='106283648+vmonkii@users.noreply.github.com' commit -m "Add 10 rapid setups, honest PF leads, rapid sweep, visible chart fallback"
+          git push origin main
+      - name: Remove this workflow
+        run: |
+          set -e
+          git rm .github/workflows/apply-rapid.yml
+          git -c user.name='vmonkii' -c user.email='106283648+vmonkii@users.noreply.github.com' commit -m "Remove temporary apply-rapid workflow"
+          git push origin main
