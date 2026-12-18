@@ -89,6 +89,11 @@ def load_memory() -> Dict[str, Any]:
 def save_memory(mem: Dict[str, Any]) -> None:
     mem["updated_at"] = datetime.now(timezone.utc).isoformat()
     _memory_file().write_text(json.dumps(mem, indent=2, ensure_ascii=False), encoding="utf-8")
+    try:
+        from bot import cloud_store
+        cloud_store.request_sync()
+    except Exception:  # noqa: BLE001 - backup must never break memory saving
+        pass
 
 
 def _normalize_text(text: str) -> str:

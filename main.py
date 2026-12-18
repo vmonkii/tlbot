@@ -78,7 +78,15 @@ def main() -> None:
 
     try:  # restore saved state from MongoDB before the bot opens its local files
         from bot import cloud_store
-        cloud_store.restore(cfg.storage_path)
+        for attempt in range(1, 4):
+            res = cloud_store.restore(cfg.storage_path)
+            if not res.get("error"):
+                break
+            if attempt < 3:
+                log.warning("Cloud restore failed (attempt %d/3): %s; retrying in 4s", attempt, res.get("error"))
+                time.sleep(4)
+            else:
+                log.error("Cloud restore failed: %s. Uploads are paused to protect the cloud backup.", res.get("error"))
     except Exception as exc:  # noqa: BLE001 - cloud restore must never stop startup
         log.warning("Cloud restore skipped: %s", exc)
 
@@ -121,11 +129,23 @@ def main() -> None:
                 me = await probe.get_me()
                 return f"@{me.username} ({me.first_name})"
 
-        probe_loop = asyncio.new_event_loop()
-        try:
-            bot_identity = probe_loop.run_until_complete(_verify())
-        finally:
-            probe_loop.close()
+        bot_identity = ""
+        last_exc: Exception | None = None
+        for attempt in range(1, 6):
+            probe_loop = asyncio.new_event_loop()
+            try:
+                bot_identity = probe_loop.run_until_complete(_verify())
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if attempt < 5:
+                    log.warning("Telegram token check failed (attempt %d/5): %s; retrying in 6s", attempt, exc)
+                    time.sleep(6)
+            finally:
+                probe_loop.close()
+        if last_exc is not None:
+            raise last_exc
         log.info("Telegram token verified. Bot identity: %s", bot_identity)
     except Exception as exc:  # noqa: BLE001
         log.error("Telegram token check failed: %s", exc)

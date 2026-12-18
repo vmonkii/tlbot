@@ -41,6 +41,7 @@ MAX_BYTES = 25 * 1024 * 1024
 DEFAULT_INTERVAL = 30.0
 DEFAULT_DB = "tlbot"
 DEFAULT_COLLECTION = "bot_files"
+MARKER_NAME = ".cloud_restore_marker"
 
 _lock = threading.RLock()
 _wake = threading.Event()
@@ -49,6 +50,7 @@ _storage_path = ""
 _client_obj: Any = None
 _last_hashes: dict[str, str] = {}
 _last_warn = 0.0
+_restore_failed = False
 
 
 def normalize_uri(uri: str) -> str:
@@ -79,6 +81,19 @@ def _interval() -> float:
 def _base_dir(storage_path: str) -> Path:
     p = Path(storage_path or "./data/bot.db")
     return p.parent if p.suffix else p
+
+
+def _marker(base: Path) -> Path:
+    return base / MARKER_NAME
+
+
+def _write_marker(base: Path) -> None:
+    """Remember that this filesystem finished one restore, so newer local edits win."""
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        _marker(base).write_text(f"{time.time():.0f}\n", encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _safe_err(exc: BaseException) -> str:
@@ -184,6 +199,7 @@ def _write_atomic(dest: Path, data: bytes) -> None:
 
 def restore(storage_path: str) -> dict[str, Any]:
     """Download the latest encrypted files from MongoDB before the bot opens them."""
+    global _restore_failed
     result: dict[str, Any] = {"enabled": enabled(), "restored": [], "skipped": [], "error": ""}
     if not result["enabled"]:
         log.info("Cloud restore off: MONGODB_URI is not set")
@@ -191,6 +207,7 @@ def restore(storage_path: str) -> dict[str, Any]:
     fernet = _fernet()
     if fernet is None:
         result["error"] = "CREDENTIAL_ENCRYPTION_KEY is missing or invalid"
+        _restore_failed = True
         log.warning("Cloud restore skipped: %s", result["error"])
         return result
     try:
@@ -199,13 +216,19 @@ def restore(storage_path: str) -> dict[str, Any]:
             return result
         docs = list(col.find({"_id": {"$in": list(BACKUP_FILES)}}))
     except Exception as exc:  # noqa: BLE001 - never stop startup on cloud errors
+        _restore_failed = True
         result["error"] = _safe_err(exc)
         _warn("Cloud restore failed: %s", result["error"])
         return result
+    base = _base_dir(storage_path)
+    # A fresh container (new deploy) has no marker. Its repo seed files can look
+    # newer than the cloud copy, so on a fresh filesystem the cloud copy wins.
+    fresh_host = not _marker(base).exists()
     if not docs:
+        _restore_failed = False
+        _write_marker(base)
         log.info("Cloud restore: no backup found yet")
         return result
-    base = _base_dir(storage_path)
     for doc in docs:
         rel = str(doc.get("_id") or "")
         if rel not in BACKUP_FILES:
@@ -224,7 +247,8 @@ def restore(storage_path: str) -> dict[str, Any]:
             continue
         dest = base / rel
         try:
-            if dest.is_file() and dest.stat().st_mtime > float(doc.get("updated_at") or 0.0):
+            if (not fresh_host and dest.is_file()
+                    and dest.stat().st_mtime > float(doc.get("updated_at") or 0.0)):
                 result["skipped"].append(rel)
                 continue
             _write_atomic(dest, raw)
@@ -233,6 +257,8 @@ def restore(storage_path: str) -> dict[str, Any]:
             result["restored"].append(rel)
         except Exception as exc:  # noqa: BLE001
             log.warning("Cloud restore: could not write %s (%s)", rel, type(exc).__name__)
+    _restore_failed = False
+    _write_marker(base)
     if result["restored"]:
         log.info("Cloud restore: restored %d file(s) from MongoDB: %s",
                  len(result["restored"]), ", ".join(result["restored"]))
@@ -245,6 +271,10 @@ def sync_now(storage_path: str, *, only_changed: bool = True) -> dict[str, Any]:
     """Upload changed state files to MongoDB. Safe to call from any thread."""
     result: dict[str, Any] = {"enabled": enabled(), "uploaded": [], "deleted": [], "skipped": [], "error": ""}
     if not result["enabled"]:
+        return result
+    if _restore_failed:
+        result["error"] = "cloud restore failed at startup; upload paused until restart"
+        _warn("Cloud backup paused: %s", result["error"])
         return result
     fernet = _fernet()
     if fernet is None:

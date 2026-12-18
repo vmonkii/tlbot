@@ -93,6 +93,11 @@ class NeuralStore:
             tmp = self._path.with_suffix(".tmp")
             tmp.write_text(json.dumps(self._data), encoding="utf-8")
             os.replace(tmp, self._path)
+            try:
+                from bot import cloud_store
+                cloud_store.request_sync()
+            except Exception:  # noqa: BLE001
+                pass
         except Exception:  # noqa: BLE001 - never break trading on disk errors
             pass
 

@@ -42,8 +42,17 @@ def cfg() -> dict:
     return d
 
 
+def _cloud_touch() -> None:
+    try:
+        from bot import cloud_store
+        cloud_store.request_sync()
+    except Exception:  # noqa: BLE001 - backup must never break saving settings
+        pass
+
+
 def save(d: dict) -> None:
     _path().write_text(json.dumps(d, indent=1))
+    _cloud_touch()
 
 
 # ---------- local LLM (direct URL or PC relay) ----------
@@ -668,19 +677,32 @@ def _keepalive_loop(urls: list[str], interval: float) -> None:
     while True:
         time.sleep(10.0 if first else interval)
         first = False
-        base = ping_keepalive(urls)
-        if not base:
-            time.sleep(5.0)
+        base = ""
+        for attempt in range(3):
             base = ping_keepalive(urls)
+            if base:
+                break
+            if attempt < 2:
+                time.sleep(4.0)
         if base:
             if base != ok_base:
                 log.info("Keepalive OK via %s/mf/health", base)
             ok_base = base
         else:
             ok_base = ""
-            if time.time() - last_warn >= 1800:
+            if time.time() - last_warn >= 600:
                 last_warn = time.time()
                 log.warning("Keepalive ping failed. Check PUBLIC_URL / KEEPALIVE_URL: %s", ", ".join(urls))
+
+
+def _keepalive_forever(urls: list[str], interval: float) -> None:
+    """Restart the keepalive loop if it ever stops on an unexpected error."""
+    while urls:
+        try:
+            _keepalive_loop(urls, interval)
+        except Exception:  # noqa: BLE001 - keep the pings alive at all costs
+            log.exception("Keepalive loop failed; restarting in 5s")
+        time.sleep(5.0)
 
 
 def _learn_loop() -> None:
@@ -1006,14 +1028,16 @@ def start(store, manager, tg_app=None) -> None:
     app = make_app()
 
     def _serve() -> None:
-        try:
-            app.run(host="0.0.0.0", port=port, debug=False, threaded=True, use_reloader=False)
-        except Exception:  # noqa: BLE001
-            log.exception("Mainframe web server failed on :%s", port)
+        while True:
+            try:
+                app.run(host="0.0.0.0", port=port, debug=False, threaded=True, use_reloader=False)
+            except Exception:  # noqa: BLE001
+                log.exception("Mainframe web server failed on :%s", port)
+            time.sleep(3.0)
 
     threading.Thread(target=_serve, name="mainframe-web", daemon=True).start()
     urls = keepalive_urls()
-    threading.Thread(target=_keepalive_loop, args=(urls, keepalive_interval()),
+    threading.Thread(target=_keepalive_forever, args=(urls, keepalive_interval()),
                      name="mainframe-keepalive", daemon=True).start()
     threading.Thread(target=_learn_loop, name="mainframe-learn", daemon=True).start()
     log.info("Mainframe web on :%s (%s)", port, public_url() or (urls[0] if urls else "set PUBLIC_URL"))

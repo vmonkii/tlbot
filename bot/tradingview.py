@@ -270,6 +270,14 @@ def _auth_path() -> Path:
     return _data_dir() / "tradingview_auth.json"
 
 
+def _cloud_touch() -> None:
+    try:
+        from bot import cloud_store
+        cloud_store.request_sync()
+    except Exception:  # noqa: BLE001 - backup must never break saving credentials
+        pass
+
+
 def _cipher() -> CredentialCipher | None:
     key = os.getenv("CREDENTIAL_ENCRYPTION_KEY", "").strip()
     if not key:
@@ -307,6 +315,7 @@ def save_auth(auth: dict[str, Any]) -> None:
     except OSError:
         pass
     tmp.replace(path)
+    _cloud_touch()
 
 
 def logout() -> None:
@@ -315,6 +324,7 @@ def logout() -> None:
         path.unlink()
     except FileNotFoundError:
         pass
+    _cloud_touch()
 
 
 def _session_cookies(auth: dict[str, Any]) -> dict[str, str]:

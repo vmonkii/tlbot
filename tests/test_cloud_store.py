@@ -33,6 +33,10 @@ def _setup(monkeypatch, tmp_path):
     monkeypatch.setattr(cloud_store, "_last_hashes", {})
     monkeypatch.setattr(cloud_store, "_client_obj", None)
     monkeypatch.setattr(cloud_store, "_last_warn", 0.0)
+    monkeypatch.setattr(cloud_store, "_restore_failed", False)
+    monkeypatch.delenv("RENDER", raising=False)
+    monkeypatch.delenv("RENDER_SERVICE_ID", raising=False)
+    monkeypatch.delenv("RENDER_EXTERNAL_URL", raising=False)
     return fake
 
 
@@ -81,6 +85,9 @@ def test_restore_keeps_newer_local_file(monkeypatch, tmp_path) -> None:
         conn.execute("INSERT INTO t VALUES ('old-remote')")
     assert cloud_store.sync_now(str(db_path))["uploaded"] == ["bot.db"]
 
+    # The first start on this host restored once and wrote the host marker.
+    assert cloud_store.restore(str(db_path))["restored"] == ["bot.db"]
+
     with sqlite3.connect(db_path) as conn:
         conn.execute("UPDATE t SET v='newer-local'")
     import os, time
@@ -92,6 +99,62 @@ def test_restore_keeps_newer_local_file(monkeypatch, tmp_path) -> None:
     assert "bot.db" in res["skipped"]
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT v FROM t").fetchone()[0] == "newer-local"
+
+
+def test_fresh_host_restore_replaces_newer_seed_file(monkeypatch, tmp_path) -> None:
+    _setup(monkeypatch, tmp_path)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    db_path = data_dir / "bot.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE t (v TEXT)")
+        conn.execute("INSERT INTO t VALUES ('cloud-state')")
+    assert cloud_store.sync_now(str(db_path))["uploaded"] == ["bot.db"]
+
+    # Simulate a fresh deploy: repo/seed file with a newer mtime, no host marker.
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE t SET v='seed-state'")
+    import os, time
+    future = time.time() + 30
+    os.utime(db_path, (future, future))
+    assert not (data_dir / cloud_store.MARKER_NAME).exists()
+    monkeypatch.setattr(cloud_store, "_last_hashes", {})
+
+    res = cloud_store.restore(str(db_path))
+    assert res["error"] == ""
+    assert "bot.db" in res["restored"]
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT v FROM t").fetchone()[0] == "cloud-state"
+    assert (data_dir / cloud_store.MARKER_NAME).exists()
+
+
+def test_failed_restore_pauses_uploads(monkeypatch, tmp_path) -> None:
+    fake = _setup(monkeypatch, tmp_path)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    db_path = data_dir / "bot.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE t (v TEXT)")
+        conn.execute("INSERT INTO t VALUES ('local-state')")
+
+    def boom():
+        raise RuntimeError("mongo down")
+
+    monkeypatch.setattr(cloud_store, "_collection", boom)
+    res = cloud_store.restore(str(db_path))
+    assert "mongo down" in res["error"]
+    assert not (data_dir / cloud_store.MARKER_NAME).exists()
+
+    blocked = cloud_store.sync_now(str(db_path))
+    assert "paused" in blocked["error"]
+    assert fake.docs == {}
+
+    # After MongoDB is back, a successful restore unlocks syncing again.
+    monkeypatch.setattr(cloud_store, "_collection", lambda: fake)
+    ok = cloud_store.restore(str(db_path))
+    assert ok["error"] == ""
+    assert (data_dir / cloud_store.MARKER_NAME).exists()
+    assert cloud_store.sync_now(str(db_path))["uploaded"] == ["bot.db"]
 
 
 def test_disabled_without_uri(monkeypatch, tmp_path) -> None:
@@ -113,3 +176,18 @@ def test_user_config_save_requests_backup(monkeypatch, tmp_path) -> None:
     assert calls == [1]
     store.delete_user_config(42)
     assert calls == [1, 1]
+
+
+def test_credentials_and_settings_writers_request_backup(monkeypatch, tmp_path) -> None:
+    from bot import advisor, mainframe, tradingview
+
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "data" / "bot.db"))
+    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    calls: list[int] = []
+    monkeypatch.setattr(cloud_store, "request_sync", lambda: calls.append(1))
+
+    tradingview.save_auth({"chart_url": "https://www.tradingview.com/chart/"})
+    tradingview.logout()
+    mainframe.save({"mode": "auto"})
+    advisor.save_memory({"core_profile": [], "notes": []})
+    assert len(calls) == 4

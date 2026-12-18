@@ -15,7 +15,7 @@ from typing import List
 
 log = logging.getLogger(__name__)
 REPORT: dict = {"data_dir": "", "writable": False, "seeded": [], "error": ""}
-SKIP_TOP = {"freebuff", "__pycache__"}  # never seeded: freebuff's login/home is machine-local
+SKIP_TOP = {"freebuff", "__pycache__", ".cloud_restore_marker"}  # never seeded: login/home and restore marker are machine-local
 
 
 def data_dir_from(storage_path: str) -> Path:

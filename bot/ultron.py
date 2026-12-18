@@ -75,6 +75,11 @@ def persona() -> str:
 
 def set_persona(name: str) -> None:
     _persona_file().write_text(name.strip().lower() + "\n", encoding="utf-8")
+    try:
+        from bot import cloud_store
+        cloud_store.request_sync()
+    except Exception:  # noqa: BLE001 - backup must never break settings
+        pass
 
 
 def active() -> bool:
