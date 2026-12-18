@@ -40,7 +40,8 @@ from bot import blocks as _blocks
 from types import SimpleNamespace as _NS
 from bot.brain import Brain
 from bot.desk_strategies import (
-    LIBRARY_MODES, RAPID_LEAD_MODES, RAPID_MODES, TRADER_LEAD_MODES, TRADER_MODES, get_strategy,
+    LIBRARY_MODES, MODE_TIMEFRAMES, RAPID_LEAD_MODES, RAPID_MODES, TRADER_LEAD_MODES,
+    TRADER_MODES, get_strategy,
 )
 from bot.models import SUPPORTED_STRATEGY_MODES
 from bot.brokers import BrokerApiError, create_broker_client, normalize_broker_name
@@ -84,31 +85,33 @@ BROKER_ALIASES = {
 }
 BOOL_TRUE_VALUES = {"1", "true", "yes", "y", "on"}
 BOOL_FALSE_VALUES = {"0", "false", "no", "n", "off"}
-TRAILING_PRESETS: dict[str, dict[str, float]] = {
+TRAILING_PRESETS: dict[str, dict[str, Any]] = {
     "cut_fast": {
-        "trailing_stop_points": 5.0,
-        "trailing_activation_points": 0.0,
-        "trailing_lock_in_points": 0.0,
-        "stop_loss_points": 8.0,
-        "take_profit_points": 15.0,
+        "trailing_mode": "atr", "trailing_value": 1.0,
+        "trailing_activation_mode": "r", "trailing_activation_value": 0.5,
+        "trailing_lock_mode": "r", "trailing_lock_value": 0.2,
+        "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
+        "trailing_lock_in_points": 0.0, "stop_loss_points": 0.0, "take_profit_points": 0.0,
     },
     "balanced": {
-        "trailing_stop_points": 8.0,
-        "trailing_activation_points": 0.0,
-        "trailing_lock_in_points": 1.0,
-        "stop_loss_points": 10.0,
-        "take_profit_points": 20.0,
+        "trailing_mode": "atr", "trailing_value": 1.5,
+        "trailing_activation_mode": "r", "trailing_activation_value": 1.0,
+        "trailing_lock_mode": "r", "trailing_lock_value": 0.0,
+        "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
+        "trailing_lock_in_points": 0.0, "stop_loss_points": 0.0, "take_profit_points": 0.0,
     },
     "runner": {
-        "trailing_stop_points": 15.0,
-        "trailing_activation_points": 0.0,
-        "trailing_lock_in_points": 1.5,
-        "stop_loss_points": 10.0,
-        "take_profit_points": 0.0,
+        "trailing_mode": "r", "trailing_value": 0.8,
+        "trailing_activation_mode": "r", "trailing_activation_value": 1.0,
+        "trailing_lock_mode": "r", "trailing_lock_value": 0.0,
+        "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
+        "trailing_lock_in_points": 0.0, "stop_loss_points": 0.0, "take_profit_points": 0.0,
     },
     "off": {
-        "trailing_stop_points": 0.0,
-        "trailing_activation_points": 0.0,
+        "trailing_mode": "points", "trailing_value": 0.0,
+        "trailing_activation_mode": "points", "trailing_activation_value": 0.0,
+        "trailing_lock_mode": "points", "trailing_lock_value": 0.0,
+        "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
         "trailing_lock_in_points": 0.0,
     },
 }
@@ -745,6 +748,12 @@ _DESK_PRESET_CONFIG: dict[str, dict[str, float | int | str]] = {
     "rapid_fx_vwap_fade": {"timeframe_seconds": 300, "cooldown_seconds": 300, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
     "rapid_rsi2_scalp": {"timeframe_seconds": 300, "cooldown_seconds": 300, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
     "rapid_zscore_scalp": {"timeframe_seconds": 300, "cooldown_seconds": 300, "max_trades": 200, "max_trades_per_day": 10, "loss_streak_pause": 4},
+    # all-day low-timeframe winners (2026-12-18): no session window, no day skip,
+    # R trailing 0.8R after +1R, no fixed target so winners can run.
+    "false_sweep_reversal": {"timeframe_seconds": 300, "cooldown_seconds": 0, "max_trades": 1000, "max_trades_per_day": 60, "loss_streak_pause": 0, "loss_streak_pause_minutes": 0, "trailing_mode": "r", "trailing_value": 0.8, "trailing_activation_mode": "r", "trailing_activation_value": 1.0},
+    "ifvg_inversion": {"timeframe_seconds": 300, "cooldown_seconds": 0, "max_trades": 1000, "max_trades_per_day": 100, "loss_streak_pause": 0, "loss_streak_pause_minutes": 0, "trailing_mode": "r", "trailing_value": 0.8, "trailing_activation_mode": "r", "trailing_activation_value": 1.0},
+    "iob_inversion": {"timeframe_seconds": 300, "cooldown_seconds": 0, "max_trades": 1000, "max_trades_per_day": 80, "loss_streak_pause": 0, "loss_streak_pause_minutes": 0, "trailing_mode": "r", "trailing_value": 0.8, "trailing_activation_mode": "r", "trailing_activation_value": 1.0},
+    "ny_orb_1m_trail": {"timeframe_seconds": 60, "cooldown_seconds": 60, "max_trades": 100, "max_trades_per_day": 1, "loss_streak_pause": 0, "loss_streak_pause_minutes": 0, "trailing_mode": "r", "trailing_value": 0.8, "trailing_activation_mode": "r", "trailing_activation_value": 1.0},
 }
 for _desk_mode, _desk_cfg in _DESK_PRESET_CONFIG.items():
     _preset: dict[str, float | int | bool | str] = {
@@ -757,14 +766,27 @@ for _desk_mode, _desk_cfg in _DESK_PRESET_CONFIG.items():
         "stop_loss_points": 0.0, "take_profit_points": 0.0,
         "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
         "trailing_lock_in_points": 0.0,
-        "max_trades_per_day": int(_desk_cfg.get("max_trades_per_day", 2)),
-        "loss_streak_pause": int(_desk_cfg.get("loss_streak_pause", 2)),
-        "loss_streak_pause_minutes": 0,
+        # Every desk/trader/rapid preset gets trailing by default. ATR trail
+        # after +1R unless the mode overrides it (R-based 0.8R after +1R).
+        "trailing_mode": str(_desk_cfg.get("trailing_mode", "atr")),
+        "trailing_value": float(_desk_cfg.get("trailing_value", 1.5)),
+        "trailing_activation_mode": str(_desk_cfg.get("trailing_activation_mode", "r")),
+        "trailing_activation_value": float(_desk_cfg.get("trailing_activation_value", 1.0)),
+        "trailing_lock_mode": str(_desk_cfg.get("trailing_lock_mode", "r")),
+        "trailing_lock_value": float(_desk_cfg.get("trailing_lock_value", 0.0)),
+        "max_trades_per_day": int(_desk_cfg.get("max_trades_per_day", 8)),
+        "loss_streak_pause": int(_desk_cfg.get("loss_streak_pause", 0)),
+        "loss_streak_pause_minutes": int(_desk_cfg.get("loss_streak_pause_minutes", 0)),
     }
     for _k in ("orb_range_min", "orb_start_utc_min", "asset_class"):
         if _k in _desk_cfg:
             _preset[_k] = _desk_cfg[_k]
     STRATEGY_PRESETS[_desk_mode] = _preset
+# One bar size per mode for presets, single engine and AllOut (researched bars).
+for _pn, _p in STRATEGY_PRESETS.items():
+    _pm = str(_p.get("strategy_mode", _pn))
+    if _pm in MODE_TIMEFRAMES:
+        _p["timeframe_seconds"] = int(MODE_TIMEFRAMES[_pm])
 # Presets set the setup, entries, stops and targets only. The owner sets the
 # risk amount with /risk; no preset may override risk or daily money limits.
 _PRESET_RISK_KEYS = (
@@ -1007,9 +1029,17 @@ _DESK_MODE_NAMES = {
     "ntg_50ema_trend": "📈 NTG Academy 50 EMA Trend",
     "jakeryann_range_reversion": "↩️ Jake Ryan Range Reversion",
     "andre_diaz_imbalance": "⚡ Andre Diaz 1H/4H Imbalance",
+    "false_sweep_reversal": "🔪 All-Day False Sweep Reversal (5m)",
+    "ifvg_inversion": "🔄 All-Day Inverse FVG Retest (5m)",
+    "iob_inversion": "🧱 All-Day Inverse Order Block Retest (5m)",
+    "ny_orb_1m_trail": "📐 NY Opening Range Breakout 1m + Trail",
 }
 STRATEGY_MODE_NAMES.update(_DESK_MODE_NAMES)
 STRATEGY_MODE_ALIASES.update({
+    "sweep": "false_sweep_reversal", "false_sweep": "false_sweep_reversal",
+    "ifvg": "ifvg_inversion", "inverse_fvg": "ifvg_inversion",
+    "iob": "iob_inversion", "inverse_ob": "iob_inversion",
+    "orb1m": "ny_orb_1m_trail", "ny_orb_1m": "ny_orb_1m_trail",
     "orb15": "orb15_breakout", "orb5": "orb5_first_candle",
     "ema_stack": "ema_stack_atr_trail", "bollinger5": "bollinger_5m_reversion",
     "asia_sweep": "asia_range_sweep", "silver_bullet": "silver_bullet_fvg",
@@ -1884,7 +1914,10 @@ class TelegramTradingBot:
                 return
             if sub == "library":
                 rows = await asyncio.to_thread(desk.library_cards)
-                lines = ["🗂 <b>Quant Desk library</b>"]
+                lines = ["🗂 <b>Quant Desk library</b>",
+                         "Code of Honor: <code>ronin_fvg_reclaim</code>, <code>ronin_range_choch</code>, "
+                         "<code>ronin_range_choch_fast</code>, <code>ronin_range_choch_slow</code>, "
+                         "<code>ronin_range_choch_tight</code>"]
                 for r in (rows or [])[:20]:
                     lines.append(f"• <code>{_esc(r.get('card_id', ''))}</code> <b>{_esc(r.get('title', ''))}</b> — "
                                  f"<code>{_esc(r.get('name', ''))}</code> · trades {r.get('trades', 0)} · PF {r.get('profit_factor', 0)}")
@@ -2050,7 +2083,7 @@ class TelegramTradingBot:
             [
                 [InlineKeyboardButton("⚡ AllOut · all strategies, fires on active account", callback_data="allout:menu")],
                 [InlineKeyboardButton("🎯 Trader Models (Powell, PB, Aval, NTG, ...)", callback_data="menu:traders")],
-                [InlineKeyboardButton("📚 Public Strategy Library (20 modes)", callback_data="menu:library")],
+                [InlineKeyboardButton(f"📚 Public Strategy Library ({len(LIBRARY_MODES)} modes)", callback_data="menu:library")],
                 [InlineKeyboardButton("⚡ Rapid Setups (5, 5m/15m, below 2.5 gate)", callback_data="menu:rapid")],
                 [
                     InlineKeyboardButton("⚡ EURUSD Quick", callback_data="stratquick:fx_eurusd"),
@@ -2143,7 +2176,7 @@ class TelegramTradingBot:
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Slow (13)", callback_data="preset:ronin_range_choch_slow")],
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Tight (0 buffer)", callback_data="preset:ronin_range_choch_tight")],
                 [InlineKeyboardButton("🎯 Trader Models (13)", callback_data="menu:traders")],
-                [InlineKeyboardButton("📚 Public Library (20 modes)", callback_data="menu:library")],
+                [InlineKeyboardButton(f"📚 Public Library ({len(LIBRARY_MODES)} modes)", callback_data="menu:library")],
                 [InlineKeyboardButton("⚡ Rapid Setups (5, 5m/15m, below 2.5 gate)", callback_data="menu:rapid")],
                 [InlineKeyboardButton("🧠 More: Premium Setups", callback_data="menu:setups")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")],
@@ -2161,7 +2194,7 @@ class TelegramTradingBot:
             [InlineKeyboardButton(TelegramTradingBot._trader_label(m), callback_data=f"preset:{m}")]
             for m in TRADER_MODES
         ]
-        rows.append([InlineKeyboardButton("📚 Public Library (20 modes)", callback_data="menu:library")])
+        rows.append([InlineKeyboardButton(f"📚 Public Library ({len(LIBRARY_MODES)} modes)", callback_data="menu:library")])
         rows.append([InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")])
         return InlineKeyboardMarkup(rows)
 
@@ -2190,7 +2223,7 @@ class TelegramTradingBot:
     @staticmethod
     def _library_menu_text() -> str:
         return (
-            "📚 Public Strategy Library (20 live modes)\n"
+            f"📚 Public Strategy Library ({len(LIBRARY_MODES)} live modes)\n"
             "Each mode comes from a public strategy and was backtested on tlbot cached data. "
             "The preset sets setup, entry, stop and target only. You set risk with /risk.\n\n"
             "Tap a mode to apply. Trader models are also under 🎯 Trader Models."
@@ -2270,7 +2303,7 @@ class TelegramTradingBot:
             [
                 [InlineKeyboardButton("⚡ AllOut", callback_data="allout:menu")],
                 [InlineKeyboardButton("🎯 Trader Models (Powell, PB, Aval, NTG, ...)", callback_data="menu:traders")],
-                [InlineKeyboardButton("📚 Public Strategy Library (20 modes)", callback_data="menu:library")],
+                [InlineKeyboardButton(f"📚 Public Strategy Library ({len(LIBRARY_MODES)} modes)", callback_data="menu:library")],
                 [InlineKeyboardButton("⚡ Rapid Setups (5, 5m/15m, below 2.5 gate)", callback_data="menu:rapid")],
                 [InlineKeyboardButton("🔱 FVG Sweep Reclaim", callback_data="preset:ronin_fvg_reclaim")],
                 [InlineKeyboardButton("🔱 Range Sweep CHoCH", callback_data="preset:ronin_range_choch")],
@@ -2612,6 +2645,12 @@ class TelegramTradingBot:
                 0.0,
                 float(preset["trailing_lock_in_points"]),
             )
+        for _mode_key in ("trailing_mode", "trailing_activation_mode", "trailing_lock_mode"):
+            if _mode_key in preset:
+                setattr(strategy, _mode_key, str(preset[_mode_key]))
+        for _val_key in ("trailing_value", "trailing_activation_value", "trailing_lock_value"):
+            if _val_key in preset:
+                setattr(strategy, _val_key, max(0.0, float(preset[_val_key])))
         for key in ("max_trades_per_day", "loss_streak_pause", "loss_streak_pause_minutes"):
             if key in preset:
                 setattr(strategy, key, max(0, int(preset[key])))
@@ -2631,8 +2670,8 @@ class TelegramTradingBot:
             strategy.asset_class = str(preset["asset_class"])
 
     @staticmethod
-    def _apply_trailing_preset(strategy: Any, preset: dict[str, float]) -> None:
-        strategy.trailing_stop_points = max(0.0, float(preset["trailing_stop_points"]))
+    def _apply_trailing_preset(strategy: Any, preset: dict[str, Any]) -> None:
+        strategy.trailing_stop_points = max(0.0, float(preset.get("trailing_stop_points", 0.0)))
         strategy.trailing_activation_points = max(
             0.0,
             float(preset.get("trailing_activation_points", 0.0)),
@@ -2641,10 +2680,43 @@ class TelegramTradingBot:
             0.0,
             float(preset.get("trailing_lock_in_points", 0.0)),
         )
+        for _mode_key in ("trailing_mode", "trailing_activation_mode", "trailing_lock_mode"):
+            if _mode_key in preset:
+                setattr(strategy, _mode_key, str(preset[_mode_key]))
+        for _val_key in ("trailing_value", "trailing_activation_value", "trailing_lock_value"):
+            if _val_key in preset:
+                setattr(strategy, _val_key, max(0.0, float(preset[_val_key])))
         if "stop_loss_points" in preset:
             strategy.stop_loss_points = max(0.0, float(preset["stop_loss_points"]))
         if "take_profit_points" in preset:
             strategy.take_profit_points = max(0.0, float(preset["take_profit_points"]))
+
+    @staticmethod
+    def _trail_unit_text(mode: Any, value: Any, legacy_points: Any) -> str:
+        kind = str(mode or "points").lower()
+        val = float(value or 0.0)
+        if kind == "points" and val <= 0:
+            val = float(legacy_points or 0.0)
+        if val <= 0:
+            return "off"
+        suffix = {"atr": " ATR", "r": "R", "percent": "%"}.get(kind, " pts")
+        return f"{val:g}{suffix}"
+
+    @staticmethod
+    def _trailing_brief(strategy: Any) -> str:
+        trail = TelegramTradingBot._trail_unit_text(
+            getattr(strategy, "trailing_mode", "points"),
+            getattr(strategy, "trailing_value", 0.0),
+            getattr(strategy, "trailing_stop_points", 0.0))
+        act = TelegramTradingBot._trail_unit_text(
+            getattr(strategy, "trailing_activation_mode", "points"),
+            getattr(strategy, "trailing_activation_value", 0.0),
+            getattr(strategy, "trailing_activation_points", 0.0))
+        lock = TelegramTradingBot._trail_unit_text(
+            getattr(strategy, "trailing_lock_mode", "points"),
+            getattr(strategy, "trailing_lock_value", 0.0),
+            getattr(strategy, "trailing_lock_in_points", 0.0))
+        return f"Trail {trail} · act {act} · lock {lock}"
 
     @staticmethod
     def _strategy_brief(strategy: Any) -> str:
@@ -2655,9 +2727,7 @@ class TelegramTradingBot:
             f"TF {strategy.timeframe_seconds}s\n"
             f"⚖️ Risk: {strategy.min_risk_percent:.1f}-{strategy.max_risk_percent:.1f}%\n"
             f"🛡 SL {strategy.stop_loss_points:.1f}pts  ·  TP {strategy.take_profit_points:.1f}pts\n"
-            f"🔁 Trail {strategy.trailing_stop_points:.1f}pts "
-            f"(act {strategy.trailing_activation_points:.1f} / "
-            f"lock {strategy.trailing_lock_in_points:.1f})"
+            f"🔁 {TelegramTradingBot._trailing_brief(strategy)}"
         )
 
     def _fetch_selected_account_balance(self, config: UserConfig) -> float | None:
@@ -2970,7 +3040,7 @@ class TelegramTradingBot:
             "<code>/risk daily usd 100|pct 3|auto|off</code> - per-trade + daily loss off live equity\n"
             "<code>/risk</code> - per-trade risk, daily loss stop, max trades, cooldown\n"
             "<code>/settargets &lt;slPoints&gt; &lt;tpPoints&gt;</code>\n"
-            "<code>/settrailing &lt;trailPoints&gt; [activationPoints] [lockInPoints]</code>\n"
+            "<code>/settrailing &lt;trail&gt; [activation] [lock-in]</code> (points, %, atr, r)\n"
             "<code>/settrailpreset &lt;cut_fast|balanced|runner|off&gt;</code>\n"
             "<code>/setlevels call=5400 put=5200 flip=5300 ivhi=5450 ivlo=5180</code> - GEX / IV levels (<code>/setlevels clear</code> to reset)\n\n"
             "📺 <b>TradingView charts</b>\n"
@@ -4102,54 +4172,89 @@ class TelegramTradingBot:
             "These now override the strategy's own levels (0 = strategy chooses)."
         )
 
+    @staticmethod
+    def _parse_trail_token(token: str) -> tuple[str, float]:
+        """Parse '8', '0.5%', '1.5atr', '1r', 'atr:1.5', 'r:1', 'pct:0.5'."""
+        raw = str(token).strip().lower().replace(" ", "")
+        if not raw:
+            raise ValueError("empty")
+        if raw in {"off", "none", "0", "0.0"}:
+            return "points", 0.0
+        mode = "points"
+        number = raw
+        for prefix, kind in (("atr:", "atr"), ("r:", "r"), ("risk:", "r"),
+                             ("pct:", "percent"), ("%:", "percent"),
+                             ("percent:", "percent"), ("pts:", "points"),
+                             ("points:", "points")):
+            if raw.startswith(prefix):
+                mode = kind
+                number = raw[len(prefix):]
+                break
+        else:
+            for suffix, kind in (("atr", "atr"), ("risk", "r"), ("r", "r"),
+                                 ("%", "percent"), ("pct", "percent"),
+                                 ("pts", "points"), ("pt", "points")):
+                if raw.endswith(suffix) and len(raw) > len(suffix):
+                    mode = kind
+                    number = raw[:-len(suffix)]
+                    break
+        value = float(number)
+        if value < 0 or not math.isfinite(value):
+            raise ValueError("negative")
+        return mode, value
+
     async def _settrailing(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if len(context.args) not in {1, 2, 3}:
+        if not 1 <= len(context.args) <= 3:
             await update.message.reply_text(
-                "Usage: /settrailing <trailPoints> [activationPoints] [lockInPoints]\n"
+                "Usage: /settrailing <trail> [activation] [lock-in]\n"
+                "Each value can be points (plain number), percent (%), ATR (atr) or R multiple (r).\n"
                 "Examples:\n"
-                "  /settrailing 8\n"
-                "  /settrailing 8 0 1\n"
-                "Use /settrailing 0 to disable."
+                "  /settrailing 0.5%\n"
+                "  /settrailing 1.5atr 1r\n"
+                "  /settrailing r:0.8 r:1\n"
+                "  /settrailing 8 0 1   (legacy points)\n"
+                "Use /settrailing 0 or /settrailing off to disable."
             )
             return
 
         try:
-            trail_pts = float(context.args[0])
-            act_pts = (
-                float(context.args[1])
-                if len(context.args) > 1
-                else None
-            )
-            lock_pts = (
-                float(context.args[2])
-                if len(context.args) > 2
-                else None
-            )
+            trail_mode, trail_val = self._parse_trail_token(context.args[0])
+            act = self._parse_trail_token(context.args[1]) if len(context.args) > 1 else None
+            lock = self._parse_trail_token(context.args[2]) if len(context.args) > 2 else None
         except ValueError:
-            await update.message.reply_text("Values must be numeric, e.g. /settrailing 8 0 1")
-            return
-        if trail_pts < 0 or (act_pts is not None and act_pts < 0) or (
-            lock_pts is not None and lock_pts < 0
-        ):
-            await update.message.reply_text("Trailing values must be >= 0.")
+            await update.message.reply_text(
+                "Values must be numbers with optional unit, e.g. /settrailing 1.5atr 1r or /settrailing 0.5%"
+            )
             return
 
         user_id = update.effective_user.id
         config = self._get_or_create_config(user_id)
-        config.strategy.trailing_stop_points = trail_pts
-        if act_pts is not None:
-            config.strategy.trailing_activation_points = act_pts
-        if lock_pts is not None:
-            config.strategy.trailing_lock_in_points = lock_pts
+        st = config.strategy
+        disabled = trail_val <= 0
+        st.trailing_mode = trail_mode
+        st.trailing_value = trail_val
+        if trail_mode == "points":
+            st.trailing_stop_points = trail_val
+        if act is not None:
+            st.trailing_activation_mode, st.trailing_activation_value = act
+            if act[0] == "points":
+                st.trailing_activation_points = act[1]
+        elif disabled:
+            st.trailing_activation_mode, st.trailing_activation_value = "points", 0.0
+        if lock is not None:
+            st.trailing_lock_mode, st.trailing_lock_value = lock
+            if lock[0] == "points":
+                st.trailing_lock_in_points = lock[1]
+        elif disabled:
+            st.trailing_lock_mode, st.trailing_lock_value = "points", 0.0
         self._store.save_user_config(user_id, config)
 
-        if trail_pts == 0:
+        if disabled:
             await update.message.reply_text("Trailing stop disabled (static SL/TP still active).")
         else:
             await update.message.reply_text(
-                f"Trailing set: trail={config.strategy.trailing_stop_points:.1f}pts "
-                f"activation={config.strategy.trailing_activation_points:.1f}pts "
-                f"lock={config.strategy.trailing_lock_in_points:.1f}pts."
+                f"Trailing set: {self._trailing_brief(st)}.\n"
+                "Three entries per leg: trail, activation, lock-in. Works on every mode."
             )
 
     async def _settrailpreset(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -4345,9 +4450,9 @@ class TelegramTradingBot:
             "🛡 <b>Exits</b>",
             row("Stop loss", f"{st.stop_loss_points:.1f} pts" if st.stop_loss_points > 0 else "strategy stop"),
             row("Take profit", f"{st.take_profit_points:.1f} pts" if st.take_profit_points > 0 else "strategy target"),
-            row("Trailing stop", f"{st.trailing_stop_points:.1f} pts"),
-            row("Trail activation", f"{st.trailing_activation_points:.1f} pts"),
-            row("Trail lock-in", f"{st.trailing_lock_in_points:.1f} pts"),
+            row("Trailing stop", self._trail_unit_text(st.trailing_mode, st.trailing_value, st.trailing_stop_points)),
+            row("Trail activation", self._trail_unit_text(st.trailing_activation_mode, st.trailing_activation_value, st.trailing_activation_points)),
+            row("Trail lock-in", self._trail_unit_text(st.trailing_lock_mode, st.trailing_lock_value, st.trailing_lock_in_points)),
         ]
         if detailed:
             extra: list[str] = []
@@ -4628,7 +4733,7 @@ class TelegramTradingBot:
                 "A preset sets setup, entry, stop and target only. You set risk with /risk.\n\n"
                 "🎯 Trader Models - PowellTrades, PB Trading, Blake, AvalTrades, MentFX, "
                 "NTG Academy, Doyle Exchange, Jake Ryan, Andre Diaz (13)\n"
-                "📚 Public Library - 20 backtested modes (ORB, Silver Bullet, Turtle Soup, MACD, VWAP, ...)\n"
+                f"📚 Public Library - {len(LIBRARY_MODES)} backtested modes (all-day sweep/iFVG/iOB, ORB, Silver Bullet, Turtle Soup, MACD, VWAP, ...)\n"
                 "🔱 Code of Honor - Ronin FVG Sweep Reclaim and Range Sweep CHoCH (4 variants)\n"
                 "⚡ AllOut - scans every strategy x market x timeframe\n\n"
                 "Tap a button below.",
@@ -5006,7 +5111,7 @@ class TelegramTradingBot:
             else:
                 await self._send_menu_message(
                     update,
-                    f"Trailing stop set to {config.strategy.trailing_stop_points:.1f}pts.",
+                    f"Trailing stop set: {self._trailing_brief(config.strategy)}.",
                     reply_markup=self._strategy_menu_markup(),
                 )
             return

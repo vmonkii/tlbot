@@ -113,6 +113,15 @@ class StrategySettings:
     trailing_stop_points: float = 0.0
     trailing_activation_points: float = 0.0
     trailing_lock_in_points: float = 1.0
+    # Trailing units: points (legacy, asset-class scaled), percent, atr, r.
+    # Each leg is resolved on its own; when mode is points and value <= 0 the
+    # legacy *_points fields above are used.
+    trailing_mode: str = "points"
+    trailing_value: float = 0.0
+    trailing_activation_mode: str = "points"
+    trailing_activation_value: float = 0.0
+    trailing_lock_mode: str = "points"
+    trailing_lock_value: float = 0.0
     poll_interval_seconds: float = 0.2
     # New: asset class hint (crypto/fx/indices/metals/energy/futures).
     asset_class: str = "futures"
@@ -202,6 +211,12 @@ class StrategySettings:
             trailing_stop_points=float(raw.get("trailing_stop_points", raw.get("trailing_stop_percent", 0.0))),
             trailing_activation_points=float(raw.get("trailing_activation_points", raw.get("trailing_activation_percent", 0.0))),
             trailing_lock_in_points=float(raw.get("trailing_lock_in_points", raw.get("trailing_lock_in_percent", 1.0))),
+            trailing_mode=str(raw.get("trailing_mode", "points")).lower() or "points",
+            trailing_value=float(raw.get("trailing_value", 0.0)),
+            trailing_activation_mode=str(raw.get("trailing_activation_mode", "points")).lower() or "points",
+            trailing_activation_value=float(raw.get("trailing_activation_value", 0.0)),
+            trailing_lock_mode=str(raw.get("trailing_lock_mode", "points")).lower() or "points",
+            trailing_lock_value=float(raw.get("trailing_lock_value", 0.0)),
             poll_interval_seconds=float(raw.get("poll_interval_seconds", 0.2)),
             asset_class=str(raw.get("asset_class", "futures")).lower() or "futures",
             swing_lookback=int(raw.get("swing_lookback", 20)),

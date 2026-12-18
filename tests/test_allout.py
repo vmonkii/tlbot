@@ -23,9 +23,10 @@ def test_allout_rapid_style_runs_tested_timeframes_and_seeds_them(monkeypatch):
     settings = {'exec': 'paper', 'style': 'rapid', 'scope': 'all'}
     plan = resolve_execution(config, settings)
     scanner = AllOutScanner(1, config, Brain("/tmp/test_allout_rapid.db"), settings, plan=plan)
-    assert scanner.modes == ('rapid_orb_ny', 'rapid_vwap_reversion', 'rapid_fx_vwap_fade',
-                             'rapid_rsi2_scalp', 'rapid_zscore_scalp')
-    assert scanner.tfs == [300, 900]
+    assert scanner.modes == ('false_sweep_reversal', 'ifvg_inversion', 'iob_inversion',
+                             'ny_orb_1m_trail', 'rapid_orb_ny', 'rapid_vwap_reversion',
+                             'rapid_fx_vwap_fade', 'rapid_rsi2_scalp', 'rapid_zscore_scalp')
+    assert scanner.tfs == [60, 300, 900]
     symbol = next(iter(scanner.markets))
     monkeypatch.setattr(tradingview, "history_closes", lambda *a, **k: [100.0] * 120)
     asyncio.run(scanner._seed_public(symbol, 100.0))

@@ -25,7 +25,7 @@ from bot.brokers import BrokerApiError, create_broker_client, normalize_broker_n
 from bot.costs import round_trip_cost_price
 from bot.instruments import ALL_INSTRUMENTS, find_instrument, futures_root, symbol_for_broker
 from bot.levels import fetch_levels, resolve_source
-from bot.desk_strategies import RAPID_TIMEFRAMES
+from bot.desk_strategies import MODE_TIMEFRAMES, RAPID_TIMEFRAMES
 from bot.models import ALWAYS_IN_MODES, SUPPORTED_STRATEGY_MODES, UserConfig
 from bot.strategy import ScalpStrategy, StrategySignal
 
@@ -35,6 +35,7 @@ MODES = tuple(sorted(SUPPORTED_STRATEGY_MODES))
 # scanner used to arm 30 slow modes and almost none of them could fire on a
 # live tick stream, which is why AllOut sat idle.
 RAPID_MODES = tuple(m for m in (
+    'false_sweep_reversal', 'ifvg_inversion', 'iob_inversion', 'ny_orb_1m_trail',
     'rapid_orb_ny', 'rapid_vwap_reversion', 'rapid_fx_vwap_fade', 'rapid_rsi2_scalp',
     'rapid_zscore_scalp',
     'rapid_trend_flip', 'rapid_fire_sar', 'rapid_fire_pullback',
@@ -334,17 +335,20 @@ class AllOutScanner:
         self._stop_sync_ts = 0.0
         self._fee_blocked_at: dict[str, float] = {}
         user_tfs = {int(x) for x in settings.get('timeframes', [5, 15, 30, 60])}
-        research_tfs = {RAPID_TIMEFRAMES[m] for m in self.modes if m in RAPID_TIMEFRAMES}
-        # Style rapid, hand-picked rapid setups, or a single rapid strategy always
-        # scan their tested 5m/15m bars, even if the saved /allout tf is seconds.
+        research_tfs = {MODE_TIMEFRAMES[m] for m in self.modes if m in MODE_TIMEFRAMES}
+        # Every mode runs on its tested bar size (5m/15m/1m), not on the old
+        # 5s-60s sampler timeout. This also lets AllOut seed real public bars
+        # immediately instead of waiting hours for 220 live bars.
         rapid_only = (self.style == 'rapid'
-                      or (bool(picks) and set(picks) <= set(RAPID_TIMEFRAMES)))
+                      or (bool(picks) and set(picks) <= set(MODE_TIMEFRAMES)))
         explicit_rapid = (bool(picks)
                           or (self.scope not in {'all', 'strategies'} and bool(research_tfs)))
-        if rapid_only:
+        if rapid_only and research_tfs:
             self.tfs = sorted(research_tfs)
-        elif explicit_rapid:
-            self.tfs = sorted(user_tfs | research_tfs)
+        elif explicit_rapid and research_tfs:
+            self.tfs = sorted(research_tfs)
+        elif research_tfs:
+            self.tfs = sorted(research_tfs)
         else:
             self.tfs = sorted(user_tfs)
         if not 1 <= len(self.tfs) <= 10 or not all(1 <= x <= 86400 for x in self.tfs):
@@ -395,17 +399,25 @@ class AllOutScanner:
         self.running = False
         self._reset_day(self._started)
 
-    def _trail_rules(self, symbol: str, price: float) -> tuple[float, float, float] | None:
-        """/settrailing <trail> [activation] [lock-in] as price distances, or None if unset (0)."""
-        from bot.engine import _points_to_price_distance as _p2d
+    def _trail_rules(self, symbol: str, price: float, *, stop_price: float | None = None,
+                     atr: float | None = None) -> tuple[float, float, float] | None:
+        """Resolve /settrailing or preset trailing in points/percent/ATR/R units."""
         base = self.config.strategy
-        tpts = float(getattr(base, 'trailing_stop_points', 0.0) or 0.0)
-        if not (math.isfinite(tpts) and tpts > 0):
+        try:
+            from bot.trailing import resolve_trailing
+            trail, act, lock = resolve_trailing(
+                base, symbol=symbol, entry_price=price, stop_price=stop_price, atr=atr)
+        except Exception:  # noqa: BLE001 - keep the exit loop alive
+            from bot.engine import _points_to_price_distance as _p2d
+            tpts = float(getattr(base, 'trailing_stop_points', 0.0) or 0.0)
+            if not (math.isfinite(tpts) and tpts > 0):
+                return None
+            trail = _p2d(tpts, symbol=symbol, reference_price=price)
+            act = _p2d(float(getattr(base, 'trailing_activation_points', 0.0) or 0.0), symbol=symbol, reference_price=price)
+            lock = _p2d(float(getattr(base, 'trailing_lock_in_points', 0.0) or 0.0), symbol=symbol, reference_price=price)
+        if not (math.isfinite(trail) and trail > 0):
             return None
-        def d(points: float) -> float:
-            return _p2d(max(0.0, float(points or 0.0)), symbol=symbol, reference_price=price)
-        return (d(tpts), d(getattr(base, 'trailing_activation_points', 0.0)),
-                d(getattr(base, 'trailing_lock_in_points', 0.0)))
+        return max(0.0, trail), max(0.0, act), max(0.0, lock)
 
     @property
     def trail_enabled(self) -> bool:
@@ -657,7 +669,7 @@ class AllOutScanner:
             except Exception:
                 pass
         for p in list(self.positions.values()):     # /settrailing applies to trades already open
-            rules = self._trail_rules(p.symbol, p.best or p.entry)
+            rules = self._trail_rules(p.symbol, p.best or p.entry, stop_price=p.stop)
             if rules and self.trail_enabled:
                 p.trail, p.activate, p.lock = rules
         after = (getattr(cur, 'risk_mode', ''), getattr(cur, 'risk_value', 0.0))
@@ -1208,11 +1220,16 @@ class AllOutScanner:
             else:
                 engine.update_settings(st)
             # Research rapid setups run only on the bar size they were tested on.
-            modes_tf = tuple(m for m in self.modes if RAPID_TIMEFRAMES.get(m, tf) == tf)
+            modes_tf = tuple(m for m in self.modes if MODE_TIMEFRAMES.get(m, tf) == tf)
             signals = (engine.update_modes(price, modes_tf, event_timestamp=now, once_per_bucket=True)
                        if modes_tf else {})
             has_levels = any(getattr(st, k) > 0 for k in LEVEL_MAP)
             if holding:
+                if p is not None:
+                    for _m, _s in signals.items():
+                        if getattr(_s, 'exit_now', False) and (not p.mode or _m == p.mode):
+                            await self._close(p, price, now, 'time_exit', None)
+                            break
                 continue        # bar recorded; nothing can be entered on this market
             hit = [(tf, m, s, has_levels) for m, s in signals.items() if s.entry_signal]
             if hit:
@@ -1295,9 +1312,17 @@ class AllOutScanner:
                     blocked += 1
                     continue
                 stop, target = levels
-                rules = self._trail_rules(symbol, price) if self.trail_enabled else None
-                if rules:      # setup's own SL/TP stay; trailing follows YOUR /settrailing rules
+                tp_points = float(getattr(base, 'take_profit_points', 0.0) or 0.0)
+                if getattr(s, 'trail_only', False) and tp_points <= 0:
+                    target = None          # trailing-only exit; let the winner run
+                rules = (self._trail_rules(symbol, price, stop_price=stop, atr=getattr(s, 'atr', None))
+                         if self.trail_enabled else None)
+                if rules:      # /settrailing or preset trailing rules
                     trail, act, lock = rules
+                elif getattr(s, 'trail_distance', None) and float(s.trail_distance) > 0:
+                    trail = float(s.trail_distance)
+                    act = max(0.0, float(getattr(s, 'trail_activation', 0.0) or 0.0))
+                    lock = max(0.0, float(getattr(s, 'trail_lock_in', 0.0) or 0.0))
             score, mult, reason = self.brain.paper_rank(self.uid, symbol, mode, tf, time.gmtime(now).tm_hour,
                                                         'real' if self.plan.real else True)
             if score is None:  # learned stats never block a trade; rank it last
@@ -1491,8 +1516,12 @@ class AllOutScanner:
             except TypeError:
                 continue
             except Exception:
+                await self._seed_public(symbol, price)
+                self._seeded.add(symbol)
                 return
         if series is None:
+            await self._seed_public(symbol, price)
+            self._seeded.add(symbol)
             return
         closes: list[float] = []
         for row in series or []:
@@ -1505,8 +1534,11 @@ class AllOutScanner:
                 continue
             if math.isfinite(value) and value > 0:
                 closes.append(value)
-        if len(closes) < 2:
+        if len(closes) < 220:
+            # Broker candles are short or missing: use public bars so every
+            # mode is warm on the first scan instead of arming for hours.
             await self._seed_public(symbol, price)
+            self._seeded.add(symbol)
             return
         window = closes[-max(200, self._max_mode_bars()):]
         for tf in self.tfs:
@@ -1519,16 +1551,14 @@ class AllOutScanner:
         self._seeded.add(symbol)
 
     async def _seed_public(self, symbol: str, price: float = 0.0) -> None:
-        """Warm rapid research modes on their tested 5m/15m bars from public data."""
-        rapid_tfs = sorted({RAPID_TIMEFRAMES[m] for m in self.modes
-                            if m in RAPID_TIMEFRAMES and RAPID_TIMEFRAMES[m] in self.tfs})
-        for tf in rapid_tfs:
+        """Warm every scanned timeframe from real public candles (1m/5m/15m/30m/1h)."""
+        intervals = {60: '1', 300: '5', 900: '15', 1800: '30', 3600: '60'}
+        seed_tfs = sorted(tf for tf in self.tfs if tf in intervals)
+        for tf in seed_tfs:
             engine = self._engines.get((symbol, tf))
-            if engine is not None and engine.bars_ready() >= 2:
+            if engine is not None and engine.bars_ready() >= 220:
                 continue
-            interval = {300: '5', 900: '15'}.get(tf)
-            if interval is None:
-                continue
+            interval = intervals[tf]
             try:
                 from bot.tradingview import history_closes
                 closes = await asyncio.to_thread(history_closes, symbol, interval, 260)

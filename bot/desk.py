@@ -1000,7 +1000,7 @@ def brief() -> str:
         if not b.get("ok"):
             return ""
         counts = b.get("counts", {})
-        lib = ", ".join(f"{r['title']} ({r['name']})" for r in b.get("library", [])[:20]) or "none"
+        lib = ", ".join(f"{r['title']} ({r['name']})" for r in b.get("library", [])[:40]) or "none"
         open_cards = [c for c in b.get("cards", []) if c["stage"] not in ("library", "parked", "retired")]
         open_txt = "; ".join(f"{c['id']} {c['title']} [{c['location']}]" for c in open_cards[:8]) or "none"
         activity = b.get("activity", [])
@@ -1051,7 +1051,7 @@ def status_text() -> str:
     lib = b.get("library", [])
     if lib:
         lines.append("Library:")
-        for r in lib[:20]:
+        for r in lib[:40]:
             lines.append(f"• <code>{_esc(r['name'])}</code> — {_esc(r['title'])}")
     open_cards = [x for x in b.get("cards", []) if x["stage"] not in ("library", "parked", "retired")]
     if open_cards:

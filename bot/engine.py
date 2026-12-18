@@ -12,7 +12,7 @@ from typing import Any, Callable
 from bot.indicators import structure_stop
 from bot.sizing import size_for_risk
 from bot.brain import Brain, is_paper_config
-from bot.desk_strategies import RAPID_TIMEFRAMES
+from bot.desk_strategies import MODE_TIMEFRAMES, RAPID_TIMEFRAMES
 from bot.brokers import BrokerApiError, BrokerClient, create_broker_client, normalize_broker_name
 from bot.costs import round_trip_cost_money, round_trip_cost_price
 from bot.instruments import find_instrument
@@ -292,7 +292,12 @@ class UserTradingEngine:
         trail_pts_cfg = max(0.0, float(strategy.trailing_stop_points))
         sl_dist = _points_to_price_distance(sl_pts_cfg, symbol=symbol, reference_price=entry)
         tp_dist = _points_to_price_distance(tp_pts_cfg, symbol=symbol, reference_price=entry)
-        trail_dist = _points_to_price_distance(trail_pts_cfg, symbol=symbol, reference_price=entry)
+        try:
+            from bot.trailing import resolve_trailing
+            trail_dist, _act, _lock = resolve_trailing(
+                strategy, symbol=symbol, entry_price=entry, stop_price=self._model_sl)
+        except Exception:  # noqa: BLE001
+            trail_dist = _points_to_price_distance(trail_pts_cfg, symbol=symbol, reference_price=entry)
 
         # Match the auto-defaults applied in _handle_position so what we display
         # matches what actually triggers exits on crypto/FX/etc.
@@ -660,13 +665,16 @@ class UserTradingEngine:
             sl_dist = entry * 0.004 * tf_scale
 
         # ---------- Take profit ----------
+        trail_only = bool(getattr(signal, "trail_only", False)) and tp_pts_cfg <= 0
         if tp_pts_cfg > 0:
             tp_dist = _points_to_price_distance(tp_pts_cfg, symbol=symbol, reference_price=entry)
         elif sig_tgt is not None and sig_tgt > 0 and (float(sig_tgt) - entry) * side > 0:
             tp_dist = abs(float(sig_tgt) - entry)
+        elif trail_only:
+            tp_dist = 0.0      # trailing-only exit: no fixed 2R target cuts the runner
         else:
             tp_dist = sl_dist * 2.0
-        if tp_dist <= 0:
+        if tp_dist <= 0 and not trail_only:
             tp_dist = sl_dist * 2.0
 
         if side > 0:
@@ -855,7 +863,7 @@ class UserTradingEngine:
         """
         st = self._config.strategy
         mode = st.strategy_mode
-        want_tf = RAPID_TIMEFRAMES.get(mode)
+        want_tf = MODE_TIMEFRAMES.get(mode) or RAPID_TIMEFRAMES.get(mode)
         if want_tf is None or int(st.timeframe_seconds) != int(want_tf):
             return
         signature = (st.symbol, mode, int(st.timeframe_seconds))
@@ -864,7 +872,7 @@ class UserTradingEngine:
         self._seed_signature = signature
         if self._strategy.bars_ready() >= 30 or not (price > 0):
             return
-        interval = {300: "5", 900: "15"}.get(int(want_tf))
+        interval = {60: "1", 300: "5", 900: "15", 1800: "30", 3600: "60"}.get(int(want_tf))
         if interval is None:
             return
         try:
@@ -1209,7 +1217,7 @@ class UserTradingEngine:
             ok, why = self._brain.entry_allowed(self._user_id, strategy.symbol, strategy.strategy_mode, hour)
             if not ok:
                 return False, why
-            gate_x = float(self._brain_settings().get("fee_gate_x", 3.0) or 0.0)
+            gate_x = float(self._brain_settings().get("fee_gate_x", 1.5) or 0.0)
             if gate_x > 0:
                 sl_price, tp_price = self._compute_entry_bracket(
                     signal=signal, side=side, entry_price_estimate=self._last_price
@@ -1531,8 +1539,9 @@ class UserTradingEngine:
         entry_price = float(self._state.entry_price)
         symbol = strategy.symbol
 
-        # Convert configured point-units into real price distances for the
-        # given asset class so SL/TP/trail actually trigger on crypto/FX/etc.
+        # Convert configured trailing units (points/percent/atr/r) into price
+        # distances for this asset class, then let a setup's own R-based trail
+        # override it (used by the all-day models and the 1m NY ORB).
         sl_pts_cfg = max(0.0, float(strategy.stop_loss_points))
         tp_pts_cfg = max(0.0, float(strategy.take_profit_points))
         trail_pts_cfg = max(0.0, float(strategy.trailing_stop_points))
@@ -1541,9 +1550,22 @@ class UserTradingEngine:
 
         sl_pts = _points_to_price_distance(sl_pts_cfg, symbol=symbol, reference_price=entry_price)
         tp_pts = _points_to_price_distance(tp_pts_cfg, symbol=symbol, reference_price=entry_price)
-        trail_pts = _points_to_price_distance(trail_pts_cfg, symbol=symbol, reference_price=entry_price)
-        trail_act_pts = _points_to_price_distance(trail_act_pts_cfg, symbol=symbol, reference_price=entry_price)
-        trail_lock_pts = _points_to_price_distance(trail_lock_pts_cfg, symbol=symbol, reference_price=entry_price)
+        try:
+            from bot.trailing import resolve_trailing
+            trail_pts, trail_act_pts, trail_lock_pts = resolve_trailing(
+                strategy, symbol=symbol, entry_price=entry_price,
+                stop_price=self._model_sl, atr=(getattr(signal, "atr", None) if signal else None))
+        except Exception:  # noqa: BLE001
+            trail_pts = _points_to_price_distance(trail_pts_cfg, symbol=symbol, reference_price=entry_price)
+            trail_act_pts = _points_to_price_distance(trail_act_pts_cfg, symbol=symbol, reference_price=entry_price)
+            trail_lock_pts = _points_to_price_distance(trail_lock_pts_cfg, symbol=symbol, reference_price=entry_price)
+        sig_trail = getattr(signal, "trail_distance", None) if signal is not None else None
+        if sig_trail is not None and float(sig_trail) > 0:
+            trail_pts = float(sig_trail)
+            sig_act = getattr(signal, "trail_activation", None)
+            trail_act_pts = max(0.0, float(sig_act)) if sig_act is not None else 0.0
+            sig_lock = getattr(signal, "trail_lock_in", None)
+            trail_lock_pts = max(0.0, float(sig_lock)) if sig_lock is not None else 0.0
 
         # --- Auto-SL/TP/Trail fallback for crypto-style presets where the
         # preset deliberately leaves all 3 at 0 (we add ATR-based defaults
@@ -1671,6 +1693,9 @@ class UserTradingEngine:
             ):
                 should_exit = True
                 reason = "supertrend_trail"
+        if not should_exit and getattr(signal, "exit_now", False):
+            should_exit = True
+            reason = "time_exit"
         # Track derived distances for snapshot accuracy on auto-defaults.
         if asset_class in {"crypto", "fx", "indices", "metals", "energy"} and sl_pts > 0:
             # Convert back to 'points' units so /status display is consistent.

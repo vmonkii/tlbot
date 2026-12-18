@@ -43,6 +43,22 @@ RAPID_MIN_BARS = {
     "rapid_rsi2_scalp": 30,
     "rapid_zscore_scalp": 50,
 }
+# All-day close-only setups + 1m NY ORB. These use R-based trailing exits and
+# no fixed take-profit so one winner can pay for several small losses.
+ALLDAY_TRAIL_MODES = tuple(sorted(("false_sweep_reversal", "ifvg_inversion", "iob_inversion")))
+TRAIL_R_MODES = frozenset(("ny_orb_1m_trail",) + ALLDAY_TRAIL_MODES)
+MODE_MAX_HOLD_BARS = {
+    "false_sweep_reversal": 36,
+    "ifvg_inversion": 48,
+    "iob_inversion": 48,
+    "ny_orb_1m_trail": 120,
+}
+MODE_MIN_BARS = {
+    "false_sweep_reversal": 205,
+    "ifvg_inversion": 205,
+    "iob_inversion": 205,
+    "ny_orb_1m_trail": 60,
+}
 
 # Code of Honor winners from research.py (11,139 variants, 116 datasets, net of
 # fees, train/test validated). All share: NY killzone 06:00-09:00 MST
@@ -132,6 +148,86 @@ def _coh_close_signal(mode: str, prices: list[float], atr_value: float | None) -
     return None
 
 
+def _allday_signal(mode: str, prices: list[float], atr: float, e200: float | None) -> tuple[int, float, float | None, str] | None:
+    """Close-only all-day false sweep, inverse FVG and inverse OB signals."""
+    n = len(prices)
+    if n < 30 or atr <= 0:
+        return None
+    c = prices[-1]; prev = prices[-2]
+    if mode == "false_sweep_reversal":
+        N = 20
+        if n < N + 4:
+            return None
+        prior = prices[-(N + 2):-2]
+        if not prior:
+            return None
+        pl = min(prior); ph = max(prior)
+        stop_buf = 0.5 * atr
+        if prev <= pl and c > pl and c > prev + 0.2 * atr and (e200 is None or c > e200):
+            stop = min(prices[-4:]) - stop_buf
+            return 1, stop, None, "False sweep long: swept 20-bar low, reclaimed above EMA200"
+        if prev >= ph and c < ph and c < prev - 0.2 * atr and (e200 is None or c < e200):
+            stop = max(prices[-4:]) + stop_buf
+            return -1, stop, None, "False sweep short: swept 20-bar high, lost below EMA200"
+        return None
+    # Inverse FVG / inverse order block: build recent zones, invert them on a
+    # close through the far side, then take the first retest in the new direction.
+    start = max(3, n - 140)
+    zones: list[list[Any]] = []
+    for i in range(start, n):
+        ci = prices[i]; A = atr
+        if mode == "ifvg_inversion":
+            if i >= start + 2:
+                c2 = prices[i - 2]; c1 = prices[i - 1]
+                if ci - c2 > 0.8 * A and c1 > c2 and ci > c1:
+                    zones.append([1, c2, ci, i, None])
+                elif c2 - ci > 0.8 * A and c1 < c2 and ci < c1:
+                    zones.append([-1, ci, c2, i, None])
+        else:  # iob_inversion
+            if i >= start + 3:
+                c3 = prices[i - 3]
+                if ci - c3 > 1.0 * A:
+                    k = None
+                    for j in range(i - 1, max(i - 5, start - 1), -1):
+                        if prices[j] < prices[j - 1]:
+                            k = j; break
+                    if k is not None:
+                        zones.append([1, min(prices[k], prices[k - 1]), max(prices[k], prices[k - 1]), k, None])
+                elif c3 - ci > 1.0 * A:
+                    k = None
+                    for j in range(i - 1, max(i - 5, start - 1), -1):
+                        if prices[j] > prices[j - 1]:
+                            k = j; break
+                    if k is not None:
+                        zones.append([-1, min(prices[k], prices[k - 1]), max(prices[k], prices[k - 1]), k, None])
+        if len(zones) > 60:
+            zones = zones[-60:]
+        for z in zones:
+            d, lo, hi, formed, inv = z
+            if formed >= i - 2 or inv == -1:
+                continue
+            if inv is None:
+                if d == 1 and ci < lo:
+                    z[4] = i
+                elif d == -1 and ci > hi:
+                    z[4] = i
+                continue
+            if i != n - 1:
+                continue
+            p1 = prices[i - 1]
+            in_zone = lo <= ci <= hi
+            label = "Inverse FVG" if mode == "ifvg_inversion" else "Inverse order block"
+            if d == 1 and in_zone and ci < p1 - 0.15 * A and (e200 is None or ci < e200):
+                stop = max(hi, max(prices[i - 2:i + 1])) + 0.3 * A
+                z[4] = -1
+                return -1, stop, None, f"{label} short: broken bull zone retested ({lo:.5g}-{hi:.5g})"
+            if d == -1 and in_zone and ci > p1 + 0.15 * A and (e200 is None or ci > e200):
+                stop = min(lo, min(prices[i - 2:i + 1])) - 0.3 * A
+                z[4] = -1
+                return 1, stop, None, f"{label} long: broken bear zone retested ({lo:.5g}-{hi:.5g})"
+    return None
+
+
 def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, now: float,
                        settings: StrategySettings, *, orb: tuple[float, float] | None = None,
                        first5: tuple[float, float, float, float] | None = None,
@@ -162,6 +258,12 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
 
     def _ema(n: int) -> float | None:
         return ema(prices, n) if len(prices) >= n else None
+
+    if mode in ALLDAY_TRAIL_MODES or mode == "ny_orb_1m_trail":
+        if mode == "ny_orb_1m_trail":
+            return None      # handled with bar trackers inside ScalpStrategy
+        atr_use = float(atr) if atr and atr > 0 else max(c * 0.0005, 1e-9)
+        return _allday_signal(mode, prices, atr_use, _ema(200))
 
     def _sma(n: int) -> float | None:
         return sma(prices, n) if len(prices) >= n else None
@@ -601,6 +703,11 @@ class StrategySignal:
     note: str = ""
     atr: float | None = None
     target_price: float | None = None
+    trail_distance: float | None = None
+    trail_activation: float | None = None
+    trail_lock_in: float | None = None
+    trail_only: bool = False
+    exit_now: bool = False
 
 
 class ScalpStrategy:
@@ -625,6 +732,16 @@ class ScalpStrategy:
         self._premarket: tuple[object, float, float] | None = None
         self._day_open: tuple[object, float] | None = None
         self._open10: tuple[object, float] | None = None
+        # 1m NY ORB trackers (close-only opening range + 5m EMA trend).
+        self._orb1m_day: object = None
+        self._orb1m_day_closes: list[float] = []
+        self._orb1m_range: tuple[object, float, float] | None = None
+        self._orb1m_5m_closes: deque[float] = deque(maxlen=200)
+        self._orb1m_last_day: object = None
+        self._orb1m_entry_ts: float | None = None
+        # Per-mode R-based trail + max-hold state for trail modes.
+        self._active_trail: dict[str, tuple[float, float, float]] = {}
+        self._entry_ts: dict[str, float] = {}
 
     @staticmethod
     def _required_history(settings: StrategySettings) -> int:
@@ -652,6 +769,8 @@ class ScalpStrategy:
         mode now arms on its own requirement.
         """
         st = self._settings
+        if mode in MODE_MIN_BARS:
+            return MODE_MIN_BARS[mode]
         if mode in RAPID_MIN_BARS:
             return RAPID_MIN_BARS[mode]
         if mode in DESK_STRATEGIES:
@@ -709,6 +828,18 @@ class ScalpStrategy:
                 continue
             self._prices.append(value)
             added += 1
+        # Group seeded 1m history into completed 5m closes (from the end) so
+        # the 1m NY ORB trend filter is warm immediately after seeding.
+        try:
+            vals = list(self._prices)
+            if len(vals) >= 25:
+                groups = len(vals) // 5
+                self._orb1m_5m_closes.clear()
+                tail = vals[-groups * 5:]
+                for g in range(groups):
+                    self._orb1m_5m_closes.append(float(tail[g * 5 + 4]))
+        except Exception:  # noqa: BLE001
+            pass
         return added
 
     def bars_ready(self) -> int:
@@ -957,6 +1088,56 @@ class ScalpStrategy:
             out["open10"] = self._open10[1]
         return out
 
+    def _record_orb1m_bar(self, bucket_start_ts: float, close: float) -> None:
+        """Record one completed 1m bar for the NY ORB close-only tracker."""
+        et = datetime.fromtimestamp(bucket_start_ts, ZoneInfo("America/New_York"))
+        d = et.date()
+        minute = et.hour * 60 + et.minute
+        if d != self._orb1m_day:
+            self._orb1m_day = d
+            self._orb1m_day_closes = []
+            self._orb1m_range = None
+            self._orb1m_last_day = None
+            self._orb1m_entry_ts = None
+            self._active_trail.pop("ny_orb_1m_trail", None)
+            self._entry_ts.pop("ny_orb_1m_trail", None)
+        if et.weekday() >= 5:
+            return
+        if 570 <= minute < 615:
+            self._orb1m_day_closes.append(float(close))
+        if minute >= 615 and self._orb1m_range is None and len(self._orb1m_day_closes) >= 30:
+            lo = min(self._orb1m_day_closes); hi = max(self._orb1m_day_closes)
+            if hi > lo:
+                self._orb1m_range = (d, lo, hi)
+        # Last 1 minute of each 5-minute bucket closes a completed 5m bar.
+        if minute % 5 == 4:
+            self._orb1m_5m_closes.append(float(close))
+
+    def _orb1m_entry_signal(self, now: float, prices_done: list[float]) -> tuple[int, float, float | None, str] | None:
+        if len(prices_done) < 2 or not self._orb1m_day_closes:
+            return None
+        et = datetime.fromtimestamp(now, ZoneInfo("America/New_York"))
+        d = et.date(); minute = et.hour * 60 + et.minute
+        if et.weekday() >= 5 or not (615 <= minute < 810):
+            return None
+        if self._orb1m_last_day == d or self._orb1m_range is None or self._orb1m_range[0] != d:
+            return None
+        if len(self._orb1m_5m_closes) < 21:
+            return None
+        closes5 = list(self._orb1m_5m_closes)
+        e8 = ema(closes5, 8); e21 = ema(closes5, 21)
+        if e8 is None or e21 is None:
+            return None
+        c = prices_done[-1]
+        _, lo, hi = self._orb1m_range
+        if c > hi and e8 > e21:
+            self._orb1m_last_day = d
+            return 1, lo, None, "NY ORB 1m long: first close above 45m range, 5m EMA8>EMA21"
+        if c < lo and e8 < e21:
+            self._orb1m_last_day = d
+            return -1, hi, None, "NY ORB 1m short: first close below 45m range, 5m EMA8<EMA21"
+        return None
+
     def update_price(self, price: float, *, event_timestamp: float | None = None) -> StrategySignal:
         mode = self._settings.strategy_mode
         return self.update_modes(price, (mode,), event_timestamp=event_timestamp)[mode]
@@ -969,14 +1150,20 @@ class ScalpStrategy:
         new_bucket = bucket != self._current_bucket
         if not math.isfinite(price) or price <= 0 or (self._current_bucket is not None and bucket < self._current_bucket):
             return {m: StrategySignal() for m in modes}
+        tf_seconds = self._safe_timeframe_seconds(self._settings.timeframe_seconds)
+        orb_mode_active = any(m == "ny_orb_1m_trail" for m in modes)
         if self._current_bucket is None:
             self._current_bucket = bucket
             self._prices.append(float(price))
         elif bucket != self._current_bucket:
+            old_bucket = self._current_bucket
+            old_close = float(self._prices[-1]) if self._prices else float(price)
             self._current_bucket = bucket
             self._delta_hist.append(self._cur_delta)
             self._cur_delta = 0
             self._prices.append(float(price))
+            if orb_mode_active and tf_seconds == 60 and old_bucket * 60 < bucket * 60:
+                self._record_orb1m_bar(old_bucket * 60.0, old_close)
         else:
             self._prices[-1] = float(price)
         tick_px = float(price)
@@ -1103,10 +1290,25 @@ class ScalpStrategy:
                         entry_signal, stop_reference, target, note = coh_sig
 
             if mode in DESK_STRATEGIES:
-                desk_sig = _desk_close_signal(mode, prices, atr_value, now, self._settings,
-                                              orb=orb, **desk_ctx)
+                desk_sig = None
+                if mode in ALLDAY_TRAIL_MODES:
+                    # Bar-close only: judge the completed bar on the first tick
+                    # of the new bar. The live entry fills at this new bar open,
+                    # which matches the next-bar-entry backtest.
+                    if new_bucket and len(prices) >= 2:
+                        desk_sig = _desk_close_signal(mode, prices[:-1], atr_value, now, self._settings,
+                                                      orb=orb, **desk_ctx)
+                elif mode != "ny_orb_1m_trail":
+                    desk_sig = _desk_close_signal(mode, prices, atr_value, now, self._settings,
+                                                  orb=orb, **desk_ctx)
                 if desk_sig is not None:
                     entry_signal, stop_reference, target, note = desk_sig
+
+            if mode == "ny_orb_1m_trail":
+                if new_bucket and len(prices) >= 2:
+                    orb_sig = self._orb1m_entry_signal(now, prices[:-1])
+                    if orb_sig is not None:
+                        entry_signal, stop_reference, target, note = orb_sig
 
             if mode == "supertrend_flip_sma_filter":
                 if current_direction > 0 and current_price > sma_value and previous_direction < 0:
@@ -1736,6 +1938,27 @@ class ScalpStrategy:
                     note = ("always-in " + ("long" if bias > 0 else "short")
                             + (f" · trail {trail:.4g}" if atr_value else ""))
 
+            trail_distance = None
+            trail_activation = None
+            trail_lock_in = None
+            trail_only = False
+            exit_now = False
+            if mode in TRAIL_R_MODES:
+                if entry_signal and stop_reference is not None:
+                    risk = abs(current_price - stop_reference)
+                    if risk > 0:
+                        self._active_trail[mode] = (0.8 * risk, 1.0 * risk, 0.0)
+                        self._entry_ts[mode] = now
+                    target = None
+                tr = self._active_trail.get(mode)
+                if tr is not None:
+                    trail_distance, trail_activation, trail_lock_in = tr
+                    trail_only = True
+                max_bars = MODE_MAX_HOLD_BARS.get(mode)
+                if max_bars and mode in self._entry_ts:
+                    if now - self._entry_ts[mode] >= max_bars * max(1, tf_seconds):
+                        exit_now = True
+
             manual_sl = float(getattr(self._settings, "stop_loss_points", 0.0) or 0.0)
             unusable = stop_reference is None or (current_price - stop_reference) * entry_signal <= 0
             if entry_signal and unusable and manual_sl <= 0:
@@ -1757,5 +1980,10 @@ class ScalpStrategy:
                 note=note,
                 atr=atr_value,
                 target_price=target,
+                trail_distance=trail_distance,
+                trail_activation=trail_activation,
+                trail_lock_in=trail_lock_in,
+                trail_only=trail_only,
+                exit_now=exit_now,
             )
         return results

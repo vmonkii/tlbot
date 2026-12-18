@@ -938,6 +938,99 @@ _add(_s(
 ))
 
 
+# ---- all-day low-timeframe winners (2026-12-18 research) -------------------
+_TREND_TAIL_LINE = ("Trailing exit: 0.8R behind the best price after +1R, no fixed target. "
+                    "Max hold is in the rules below. All-day, no session window and no skipped weekdays.")
+_add(_s(
+    "false_sweep_reversal", "All-Day False Sweep Reversal (5m)", "liquidity sweep reversal", "5m",
+    "ICT/SMC false-breakout concept; tlbot close-only 5m sweep on 33 symbols, 60 days (2026-12-18)",
+    [
+        "Range: prior 20 completed closes (not counting the sweep bar).",
+        "Long: previous close sweeps at or below the range low, current close reclaims it, closes up by 0.2 ATR and sits above EMA200.",
+        "Short: mirror image at the range high, down 0.2 ATR and below EMA200.",
+        "Stop: extreme of the last 4 closes minus/plus 0.5 ATR. " + _TREND_TAIL_LINE + " Max hold 36 bars.",
+        "Runs all day on 5m bars. Live preset uses 5m bars, the same bar size as the result below.",
+    ],
+    ["Stop runs and failed breakouts are everywhere; the reclaim traps late breakout traders and the trend filter keeps only the side with the larger flow.",
+     "Fast reversals can stop out often; the trailing exit lets the few runners pay for several small losses."],
+    ["All-day, no skipped days: 7,518 trades on 33 symbols, 45% win rate, PF 1.36 (train PF 1.46 / 5,156 trades, test PF 1.16 / 2,362 trades), positive on 33/33 symbols, 88% of symbol-days had a signal. " +
+     "Backtest enters next bar open with intrabar H/L and fees; live bot sees closes only. PF above 1, not a guarantee."],
+    status="library",
+    default_params={"lookback": 20, "reclaim_atr": 0.2, "stop_atr": 0.5, "trend": "ema200",
+                    "trail_r": 0.8, "trail_after_r": 1.0, "max_hold": 36},
+    metrics={"trades": 7518, "win_rate": 45.0, "profit_factor": 1.36, "trades_per_day": 4.9},
+    train={"trades": 5156, "profit_factor": 1.46},
+    test={"trades": 2362, "profit_factor": 1.16},
+    positive_datasets_pct=100.0,
+))
+_add(_s(
+    "ifvg_inversion", "All-Day Inverse FVG Retest (5m)", "inverse fair value gap", "5m",
+    "ICT inverse fair value gap (iFVG) concept; tlbot close-only 5m sweep on 33 symbols, 60 days (2026-12-18)",
+    [
+        "Zone: a 3-bar close-only gap of at least 0.8 ATR where closes move in steps (proxy for an FVG).",
+        "Inversion: a close through the far side of the zone flips it (bullish gap broken = supply, bearish gap broken = demand).",
+        "Entry: first close back inside the inverted zone that rejects by 0.15 ATR and agrees with EMA200 (short below, long above).",
+        "Stop: far side of the zone plus/minus 0.3 ATR. " + _TREND_TAIL_LINE + " Max hold 48 bars.",
+        "Runs all day on 5m bars. Live preset uses 5m bars, the same bar size as the result below.",
+    ],
+    ["When a gap fails, trapped traders defend it and the retest often continues in the new direction.",
+     "The zone width and stop vary with volatility; a sudden gap through the stop costs more than 1R."],
+    ["All-day, no skipped days: 19,407 trades on 33 symbols, 46% win rate, PF 1.32 (train PF 1.34 / 13,529 trades, test PF 1.28 / 5,878 trades), positive on 33/33 symbols, 95% of symbol-days had a signal. " +
+     "Backtest enters next bar open with intrabar H/L and fees; live close-only signal rebuilds zones from recent closes. PF above 1, not a guarantee."],
+    status="library",
+    default_params={"gap_atr": 0.8, "reject_atr": 0.15, "stop_atr": 0.3, "trend": "ema200",
+                    "trail_r": 0.8, "trail_after_r": 1.0, "max_hold": 48},
+    metrics={"trades": 19407, "win_rate": 46.0, "profit_factor": 1.32, "trades_per_day": 12.7},
+    train={"trades": 13529, "profit_factor": 1.34},
+    test={"trades": 5878, "profit_factor": 1.28},
+    positive_datasets_pct=100.0,
+))
+_add(_s(
+    "iob_inversion", "All-Day Inverse Order Block Retest (5m)", "inverse order block", "5m",
+    "ICT inverse order block (iOB) concept; tlbot close-only 5m sweep on 33 symbols, 60 days (2026-12-18)",
+    [
+        "Impulse: 3-bar close move of at least 1.0 ATR. Order block = body of the last opposite close before the impulse.",
+        "Inversion: a close through the far side of the block flips it (bullish block broken = supply, bearish block broken = demand).",
+        "Entry: first close back inside the inverted block that rejects by 0.15 ATR and agrees with EMA200.",
+        "Stop: far side of the block plus/minus 0.3 ATR. " + _TREND_TAIL_LINE + " Max hold 48 bars.",
+        "Runs all day on 5m bars. Live preset uses 5m bars, the same bar size as the result below.",
+    ],
+    ["A failed order block traps the traders who defended it; the retest gives a defined invalidation and a fast move.",
+     "Close-only blocks are approximations; wicks through the block can shake the position out before the move."],
+    ["All-day, no skipped days: 16,427 trades on 33 symbols, 45% win rate, PF 1.17 (train PF 1.17 / 11,409 trades, test PF 1.17 / 5,018 trades), positive on 33/33 symbols, 92% of symbol-days had a signal. " +
+     "Backtest enters next bar open with intrabar H/L and fees; live close-only signal rebuilds blocks from recent closes. PF above 1, not a guarantee."],
+    status="library",
+    default_params={"impulse_atr": 1.0, "reject_atr": 0.15, "stop_atr": 0.3, "trend": "ema200",
+                    "trail_r": 0.8, "trail_after_r": 1.0, "max_hold": 48},
+    metrics={"trades": 16427, "win_rate": 45.0, "profit_factor": 1.17, "trades_per_day": 10.8},
+    train={"trades": 11409, "profit_factor": 1.17},
+    test={"trades": 5018, "profit_factor": 1.17},
+    positive_datasets_pct=100.0,
+))
+_add(_s(
+    "ny_orb_1m_trail", "NY Opening Range Breakout 1m + R Trail", "opening range breakout", "1m",
+    "tlbot 1m NY ORB research on ES,NQ,GC,CL,EURUSD,GBPUSD (Yahoo 1m, 7 days, 2026-12-10..18)",
+    [
+        "Opening range: highest and lowest completed 1m closes from 09:30 to 10:15 ET (45 minutes).",
+        "Trend filter: 5m EMA8 above EMA21 for longs, below for shorts (completed 5m closes).",
+        "Entry: first 1m close outside the range between 10:15 and 13:30 ET. One trade per symbol per day. No Monday skip.",
+        "Stop: opposite side of the range. Trail: 0.8R behind the best price after +1R, no fixed target. Max hold 120 minutes.",
+        "Live preset uses 1m bars, the same bar size as the result below.",
+    ],
+    ["The first hour sets the opening imbalance; a break with the 5m trend often runs through the session.",
+     "Only 7 days and 32 close-only trades on the 6 core markets. On 30 symbols the close-only PF dropped to 1.58 (test 0.95), so keep size small and prefer ES/NQ/GC/CL/EURUSD/GBPUSD."],
+    ["Small sample: 7 days, 6 core symbols. Close-only 32 trades, win rate 72%, PF 3.40 (train PF 3.82 / 20 trades, test PF 3.02 / 12 trades), positive on 5/6 symbols; full OHLC version 31 trades PF 5.18. " +
+     "On 30 symbols close-only PF 1.58 (test 0.95). Not a guarantee."],
+    status="library",
+    default_params={"range_min": 45, "trend": "5m_ema8_21", "trail_r": 0.8, "trail_after_r": 1.0,
+                    "max_hold_min": 120, "entry_start_et": "10:15", "entry_cutoff_et": "13:30"},
+    metrics={"trades": 32, "win_rate": 72.0, "profit_factor": 3.40, "trades_per_day": 0.70},
+    train={"trades": 20, "profit_factor": 3.82},
+    test={"trades": 12, "profit_factor": 3.02},
+    positive_datasets_pct=83.3,
+))
+
+
 def get_strategy(mode: str) -> dict[str, Any] | None:
     base = STRATEGIES.get(mode)
     if base is None:
@@ -1008,3 +1101,16 @@ RAPID_PASSED_MODES: tuple[str, ...] = tuple(
     and (get_strategy(m) or {}).get("metrics", {}).get("trades", 0) >= 500
 )
 RAPID_LEAD_MODES: tuple[str, ...] = tuple(m for m in RAPID_MODES if m not in RAPID_PASSED_MODES)
+
+# Live bar size for every supported mode. AllOut and the single engine use
+# this so a mode only runs on bars it was tested on and can be seeded from
+# public candles. Desk/trader/COH winners run on 5m (300s); rapid 5m/15m;
+# the 1m NY ORB runs on 1m (60s); the new all-day setups run on 5m (300s).
+MODE_TIMEFRAMES: dict[str, int] = {m: 300 for m in STRATEGIES}
+MODE_TIMEFRAMES.update(RAPID_TIMEFRAMES)
+MODE_TIMEFRAMES["ny_orb_1m_trail"] = 60
+for _m in ("false_sweep_reversal", "ifvg_inversion", "iob_inversion"):
+    MODE_TIMEFRAMES[_m] = 300
+for _m in ("ronin_fvg_reclaim", "ronin_range_choch", "ronin_range_choch_fast",
+           "ronin_range_choch_slow", "ronin_range_choch_tight"):
+    MODE_TIMEFRAMES[_m] = 300
