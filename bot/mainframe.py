@@ -590,7 +590,7 @@ def state() -> dict:
     try:
         from bot import nova
         out["nova"] = nova.status()
-        out["today_breakdown"] = nova.today_breakdown(uid=uid, store=_ctx.get("store"))
+        out["today_breakdown"] = nova.today_breakdown(uid=uid, store=_ctx.get("store"), wait=False)
     except Exception as exc:  # noqa: BLE001
         out["nova"] = {"name": "Nova", "mode": "offline", "error": str(exc)[:120]}
         out["today_breakdown"] = {"available": False, "reason": "nova unavailable", "worked": [], "improve": []}
@@ -615,7 +615,7 @@ def state() -> dict:
         if getattr(ucfg_broker, "credentials", None) and getattr(ucfg_broker, "account_id", None):
             try:
                 from bot import account_report
-                snap = account_report.account_snapshot(ucfg_broker, ttl=12)
+                snap = account_report.account_snapshot(ucfg_broker, ttl=30, wait=False)
             except Exception as exc:  # noqa: BLE001
                 out["broker_err"] = str(exc)[:160]
                 snap = {}

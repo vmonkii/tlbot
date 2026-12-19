@@ -750,8 +750,8 @@ class TradeLockerBrokerClient:
         return any(marker in message for marker in transient_markers)
 
     def _call_with_retry(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
-        max_attempts = 3
-        delay_seconds = 1.0
+        max_attempts = int(getattr(self, "_call_max_attempts", 3) or 3)
+        delay_seconds = float(getattr(self, "_call_retry_delay", 1.0) or 1.0)
         last_error: Exception | None = None
         fn_name = getattr(fn, "__name__", "")
         for attempt in range(1, max_attempts + 1):

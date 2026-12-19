@@ -189,7 +189,7 @@ def live_state(store: Any, manager: Any, uid: int) -> str:
         if (cfg is not None and str(getattr(cfg, "broker", "") or "").lower() == "tradelocker"
                 and getattr(cfg, "credentials", None) and getattr(cfg, "account_id", None)):
             from bot import account_report
-            snap = account_report.account_snapshot(cfg, ttl=12)
+            snap = account_report.account_snapshot(cfg, ttl=30, wait=False)
     except Exception:  # noqa: BLE001
         log.debug("partner broker snapshot failed", exc_info=True)
         snap = {}

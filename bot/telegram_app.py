@@ -3269,7 +3269,7 @@ class TelegramTradingBot:
         broker_today: dict[str, Any] | None = None
         if is_tradelocker and config.credentials and config.account_id:
             try:
-                broker_today = await asyncio.to_thread(account_snapshot, config)
+                broker_today = await asyncio.to_thread(account_snapshot, config, ttl=30, wait=False)
             except Exception:  # noqa: BLE001 - keep the menu usable if the report fails
                 broker_today = None
         if is_tradelocker:

@@ -32,6 +32,11 @@ _CLIENTS: dict[tuple, Any] = {}
 _LOCKS: dict[tuple, threading.Lock] = {}
 _GUARD = threading.Lock()
 _SNAPSHOT_CACHE: dict[tuple, tuple[float, dict[str, Any]]] = {}
+_SNAPSHOT_REFRESHING: set[tuple] = set()
+_SNAPSHOT_RETRY_AT: dict[tuple, float] = {}
+_ORDERS_CACHE: dict[tuple, tuple[float, list[dict[str, Any]], str | None]] = {}
+_SNAPSHOT_RETRY_SECONDS = 10.0
+_SNAPSHOT_ORDERS_TTL = 45.0
 _SAFE_MESSAGES = (
     'Selected TradeLocker account not found',
     'Could not verify TradeLocker account routing',
@@ -60,6 +65,9 @@ def reset_clients() -> None:
         for key in list(_CLIENTS):
             _drop(key)
         _SNAPSHOT_CACHE.clear()
+        _SNAPSHOT_REFRESHING.clear()
+        _SNAPSHOT_RETRY_AT.clear()
+        _ORDERS_CACHE.clear()
 
 
 def report_error_hint(exc: BaseException) -> str:
@@ -192,32 +200,52 @@ def _rows_from_orders(client: Any, records: list[dict[str, Any]],
         return retry(fn, *args, **kwargs) if callable(retry) else fn(*args, **kwargs)
 
     names = {str(k): str(v).upper() for k, v in (fallback_names or {}).items()}
+    saved_names = getattr(client, '_report_names_cache', None)
+    if isinstance(saved_names, dict) and saved_names:
+        for k, v in saved_names.items():
+            names.setdefault(str(k), str(v).upper())
+    else:
+        fetched_names: dict[str, str] = {}
+        try:
+            for row in _records_from_any(call('get_all_instruments')):
+                iid = row.get('tradableInstrumentId') or row.get('instrumentId') or row.get('id')
+                nm = row.get('name') or row.get('symbol') or row.get('instrument')
+                if iid is not None and nm:
+                    fetched_names[str(iid)] = str(nm).upper()
+        except Exception:  # noqa: BLE001 - names are cosmetic; P&L still needs lot/quote below
+            fetched_names = {}
+        if fetched_names:
+            names.update(fetched_names)
+            try:
+                client._report_names_cache = dict(names)
+            except Exception:  # noqa: BLE001
+                pass
+
+    details_cache = getattr(client, '_report_details_cache', None)
+    if not isinstance(details_cache, dict):
+        details_cache = {}
     try:
-        for row in _records_from_any(call('get_all_instruments')):
-            iid = row.get('tradableInstrumentId') or row.get('instrumentId') or row.get('id')
-            nm = row.get('name') or row.get('symbol') or row.get('instrument')
-            if iid is not None and nm:
-                names[str(iid)] = str(nm).upper()
-    except Exception:  # noqa: BLE001 - names are cosmetic; P&L still needs lot/quote below
+        client._report_details_cache = details_cache
+    except Exception:  # noqa: BLE001
         pass
 
-    details_cache: dict[str, dict[str, Any]] = {}
-
     def detail(iid: str) -> dict[str, Any]:
-        if iid not in details_cache:
-            info: dict[str, Any] = {}
-            try:
-                arg: Any = int(iid) if iid.isdigit() else iid
-                payload = call('get_instrument_details', arg)
-                recs = _records_from_any(payload)
-                if recs:
-                    info = recs[0]
-                elif isinstance(payload, dict):
-                    info = payload
-            except Exception:  # noqa: BLE001
-                info = {}
+        if iid in details_cache:
+            return details_cache[iid]
+        info: dict[str, Any] = {}
+        try:
+            arg: Any = int(iid) if iid.isdigit() else iid
+            payload = call('get_instrument_details', arg)
+            recs = _records_from_any(payload)
+            if recs:
+                info = recs[0]
+            elif isinstance(payload, dict):
+                info = payload
+        except Exception:  # noqa: BLE001
+            info = {}
+        if info:
             details_cache[iid] = info
-        return details_cache[iid]
+        return info
 
     prepped = [p for p in (_prepare_order(r) for r in records) if p]
     prepped.sort(key=lambda p: (p['ts'], p['id']))
@@ -323,7 +351,26 @@ def _read_orders(client: Any, fallback_names: dict[str, str]) -> tuple[list[dict
         return [], report_error_hint(exc)
 
 
-def _read(config: UserConfig, *, zone: Any = None, include_fills: bool = False) -> tuple[str, list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+def _orders_for_read(client: Any, key: tuple, names: dict[str, str], ttl: float) -> tuple[list[dict[str, Any]], str | None]:
+    """Read closed rows, reusing a recent rebuild; keep stale rows if a refresh fails."""
+    cached = None
+    if ttl and ttl > 0:
+        with _GUARD:
+            cached = _ORDERS_CACHE.get(key)
+        if cached and time.monotonic() - cached[0] < ttl:
+            return cached[1], cached[2]
+    rows, orders_error = _read_orders(client, names)
+    if ttl and ttl > 0:
+        if not orders_error:
+            with _GUARD:
+                _ORDERS_CACHE[key] = (time.monotonic(), rows, None)
+        elif cached:
+            return cached[1], None
+    return rows, orders_error
+
+
+def _read(config: UserConfig, *, zone: Any = None, include_fills: bool = False,
+          orders_ttl: float = 0.0) -> tuple[str, list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     """Fetch state + rebuild closed-position rows from the TradeLocker account."""
     if not config.credentials or not str(config.account_id or '').strip():
         raise ValueError('TradeLocker: select an account before requesting a broker report.')
@@ -341,6 +388,11 @@ def _read(config: UserConfig, *, zone: Any = None, include_fills: bool = False) 
                 client = _CLIENTS.get(key)
                 if client is None:
                     client = _CLIENTS[key] = create_broker_client('tradelocker', config.credentials)
+                    try:
+                        client._call_max_attempts = 2
+                        client._call_retry_delay = 0.5
+                    except Exception:  # noqa: BLE001
+                        pass
                 account, state, fills, names = client.read_account_report(
                     account_id=config.account_id, include_fills=include_fills)
                 break
@@ -350,7 +402,7 @@ def _read(config: UserConfig, *, zone: Any = None, include_fills: bool = False) 
                 client = None
                 if attempt == 2:
                     raise
-        rows, orders_error = _read_orders(client, names or {})
+        rows, orders_error = _orders_for_read(client, key, names or {}, orders_ttl)
     info = {'fills': fills, 'names': names or {}, 'orders_error': orders_error, 'zone': zone}
     return account, rows, state, info
 
@@ -580,22 +632,9 @@ def _symbol_groups(rows: list[dict[str, Any]], limit: int = 8) -> list[dict[str,
     return out[:limit]
 
 
-def account_snapshot(config: UserConfig, ttl: float = 15.0, zone: Any = None) -> dict[str, Any]:
-    """Cached broker-app figures for the Mainframe (empty dict when unavailable)."""
-    if not config.credentials or not str(config.account_id or '').strip():
-        return {}
-    key = (_key(config.credentials), str(config.account_id or ''), str(zone))
-    now = time.monotonic()
-    with _GUARD:
-        cached = _SNAPSHOT_CACHE.get(key)
-    if ttl and ttl > 0 and cached and now - cached[0] < ttl:
-        return cached[1]
-    try:
-        account, rows, state, info = _read(config, zone=zone)
-    except Exception:
-        if cached:
-            return cached[1]  # keep the last good broker figures if a read fails
-        raise
+def _snapshot_from_read(config: UserConfig, account: str, rows: list[dict[str, Any]],
+                        state: dict[str, Any], info: dict[str, Any], zone: Any = None) -> dict[str, Any]:
+    """Build one broker-app snapshot from data returned by `_read`."""
     orders_error = info.get('orders_error')
     summary = closed_summary(rows, zone)
     balance = _number(state, 'balance', 'accountBalance', 'cashBalance')
@@ -689,8 +728,72 @@ def account_snapshot(config: UserConfig, ttl: float = 15.0, zone: Any = None) ->
             'month_count': int(month['count']),
             'equity_curve': curve[-160:],
         })
+    return snap
+
+
+def _snapshot_refresh_worker(config: UserConfig, key: tuple, zone: Any) -> None:
+    try:
+        account, rows, state, info = _read(config, zone=zone, orders_ttl=_SNAPSHOT_ORDERS_TTL)
+        snap = _snapshot_from_read(config, account, rows, state, info, zone)
+        with _GUARD:
+            _SNAPSHOT_CACHE[key] = (time.monotonic(), snap)
+            _SNAPSHOT_RETRY_AT.pop(key, None)
+    except Exception as exc:  # noqa: BLE001
+        _log.info('TradeLocker snapshot refresh failed: %s', report_error_hint(exc))
+        with _GUARD:
+            _SNAPSHOT_RETRY_AT[key] = time.monotonic() + _SNAPSHOT_RETRY_SECONDS
+    finally:
+        with _GUARD:
+            _SNAPSHOT_REFRESHING.discard(key)
+
+
+def _start_snapshot_refresh(config: UserConfig, key: tuple, zone: Any) -> None:
     with _GUARD:
-        _SNAPSHOT_CACHE[key] = (now, snap)
+        if key in _SNAPSHOT_REFRESHING:
+            return
+        if time.monotonic() < _SNAPSHOT_RETRY_AT.get(key, 0.0):
+            return
+        _SNAPSHOT_REFRESHING.add(key)
+    threading.Thread(target=_snapshot_refresh_worker, args=(config, key, zone),
+                     name='tl-snapshot', daemon=True).start()
+
+
+def account_snapshot(config: UserConfig, ttl: float = 15.0, zone: Any = None,
+                     wait: bool = True) -> dict[str, Any]:
+    """Cached broker-app figures for the Mainframe (empty dict when unavailable).
+
+    A cached snapshot is returned at once and refreshed in the background, even
+    when it is stale, so pages and commands never wait for the broker. With no
+    snapshot yet, wait=True reads once synchronously; wait=False starts the
+    background refresh and returns {}.
+    """
+    if not config.credentials or not str(config.account_id or '').strip():
+        return {}
+    key = (_key(config.credentials), str(config.account_id or ''), str(zone))
+    now = time.monotonic()
+    with _GUARD:
+        cached = _SNAPSHOT_CACHE.get(key)
+    if cached and ttl and ttl > 0 and now - cached[0] < ttl:
+        return cached[1]
+    if cached:
+        _start_snapshot_refresh(config, key, zone)
+        return cached[1]
+    if not wait:
+        _start_snapshot_refresh(config, key, zone)
+        return {}
+    try:
+        account, rows, state, info = _read(config, zone=zone, orders_ttl=_SNAPSHOT_ORDERS_TTL)
+    except Exception:
+        with _GUARD:
+            cached = _SNAPSHOT_CACHE.get(key)
+        if cached:
+            return cached[1]  # keep the last good broker figures if a read fails
+        with _GUARD:
+            _SNAPSHOT_RETRY_AT[key] = time.monotonic() + _SNAPSHOT_RETRY_SECONDS
+        raise
+    snap = _snapshot_from_read(config, account, rows, state, info, zone)
+    with _GUARD:
+        _SNAPSHOT_CACHE[key] = (time.monotonic(), snap)
     return snap
 
 

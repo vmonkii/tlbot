@@ -466,7 +466,7 @@ def _broker_breakdown(snap: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def today_breakdown(uid: Any = None, store: Any = None) -> dict[str, Any]:
+def today_breakdown(uid: Any = None, store: Any = None, wait: bool = True) -> dict[str, Any]:
     """Structured breakdown of today's closed trades, what worked and what to improve."""
     day = time.strftime("%Y-%m-%d", time.gmtime())
     out: dict[str, Any] = {
@@ -489,7 +489,7 @@ def today_breakdown(uid: Any = None, store: Any = None) -> dict[str, Any]:
     if ucfg is not None and str(getattr(ucfg, "broker", "") or "").lower() == "tradelocker":
         from bot import account_report
         try:
-            snap = account_report.account_snapshot(ucfg, ttl=12)
+            snap = account_report.account_snapshot(ucfg, ttl=30, wait=wait)
         except Exception as exc:  # noqa: BLE001
             reason = account_report.report_error_hint(exc)
             out.update({"source": "broker", "mode_scope": "broker",
@@ -1185,7 +1185,7 @@ def panel_payload(uid: Any = None, store: Any = None, include_news: bool = True,
     st = status(include_health=True)
     out: dict[str, Any] = {
         "status": st,
-        "today": today_breakdown(uid=uid, store=store),
+        "today": today_breakdown(uid=uid, store=store, wait=False),
         "server_time": time.time(),
     }
     if include_static:
