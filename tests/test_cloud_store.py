@@ -178,6 +178,71 @@ def test_user_config_save_requests_backup(monkeypatch, tmp_path) -> None:
     assert calls == [1, 1]
 
 
+def test_list_user_configs_returns_every_saved_user(monkeypatch, tmp_path) -> None:
+    from bot.models import UserConfig
+    from bot.security import CredentialCipher
+    from bot.storage import UserConfigStore
+
+    key = Fernet.generate_key().decode()
+    store = UserConfigStore(str(tmp_path / "data" / "bot.db"), CredentialCipher(key))
+    store.save_user_config(7, UserConfig(broker="crypto_paper", enabled=True))
+    store.save_user_config(8, UserConfig(broker="tradovate", enabled=False))
+    rows = dict(store.list_user_configs())
+    assert rows[7].enabled is True and rows[7].broker == "crypto_paper"
+    assert rows[8].enabled is False and rows[8].broker == "tradovate"
+
+
+def test_resume_running_restarts_only_enabled_users(monkeypatch) -> None:
+    import asyncio
+    from bot.engine import EngineManager
+    from bot.models import UserConfig
+
+    class Store:
+        def list_user_configs(self):
+            return [
+                (1, UserConfig(broker="tradelocker", enabled=True)),
+                (2, UserConfig(broker="tradelocker", enabled=False)),
+                (3, UserConfig(broker="crypto_paper", enabled=True)),
+            ]
+
+    manager = EngineManager(Store())
+    calls: list[tuple[int, bool]] = []
+    tries = {"3": 0}
+
+    async def fake_start(user_id, *, confirm_live=False):
+        calls.append((user_id, confirm_live))
+        if user_id == 3 and tries["3"] == 0:
+            tries["3"] += 1
+            raise RuntimeError("broker not ready")
+        return "live_started"
+
+    monkeypatch.setattr(manager, "start", fake_start)
+    resumed = asyncio.run(manager.resume_running(attempts=3, delay=0))
+    assert calls == [(1, True), (3, True), (3, True)]
+    assert sorted(resumed) == ["1", "3"]
+
+
+def test_resume_running_keeps_flag_when_all_attempts_fail(monkeypatch) -> None:
+    import asyncio
+    from bot.engine import EngineManager
+    from bot.models import UserConfig
+
+    class Store:
+        def list_user_configs(self):
+            return [(5, UserConfig(broker="tradelocker", enabled=True))]
+
+    manager = EngineManager(Store())
+    calls: list[int] = []
+
+    async def fake_start(user_id, *, confirm_live=False):
+        calls.append(user_id)
+        raise RuntimeError("broker down")
+
+    monkeypatch.setattr(manager, "start", fake_start)
+    assert asyncio.run(manager.resume_running(attempts=3, delay=0)) == []
+    assert calls == [5, 5, 5]
+
+
 def test_credentials_and_settings_writers_request_backup(monkeypatch, tmp_path) -> None:
     from bot import advisor, mainframe, tradingview
 

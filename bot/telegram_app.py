@@ -2122,17 +2122,26 @@ class TelegramTradingBot:
                 pass
             await asyncio.sleep(30)
 
+    async def _resume_after_restart(self) -> None:
+        """Put auto trading back on the same account after a restart."""
+        try:
+            await self._manager.resume_running()
+        except Exception as exc:  # noqa: BLE001 - resume must never stop the bot
+            logging.getLogger(__name__).warning("Auto-resume failed: %s", exc)
+
     async def _on_post_init(self, app) -> None:
+        self._resume_task = asyncio.create_task(self._resume_after_restart())
         self._daily_reset_task = asyncio.create_task(self._daily_reset_loop(app))
 
     async def _on_post_shutdown(self, app) -> None:
-        task = getattr(self, "_daily_reset_task", None)
-        if task is not None and not task.done():
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
+        for attr in ("_resume_task", "_daily_reset_task"):
+            task = getattr(self, attr, None)
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
 
     def run(self) -> None:
         self._app.post_init = self._on_post_init

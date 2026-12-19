@@ -52,6 +52,20 @@ class UserConfigStore:
         payload = self._cipher.decrypt_json(row[0])
         return UserConfig.from_dict(payload)
 
+    def list_user_configs(self) -> list[tuple[int, UserConfig]]:
+        """All saved user configs, used to resume trading after a restart."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT telegram_user_id, encrypted_payload FROM user_configs"
+            ).fetchall()
+        out: list[tuple[int, UserConfig]] = []
+        for user_id, payload in rows:
+            try:
+                out.append((int(user_id), UserConfig.from_dict(self._cipher.decrypt_json(payload))))
+            except Exception:  # noqa: BLE001 - one bad row must not stop the others
+                continue
+        return out
+
     def save_user_config(self, telegram_user_id: int, config: UserConfig) -> None:
         encrypted_payload = self._cipher.encrypt_json(config.to_dict())
         with self._connect() as conn:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import re
 import time
@@ -1787,9 +1788,10 @@ class EngineManager:
                 raise RuntimeError(str(exc)) from exc
             scanner.running = True
             self._last_paper.pop(user_id, None)
-            if plan.real:
-                config.enabled = True
-                self._store.save_user_config(user_id, config)
+            # Remember that this user was running, including simulation, so a
+            # restart can put the bot back on the same account. /stop clears it.
+            config.enabled = True
+            self._store.save_user_config(user_id, config)
             task = asyncio.create_task(scanner.run(), name=f"allout-{plan.mode}-{user_id}")
             self._engines[user_id] = (scanner, task)
             return {"sim": "paper_started", "demo": "demo_started", "live": "live_started"}[plan.mode]
@@ -1806,6 +1808,42 @@ class EngineManager:
         task = asyncio.create_task(engine.run(), name=f"broker-engine-{user_id}")
         self._engines[user_id] = (engine, task)
         return "started"
+
+    async def resume_running(self, *, attempts: int = 3, delay: float = 5.0) -> list[str]:
+        """Start auto trading again for every user who had it running before a restart.
+
+        Saved configs keep the broker and active account, so the bot resumes on
+        the same account. LIVE AllOut resumes without asking again, because the
+        user had already confirmed it by starting it. Only /stop (or changing
+        credentials or broker) clears the flag.
+        """
+        log = logging.getLogger("engine")
+        try:
+            configs = self._store.list_user_configs()
+        except Exception as exc:  # noqa: BLE001 - resume must never stop startup
+            log.warning("Auto-resume skipped: %s", exc)
+            return []
+        resumed: list[str] = []
+        for user_id, config in configs:
+            if not getattr(config, "enabled", False):
+                continue
+            last_err = ""
+            for attempt in range(1, max(1, attempts) + 1):
+                try:
+                    state = await self.start(user_id, confirm_live=True)
+                    log.info("Auto-resume: trading is running again for user %s (%s)", user_id, state)
+                    resumed.append(str(user_id))
+                    break
+                except Exception as exc:  # noqa: BLE001 - try again on the next attempt
+                    last_err = str(exc)
+                    if attempt < attempts:
+                        log.warning("Auto-resume failed for user %s (attempt %d/%d): %s; retrying",
+                                    user_id, attempt, attempts, last_err)
+                        await asyncio.sleep(delay)
+            else:
+                log.warning("Auto-resume could not start user %s: %s. The flag stays set for the next restart.",
+                            user_id, last_err)
+        return resumed
 
     async def stop(self, user_id: int) -> str:
         active = self._engines.get(user_id)
