@@ -335,9 +335,8 @@ def _reset_tl_rate_gate():
     brokers._reset_tradelocker_rate_limit_state()
 
 
-def test_tradelocker_rate_limit_stops_retries_and_cools_down_shared_state():
+def test_tradelocker_rate_limit_does_not_block_next_call():
     import requests
-    from bot import brokers
 
     calls = []
 
@@ -347,22 +346,16 @@ def test_tradelocker_rate_limit_stops_retries_and_cools_down_shared_state():
             resp = requests.Response()
             resp.status_code = 429
             resp._content = b"error code: 1015"
-            resp.headers["Retry-After"] = "45"
             raise requests.HTTPError("429 Too Many Requests", response=resp)
 
     client = object.__new__(TradeLockerBrokerClient)
     client._tl = TL()
     with pytest.raises(BrokerApiError, match="Cloudflare 1015"):
         client._call_with_retry(client._tl.get_quotes, 4709)
-    assert calls == [4709]
-    # The next call is blocked in memory; it must not touch the network.
-    with pytest.raises(BrokerApiError, match="cooling down"):
+    # No long cooldown: the next attempt is allowed right away (only gate spacing).
+    with pytest.raises(BrokerApiError, match="retrying on the next scan"):
         client._call_with_retry(client._tl.get_quotes, 4690)
-    assert calls == [4709]
-    assert brokers._TL_COOLDOWN_UNTIL > 0
-    import time
-    remaining = brokers._TL_COOLDOWN_UNTIL - time.monotonic()
-    assert remaining > 800      # Cloudflare 1015 gets a long cooldown, not 65 seconds
+    assert calls == [4709, 4690]
 
 
 def test_cloudflare_1015_html_page_is_detected_as_rate_limit():
@@ -436,13 +429,14 @@ def test_sdk_shaped_429_html_error_without_response_is_rate_limit():
     assert brokers._tl_is_rate_limit_error(html403) is True
 
 
-def test_plain_429_cooldown_uses_retry_after():
+def test_plain_429_does_not_block_next_call():
     import requests
-    import time
-    from bot import brokers
+
+    calls = []
 
     class TL:
         def get_quotes(self, instrument_id):
+            calls.append(instrument_id)
             raise requests.HTTPError(
                 "Received response: '{}' from https://demo.tradelocker.com/backend-api/trade/quotes: "
                 "'429 Client Error: Too Many Requests for url'"
@@ -450,10 +444,10 @@ def test_plain_429_cooldown_uses_retry_after():
 
     client = object.__new__(TradeLockerBrokerClient)
     client._tl = TL()
-    with pytest.raises(BrokerApiError, match="rate limit"):
-        client._call_with_retry(client._tl.get_quotes, 4709)
-    remaining = brokers._TL_COOLDOWN_UNTIL - time.monotonic()
-    assert 50 <= remaining <= 70
+    for instrument_id in (4709, 4690):
+        with pytest.raises(BrokerApiError, match="HTTP 429"):
+            client._call_with_retry(client._tl.get_quotes, instrument_id)
+    assert calls == [4709, 4690]
 
 
 def test_sdk_builtin_retry_is_disabled_on_client():

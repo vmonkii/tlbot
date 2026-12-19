@@ -53,7 +53,8 @@ RAPID_MODES = tuple(m for m in (
 STYLES = {'rapid', 'classic', 'all'}
 QUOTE_CONCURRENCY = 4         # symbols quoted in parallel per scan cycle (keeps broker rate limits calm)
 SYMBOL_DROP_AFTER = 3         # failed quotes (with every alternate tried) before a market is dropped
-MARKET_CLOSED_COOLDOWN = 1800  # 30 min pause after the broker says the market is closed
+MARKET_CLOSED_RETRY_SECONDS = 60    # re-check a closed market after 1 minute
+MARKET_CLOSED_NOTICE_EVERY = 1800  # at most one closed-market notice per 30 minutes
 SYMBOL_SUFFIXES = ('.ecn', '.cash', '.raw', '.pro')
 # The same instrument is written differently broker to broker. When a quote
 # fails we try these before giving up on the market.
@@ -1287,13 +1288,13 @@ class AllOutScanner:
             closed = any(w in low for w in ('market closed', 'market is closed', 'outside', 'session', 'not tradable', 'trading hours', 'closed', 'not allowed'))
             rate_limited = any(w in low for w in ('cooling down', 'rate limit', 'too many requests', '1015'))
             if closed:
-                until = time.time() + MARKET_CLOSED_COOLDOWN
+                until = time.time() + MARKET_CLOSED_RETRY_SECONDS
                 self._closed_until[symbol] = max(self._closed_until.get(symbol, 0.0), until)
                 self._failed_until[symbol] = max(self._failed_until.get(symbol, 0.0), self._closed_until[symbol])
-                hint = ' The market is closed. AllOut paused this market and will try again after it opens.'
+                hint = ' The market is closed. AllOut will retry in about a minute.'
             elif rate_limited:
-                self._failed_until[symbol] = time.time() + 90
-                hint = ' TradeLocker is cooling down after a rate limit; AllOut will retry later.'
+                self._failed_until[symbol] = time.time() + 2
+                hint = ' TradeLocker rate limit; AllOut will retry on the next scan.'
             else:
                 self._failed_until[symbol] = time.time() + 300
                 hint = ' AllOut will retry later.' if 'not tradable' in low or 'symbol' in low else ''
@@ -1969,10 +1970,10 @@ class AllOutScanner:
             await self._tick(candidate, price, now)
             return
         why = self._why(exc).lower()
-        if 'cooling down' in why or 'rate limit' in why or 'too many requests' in why:
-            self.last_error = f'{symbol}: TradeLocker is cooling down after a rate limit; waiting before the next scan.'
-            self._failed_until[symbol] = now + 5.0
-            return          # a broker-wide cooldown is not a bad symbol
+        if any(w in why for w in ('rate limit', 'too many requests', '429', '1015', 'cloudflare')):
+            self.last_error = f'{symbol}: TradeLocker rate limit; retrying shortly.'
+            self._failed_until[symbol] = now + 2.0
+            return          # a broker-wide rate limit is not a bad symbol
         misses = self._misses.get(symbol, 0) + 1
         self._misses[symbol] = misses
         self._failed_until[symbol] = now + 10
@@ -2042,7 +2043,7 @@ class AllOutScanner:
         if symbol is None:
             return f'{name} is not on the AllOut market list (/allout symbols).'
         if time.time() < self._closed_until.get(symbol, 0.0):
-            return f'{symbol}: market is closed. AllOut paused this market until it opens.'
+            return f'{symbol}: market is closed. AllOut will check again in about a minute.'
         if not (math.isfinite(risk) and risk > 0):
             return 'The setup has no usable stop distance.'
         if symbol in self.positions:
@@ -2060,14 +2061,14 @@ class AllOutScanner:
             except Exception:
                 pass
 
-    def _notify_market_closed(self, symbol: str, label: str, until: float) -> None:
-        """Say once per closed period; a closed market must not spam Telegram."""
-        if self._closed_notice_at.get(symbol, 0.0) >= until:
+    def _notify_market_closed(self, symbol: str, label: str) -> None:
+        """A closed market must not spam Telegram: one notice per 30 minutes."""
+        now = time.time()
+        if now - self._closed_notice_at.get(symbol, 0.0) < MARKET_CLOSED_NOTICE_EVERY:
             return
-        self._closed_notice_at[symbol] = until
-        mins = max(1, int(math.ceil((until - time.time()) / 60.0)))
-        self._say(f'⏸️ AllOut paused {label} ({symbol}): the market is closed. No order sent. '
-                  f'Next try in about {mins} min.')
+        self._closed_notice_at[symbol] = now
+        self._say(f'⏸️ AllOut skipped {label} ({symbol}): the market is closed. No order sent. '
+                  f'AllOut will check again shortly.')
 
     async def _market_closed_now(self, symbol: str) -> bool:
         """Ask the broker whether the session is closed before sending an order."""
@@ -2082,7 +2083,7 @@ class AllOutScanner:
             return False
 
     def _pause_closed_market(self, symbol: str) -> float:
-        until = time.time() + MARKET_CLOSED_COOLDOWN
+        until = time.time() + MARKET_CLOSED_RETRY_SECONDS
         self._closed_until[symbol] = max(self._closed_until.get(symbol, 0.0), until)
         self._failed_until[symbol] = max(self._failed_until.get(symbol, 0.0), self._closed_until[symbol])
         return self._closed_until[symbol]
@@ -2101,9 +2102,8 @@ class AllOutScanner:
                     self._say(f'❌ AllOut skipped {label} {word} ({symbol}): that market is not on the AllOut list.')
                     continue
                 symbol = fresh
-            closed_until = self._closed_until.get(symbol, 0.0)
-            if time.time() < closed_until:
-                self._notify_market_closed(symbol, label, closed_until)
+            if time.time() < self._closed_until.get(symbol, 0.0):
+                self._notify_market_closed(symbol, label)
                 continue
             try:
                 why = await self._take_chart(client, symbol, side, risk, rr, label)
@@ -2112,10 +2112,9 @@ class AllOutScanner:
             if why:
                 low = why.lower()
                 if any(w in low for w in ('market is closed', 'market closed', 'trading is not allowed', 'market is probably closed')):
-                    until = self._closed_until.get(symbol, 0.0)
-                    if until <= time.time():
-                        until = self._pause_closed_market(symbol)
-                    self._notify_market_closed(symbol, label, until)
+                    if self._closed_until.get(symbol, 0.0) <= time.time():
+                        self._pause_closed_market(symbol)
+                    self._notify_market_closed(symbol, label)
                 else:
                     self._say(f'❌ AllOut skipped {label} {word} ({symbol}): {why}')
             else:
@@ -2207,22 +2206,6 @@ class AllOutScanner:
         got a price once every few tens of seconds and its bars - and therefore
         its signals - arrived far too slowly to ever trade.
         """
-        cooldown = getattr(client, 'rate_limit_remaining', None)
-        if callable(cooldown):
-            try:
-                remaining = float(cooldown())
-            except Exception:
-                remaining = 0.0
-            if math.isfinite(remaining) and remaining > 0:
-                kind_getter = getattr(client, 'rate_limit_kind', None)
-                try:
-                    kind = str(kind_getter() or '').strip() if callable(kind_getter) else ''
-                except Exception:
-                    kind = ''
-                label = f' ({kind})' if kind else ''
-                self.last_error = (f'TradeLocker cooling down after a rate-limit block{label}; '
-                                   f'next try in {int(math.ceil(remaining))}s.')
-                return
         await self._drain_chart_queue(client)
         now = time.time()
         await self._adopt_open_positions(client, now)

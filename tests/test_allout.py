@@ -389,14 +389,14 @@ def test_closed_market_pauses_chart_entry_and_does_not_spam(tmp_path):
     assert orders == [] and "EURUSD" not in sc.positions
     assert len(said) == 1
     assert "market is closed" in said[0] and "No order sent" in said[0]
-    assert sc._closed_until["EURUSD"] > time.time() + 1500
+    assert time.time() + 30 < sc._closed_until["EURUSD"] <= time.time() + 90
     # A fresh chart setup during the pause is refused at once and not queued.
     msg = sc.request_chart_entry("EURUSD", 1, 0.005, 2.0, "EUR/USD")
     assert "closed" in msg
     assert len(sc.chart_queue) == 0
 
 
-def test_closed_market_order_rejection_sets_long_pause(tmp_path, monkeypatch):
+def test_closed_market_order_rejection_sets_short_retry(tmp_path, monkeypatch):
     import time
     from types import SimpleNamespace
 
@@ -428,46 +428,49 @@ def test_closed_market_order_rejection_sets_long_pause(tmp_path, monkeypatch):
     before = time.time()
     assert asyncio.run(sc._open_real(trade, 1.10, before)) is None
     assert "retry in 5 minutes" not in sc.skip.lower()
-    assert "paused" in sc.skip.lower()
-    assert sc._closed_until["EURUSD"] >= before + 1700
-    assert sc._failed_until["EURUSD"] >= before + 1700
+    assert "market is closed" in sc.skip.lower()
+    assert before + 50 <= sc._closed_until["EURUSD"] <= before + 90
+    assert before + 50 <= sc._failed_until["EURUSD"] <= before + 90
 
 
-def test_rate_limit_cooldown_does_not_drop_market(tmp_path):
+def test_rate_limit_error_does_not_drop_market_or_block_scan(tmp_path):
     import time
-    from types import SimpleNamespace
 
     from bot.brokers import BrokerApiError
 
     sc = _real_allout_scanner(tmp_path)
+    err = BrokerApiError("TradeLocker Cloudflare 1015 block; retrying on the next scan.")
 
     class Client:
         def get_last_price(self, symbol):
-            raise BrokerApiError("TradeLocker cooling down after a rate limit; retry in 60s.")
+            raise err
 
-    asyncio.run(sc._symbol_failed(Client(), "EURUSD",
-                                  BrokerApiError("TradeLocker cooling down after a rate limit; retry in 60s."),
-                                  time.time()))
+    before = time.time()
+    asyncio.run(sc._symbol_failed(Client(), "EURUSD", err, before))
     assert "EURUSD" in sc.markets
     assert sc._misses.get("EURUSD", 0) == 0
+    assert sc._failed_until["EURUSD"] <= before + 3.0
 
 
-def test_scan_skips_while_tradelocker_cools_down(tmp_path):
+def test_scan_runs_a_quote_attempt_even_after_rate_limit(tmp_path):
     sc = _real_allout_scanner(tmp_path)
     calls = []
 
     class Client:
-        def rate_limit_remaining(self):
-            return 120.0
-
         def get_last_price(self, symbol):
-            calls.append(("quote", symbol))
+            calls.append(symbol)
             return 1.10
 
         def list_open_positions(self, **kwargs):
-            calls.append(("positions",))
             return []
 
+        def _call_first(self, *args, **kwargs):
+            return []
+
+    sc._seed = _async_noop
     asyncio.run(sc._scan(Client()))
-    assert calls == []
-    assert "cooling down" in sc.last_error.lower()
+    assert calls, "scan must keep quoting markets instead of pausing"
+
+
+async def _async_noop(*args, **kwargs):
+    return None
