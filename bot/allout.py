@@ -51,8 +51,9 @@ RAPID_MODES = tuple(m for m in (
     'breakout_sma_momentum', 'orb_ma_trend',
 ) if m in SUPPORTED_STRATEGY_MODES)
 STYLES = {'rapid', 'classic', 'all'}
-QUOTE_CONCURRENCY = 8         # symbols quoted in parallel per scan cycle (keeps broker rate limits calm)
+QUOTE_CONCURRENCY = 4         # symbols quoted in parallel per scan cycle (keeps broker rate limits calm)
 SYMBOL_DROP_AFTER = 3         # failed quotes (with every alternate tried) before a market is dropped
+MARKET_CLOSED_COOLDOWN = 1800  # 30 min pause after the broker says the market is closed
 SYMBOL_SUFFIXES = ('.ecn', '.cash', '.raw', '.pro')
 # The same instrument is written differently broker to broker. When a quote
 # fails we try these before giving up on the market.
@@ -394,6 +395,8 @@ class AllOutScanner:
         self._engines: dict[tuple[str, int], ScalpStrategy] = {}
         self._quote_ts: dict[str, float] = {}
         self._failed_until: dict[str, float] = {}
+        self._closed_until: dict[str, float] = {}  # market closed: pause entries and scans
+        self._closed_notice_at: dict[str, float] = {}  # closed notice already sent for this pause
         self._misses: dict[str, int] = {}          # consecutive failed quotes per market
         self.dropped: dict[str, str] = {}          # market -> why it left the watchlist
         self._level_cache: dict[str, tuple[Any, dict[str, Any]]] = {}
@@ -1281,10 +1284,20 @@ class AllOutScanner:
             reason = self._why(exc)
             self.last_error = f'{symbol}: order rejected ({reason}).'
             low = reason.lower()
-            hint = (' Market is probably closed or the symbol is not tradable now; retry in 5 minutes.'
-                    if any(w in low for w in ('market closed', 'outside', 'session', 'not tradable', 'trading hours', 'closed', 'not allowed')) else '')
+            closed = any(w in low for w in ('market closed', 'market is closed', 'outside', 'session', 'not tradable', 'trading hours', 'closed', 'not allowed'))
+            rate_limited = any(w in low for w in ('cooling down', 'rate limit', 'too many requests', '1015'))
+            if closed:
+                until = time.time() + MARKET_CLOSED_COOLDOWN
+                self._closed_until[symbol] = max(self._closed_until.get(symbol, 0.0), until)
+                self._failed_until[symbol] = max(self._failed_until.get(symbol, 0.0), self._closed_until[symbol])
+                hint = ' The market is closed. AllOut paused this market and will try again after it opens.'
+            elif rate_limited:
+                self._failed_until[symbol] = time.time() + 90
+                hint = ' TradeLocker is cooling down after a rate limit; AllOut will retry later.'
+            else:
+                self._failed_until[symbol] = time.time() + 300
+                hint = ' AllOut will retry later.' if 'not tradable' in low or 'symbol' in low else ''
             self.skip = f'{symbol} {trade.mode}: order rejected by the broker ({reason}).{hint}'
-            self._failed_until[symbol] = time.time() + 300
             return None
         entry, filled = price, qty
         if callable(getattr(self._client, 'get_open_position', None)):
@@ -1955,6 +1968,11 @@ class AllOutScanner:
             self.last_error = f'{symbol}: the broker answers to {candidate}; switched to it.'
             await self._tick(candidate, price, now)
             return
+        why = self._why(exc).lower()
+        if 'cooling down' in why or 'rate limit' in why or 'too many requests' in why:
+            self.last_error = f'{symbol}: TradeLocker is cooling down after a rate limit; waiting before the next scan.'
+            self._failed_until[symbol] = now + 5.0
+            return          # a broker-wide cooldown is not a bad symbol
         misses = self._misses.get(symbol, 0) + 1
         self._misses[symbol] = misses
         self._failed_until[symbol] = now + 10
@@ -2023,6 +2041,8 @@ class AllOutScanner:
         symbol = self.resolve_market(name)
         if symbol is None:
             return f'{name} is not on the AllOut market list (/allout symbols).'
+        if time.time() < self._closed_until.get(symbol, 0.0):
+            return f'{symbol}: market is closed. AllOut paused this market until it opens.'
         if not (math.isfinite(risk) and risk > 0):
             return 'The setup has no usable stop distance.'
         if symbol in self.positions:
@@ -2040,6 +2060,33 @@ class AllOutScanner:
             except Exception:
                 pass
 
+    def _notify_market_closed(self, symbol: str, label: str, until: float) -> None:
+        """Say once per closed period; a closed market must not spam Telegram."""
+        if self._closed_notice_at.get(symbol, 0.0) >= until:
+            return
+        self._closed_notice_at[symbol] = until
+        mins = max(1, int(math.ceil((until - time.time()) / 60.0)))
+        self._say(f'⏸️ AllOut paused {label} ({symbol}): the market is closed. No order sent. '
+                  f'Next try in about {mins} min.')
+
+    async def _market_closed_now(self, symbol: str) -> bool:
+        """Ask the broker whether the session is closed before sending an order."""
+        if not self.plan.real or self._client is None:
+            return False
+        checker = getattr(self._client, 'market_is_closed', None)
+        if not callable(checker):
+            return False
+        try:
+            return bool(await asyncio.to_thread(checker, symbol))
+        except Exception:
+            return False
+
+    def _pause_closed_market(self, symbol: str) -> float:
+        until = time.time() + MARKET_CLOSED_COOLDOWN
+        self._closed_until[symbol] = max(self._closed_until.get(symbol, 0.0), until)
+        self._failed_until[symbol] = max(self._failed_until.get(symbol, 0.0), self._closed_until[symbol])
+        return self._closed_until[symbol]
+
     async def _drain_chart_queue(self, client: Any) -> None:
         while self.chart_queue:
             symbol, side, risk, rr, label, queued = self.chart_queue.popleft()
@@ -2054,12 +2101,23 @@ class AllOutScanner:
                     self._say(f'❌ AllOut skipped {label} {word} ({symbol}): that market is not on the AllOut list.')
                     continue
                 symbol = fresh
+            closed_until = self._closed_until.get(symbol, 0.0)
+            if time.time() < closed_until:
+                self._notify_market_closed(symbol, label, closed_until)
+                continue
             try:
                 why = await self._take_chart(client, symbol, side, risk, rr, label)
             except Exception as exc:
                 why = f'failed ({self._why(exc)})'
             if why:
-                self._say(f'❌ AllOut skipped {label} {word} ({symbol}): {why}')
+                low = why.lower()
+                if any(w in low for w in ('market is closed', 'market closed', 'trading is not allowed', 'market is probably closed')):
+                    until = self._closed_until.get(symbol, 0.0)
+                    if until <= time.time():
+                        until = self._pause_closed_market(symbol)
+                    self._notify_market_closed(symbol, label, until)
+                else:
+                    self._say(f'❌ AllOut skipped {label} {word} ({symbol}): {why}')
             else:
                 p = self.positions.get(symbol)
                 if p is not None:
@@ -2078,6 +2136,13 @@ class AllOutScanner:
             return 'already in a trade on it.'
         if len(self.positions) >= self.max_open:
             return f'all {self.max_open} slot(s) are in use.'
+        closed_until = self._closed_until.get(symbol, 0.0)
+        if now < closed_until:
+            return 'market is closed; AllOut paused this market until it opens.'
+        if await self._market_closed_now(symbol):
+            self._pause_closed_market(symbol)
+            self.last_error = f'{symbol}: market is closed; AllOut paused this market until it opens.'
+            return 'market is closed; no order sent.'
         lim = resolve_daily_limit(self._equity(), base)
         if lim > 0 and self.net <= -abs(lim):
             return 'daily loss limit reached.'

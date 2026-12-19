@@ -363,3 +363,90 @@ def test_default_exits_and_legacy_upgrade(tmp_path):
     g.strategy.symbol = "NAS100"
     assert route_config_symbol(g, "tradovate") is True
     assert g.strategy.symbol == "MNQM6"
+
+
+def test_closed_market_pauses_chart_entry_and_does_not_spam(tmp_path):
+    import time
+
+    sc = _real_allout_scanner(tmp_path)
+    sc.running = True
+    said = []
+    sc.notify = said.append
+    orders = []
+
+    class Client:
+        def market_is_closed(self, symbol):
+            return True
+
+        def place_market_order(self, **kwargs):
+            orders.append(kwargs)
+            return {"ok": True}
+
+    sc._client = Client()
+    assert sc.request_chart_entry("EURUSD", -1, 0.005, 2.0, "EUR/USD") == ""
+    assert sc.request_chart_entry("EURUSD", -1, 0.005, 2.0, "EUR/USD") == ""
+    asyncio.run(sc._drain_chart_queue(sc._client))
+    assert orders == [] and "EURUSD" not in sc.positions
+    assert len(said) == 1
+    assert "market is closed" in said[0] and "No order sent" in said[0]
+    assert sc._closed_until["EURUSD"] > time.time() + 1500
+    # A fresh chart setup during the pause is refused at once and not queued.
+    msg = sc.request_chart_entry("EURUSD", 1, 0.005, 2.0, "EUR/USD")
+    assert "closed" in msg
+    assert len(sc.chart_queue) == 0
+
+
+def test_closed_market_order_rejection_sets_long_pause(tmp_path, monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    import bot.margin as margin
+    from bot.brokers import BrokerApiError
+
+    sc = _real_allout_scanner(tmp_path)
+
+    class Client:
+        handles_margin = False
+
+        def place_market_order(self, **kwargs):
+            raise BrokerApiError("EUR/USD: market is closed; trading is not allowed now. Try again when the market opens.")
+
+    sc._client = Client()
+
+    async def fake_position(symbol):
+        return True, 0.0, 0, 0.0
+
+    async def fake_refresh(now):
+        return None
+
+    sc._broker_position = fake_position
+    sc._refresh_balance = fake_refresh
+    monkeypatch.setattr(margin, "margin_per_unit", lambda *a, **k: 1.0)
+    monkeypatch.setattr(margin, "cap_qty_by_margin", lambda qty, *a, **k: qty)
+    trade = SimpleNamespace(symbol="EURUSD", mode="chart_setup", qty=0.01, stop=1.09,
+                            target=1.12, risk_money=1.0, side=-1, cost=0.0)
+    before = time.time()
+    assert asyncio.run(sc._open_real(trade, 1.10, before)) is None
+    assert "retry in 5 minutes" not in sc.skip.lower()
+    assert "paused" in sc.skip.lower()
+    assert sc._closed_until["EURUSD"] >= before + 1700
+    assert sc._failed_until["EURUSD"] >= before + 1700
+
+
+def test_rate_limit_cooldown_does_not_drop_market(tmp_path):
+    import time
+    from types import SimpleNamespace
+
+    from bot.brokers import BrokerApiError
+
+    sc = _real_allout_scanner(tmp_path)
+
+    class Client:
+        def get_last_price(self, symbol):
+            raise BrokerApiError("TradeLocker cooling down after a rate limit; retry in 60s.")
+
+    asyncio.run(sc._symbol_failed(Client(), "EURUSD",
+                                  BrokerApiError("TradeLocker cooling down after a rate limit; retry in 60s."),
+                                  time.time()))
+    assert "EURUSD" in sc.markets
+    assert sc._misses.get("EURUSD", 0) == 0

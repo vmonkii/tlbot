@@ -320,3 +320,128 @@ def test_engine_adopts_existing_broker_position_on_start():
 
     assert asyncio.run(flat._adopt_broker_position(_FlatClient())) is False
     assert flat._state.position_side == 0
+
+
+# ---------------------------------------------------------------------------
+# Rate-limit gate and market-session checks
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _reset_tl_rate_gate():
+    from bot import brokers
+    brokers._reset_tradelocker_rate_limit_state()
+    yield
+    brokers._reset_tradelocker_rate_limit_state()
+
+
+def test_tradelocker_rate_limit_stops_retries_and_cools_down_shared_state():
+    import requests
+    from bot import brokers
+
+    calls = []
+
+    class TL:
+        def get_quotes(self, instrument_id):
+            calls.append(instrument_id)
+            resp = requests.Response()
+            resp.status_code = 429
+            resp._content = b"error code: 1015"
+            resp.headers["Retry-After"] = "45"
+            raise requests.HTTPError("429 Too Many Requests", response=resp)
+
+    client = object.__new__(TradeLockerBrokerClient)
+    client._tl = TL()
+    with pytest.raises(BrokerApiError, match="rate limit"):
+        client._call_with_retry(client._tl.get_quotes, 4709)
+    assert calls == [4709]
+    # The next call is blocked in memory; it must not touch the network.
+    with pytest.raises(BrokerApiError, match="cooling down"):
+        client._call_with_retry(client._tl.get_quotes, 4690)
+    assert calls == [4709]
+    assert brokers._TL_COOLDOWN_UNTIL > 0
+
+
+def test_cloudflare_1015_html_page_is_detected_as_rate_limit():
+    import requests
+    from bot import brokers
+
+    resp = requests.Response()
+    resp.status_code = 403
+    resp._content = b"<html><title>Attention Required! | Cloudflare</title> error code: 1015</html>"
+    exc = requests.HTTPError("403 Forbidden", response=resp)
+    assert brokers._tl_is_rate_limit_error(exc) is True
+
+
+def test_tradelocker_request_buckets_and_quote_spacing():
+    import time
+    from bot import brokers
+
+    assert brokers._tl_bucket_for("get_quotes") == "quotes"
+    assert brokers._tl_bucket_for("get_latest_asking_price") == "quotes"
+    assert brokers._tl_bucket_for("get_all_positions") == "positions"
+    assert brokers._tl_bucket_for("get_account_state") == "accounts"
+    assert brokers._tl_bucket_for("create_order") == "orders"
+
+    client = object.__new__(TradeLockerBrokerClient)
+    seen = []
+
+    def get_quotes(instrument_id):
+        seen.append(instrument_id)
+        return instrument_id
+
+    start = time.monotonic()
+    client._call_with_retry(get_quotes, 1)
+    client._call_with_retry(get_quotes, 2)
+    elapsed = time.monotonic() - start
+    assert seen == [1, 2]
+    assert elapsed >= 0.14
+
+
+def test_market_is_closed_uses_session_status_and_caches_it():
+    calls = []
+
+    class TL:
+        def get_session_status_details(self, status_id):
+            calls.append(status_id)
+            return {"allowedOperations": [0, 0, 0]}
+
+    client = object.__new__(TradeLockerBrokerClient)
+    client._tl = TL()
+    client._resolve_symbol_spec = lambda symbol: {"tradeSessionStatusId": 21}
+    client._call_with_retry = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+    assert client.market_is_closed("EUR/USD") is True
+    assert client.market_is_closed("EUR/USD") is True
+    assert calls == [21]
+
+
+def test_sdk_shaped_429_html_error_without_response_is_rate_limit():
+    import requests
+    from bot import brokers
+
+    # The SDK raises HTTPError(text) without attaching response.
+    exc = requests.HTTPError(
+        "Received response: '<html><title>Attention Required! | Cloudflare</title> error code: 1015</html>' "
+        "from https://demo.tradelocker.com/backend-api/trade/quotes: "
+        "'429 Client Error: Too Many Requests for url'"
+    )
+    assert brokers._tl_is_rate_limit_error(exc) is True
+    html403 = requests.HTTPError(
+        "Received response: '<!DOCTYPE html><html><title>Attention Required! | Cloudflare</title></html>' "
+        "from https://demo.tradelocker.com/backend-api/trade/quotes: '403 Client Error: Forbidden for url'"
+    )
+    assert brokers._tl_is_rate_limit_error(html403) is True
+
+
+def test_sdk_builtin_retry_is_disabled_on_client():
+    from bot import brokers
+
+    class DummyTL:
+        def _retry_request(self, method, *args, **kwargs):
+            raise AssertionError("the SDK retry wrapper should be replaced")
+
+    tl = DummyTL()
+    brokers._tl_disable_sdk_retry(tl)
+    seen = []
+    assert tl._retry_request(lambda value: seen.append(value) or value * 2, 21) == 42
+    assert seen == [21]

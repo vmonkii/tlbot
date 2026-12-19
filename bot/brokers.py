@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -17,6 +18,170 @@ from bot.tradovate import TradovateApiError, TradovateClient
 
 class BrokerApiError(RuntimeError):
     pass
+
+
+# ---------------------------------------------------------------------------
+# TradeLocker request gate (shared by every client in this process)
+#
+# TradeLocker's API sits behind Cloudflare and has strict per-endpoint limits.
+# Unspaced calls (quotes, positions, account state) plus fast retries can trigger
+# an HTTP 429 / Cloudflare 1015 block that lasts minutes. This gate spaces calls,
+# stops retries on a rate-limit error, and enforces a shared cooldown so every
+# thread waits instead of adding more blocked requests.
+# ---------------------------------------------------------------------------
+_TL_GATE_LOCK = threading.Lock()
+_TL_NEXT_SLOT_AT: dict[str, float] = {}
+_TL_COOLDOWN_UNTIL = 0.0
+_TL_COOLDOWN_STRIKES = 0
+_TL_LAST_RATE_LIMIT_AT = 0.0
+_TL_GLOBAL_INTERVAL = 0.10
+_TL_QUOTE_INTERVAL = 0.20          # max ~5 quote calls per second
+_TL_BUCKET_INTERVAL = {
+    "quotes": _TL_QUOTE_INTERVAL,
+    "positions": 1.05,             # TradeLocker allows ~1 position read per second
+    "accounts": 0.55,              # account state ~4 calls per 2 seconds
+    "orders": 0.50,
+    "instruments": 0.50,
+    "session": 0.20,
+    "default": 0.25,
+}
+
+
+def _reset_tradelocker_rate_limit_state() -> None:
+    """Test helper: clear the shared TradeLocker gate state."""
+    global _TL_COOLDOWN_UNTIL, _TL_COOLDOWN_STRIKES, _TL_LAST_RATE_LIMIT_AT
+    with _TL_GATE_LOCK:
+        _TL_NEXT_SLOT_AT.clear()
+        _TL_COOLDOWN_UNTIL = 0.0
+        _TL_COOLDOWN_STRIKES = 0
+        _TL_LAST_RATE_LIMIT_AT = 0.0
+
+
+def _tl_bucket_for(fn_name: str) -> str:
+    n = (fn_name or "").lower()
+    if not n:
+        return "default"
+    if "session" in n:
+        return "session"
+    if any(k in n for k in ("order", "close_position", "close_positions", "modify_position", "update_stop", "cancel_order")):
+        return "orders"
+    if "position" in n:
+        return "positions"
+    if any(k in n for k in ("quote", "asking_price", "last_price", "latest_price", "price")):
+        return "quotes"
+    if "instrument" in n:
+        return "instruments"
+    if "account" in n:
+        return "accounts"
+    return "default"
+
+
+def _tl_is_cooldown_error(exc: Exception) -> bool:
+    low = str(exc).lower()
+    return "cooling down" in low or "cooldown" in low
+
+
+def _tl_inspect_error(exc: Exception) -> tuple[int | None, str, Any]:
+    resp = getattr(exc, "response", None)
+    status = getattr(resp, "status_code", None) if resp is not None else None
+    parts = [str(exc) or ""]
+    if resp is not None:
+        try:
+            body = resp.text or ""
+        except Exception:  # noqa: BLE001
+            body = ""
+        if body:
+            parts.append(body[:2000])
+    return status, " ".join(parts).lower(), resp
+
+
+def _tl_is_rate_limit_error(exc: Exception) -> bool:
+    if isinstance(exc, BrokerApiError) and _tl_is_cooldown_error(exc):
+        return False
+    status, low, _resp = _tl_inspect_error(exc)
+    if status == 429 or "status code 429" in low or "429 client error" in low or "429 too many" in low:
+        return True
+    if any(k in low for k in ("error code: 1015", "error code 1015", "error 1015", "cloudflare-1015")):
+        return True
+    if "1015" in low and any(k in low for k in ("cloudflare", "rate", "banned", "access", "block")):
+        return True
+    if any(k in low for k in ("rate limit", "rate-limit", "too many requests", "being rate limited")):
+        return True
+    if (status == 403 or "403 client error" in low) and any(k in low for k in ("cloudflare", "<html", "<!doctype html", "attention required")):
+        return True
+    return False
+
+
+def _tl_disable_sdk_retry(tl: Any) -> None:
+    """Stop the SDK's built-in retry loop (1s sleep per call, 4 tries on 429).
+
+    The SDK retries every RequestException and sleeps 1 second before each
+    request. That adds blocked requests during a Cloudflare rate limit. Our
+    own request gate spaces calls and enforces the shared cooldown instead.
+    """
+    try:
+        tl._retry_request = lambda method, *args, **kwargs: method(*args, **kwargs)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _tl_retry_after_seconds(exc: Exception) -> float | None:
+    resp = getattr(exc, "response", None)
+    headers = getattr(resp, "headers", None) if resp is not None else None
+    if not headers:
+        return None
+    for name in ("Retry-After", "retry-after", "cf-retry-after", "x-ratelimit-reset"):
+        raw = headers.get(name)
+        if raw is None:
+            continue
+        try:
+            value = float(str(raw).strip())
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value) and value > 0:
+            return value
+    return None
+
+
+def _tl_start_rate_limit_cooldown(exc: Exception) -> float:
+    """Block all TradeLocker calls for a while; repeat hits wait even longer."""
+    global _TL_COOLDOWN_UNTIL, _TL_COOLDOWN_STRIKES, _TL_LAST_RATE_LIMIT_AT
+    now = time.monotonic()
+    with _TL_GATE_LOCK:
+        if _TL_COOLDOWN_UNTIL > now:
+            return _TL_COOLDOWN_UNTIL - now
+        if _TL_LAST_RATE_LIMIT_AT and now - _TL_LAST_RATE_LIMIT_AT < 900.0:
+            _TL_COOLDOWN_STRIKES = min(_TL_COOLDOWN_STRIKES + 1, 5)
+        else:
+            _TL_COOLDOWN_STRIKES = 1
+        base = _tl_retry_after_seconds(exc) or 65.0
+        base = max(30.0, min(base, 300.0))
+        delay = min(base * (2 ** (_TL_COOLDOWN_STRIKES - 1)), 300.0)
+        _TL_COOLDOWN_UNTIL = max(_TL_COOLDOWN_UNTIL, now + delay)
+        _TL_LAST_RATE_LIMIT_AT = now
+        return delay
+
+
+def _tl_wait_for_slot(fn_name: str) -> None:
+    bucket = _tl_bucket_for(fn_name)
+    interval = _TL_BUCKET_INTERVAL.get(bucket, _TL_BUCKET_INTERVAL["default"])
+    while True:
+        with _TL_GATE_LOCK:
+            now = time.monotonic()
+            remain = _TL_COOLDOWN_UNTIL - now
+            if remain > 0:
+                raise BrokerApiError(
+                    f"TradeLocker cooling down after a rate limit; retry in {int(math.ceil(remain))}s."
+                )
+            wait = max(
+                _TL_NEXT_SLOT_AT.get("_global", 0.0),
+                _TL_NEXT_SLOT_AT.get(bucket, 0.0),
+            ) - now
+            if wait <= 0:
+                _TL_NEXT_SLOT_AT["_global"] = now + _TL_GLOBAL_INTERVAL
+                _TL_NEXT_SLOT_AT[bucket] = now + interval
+                return
+        time.sleep(min(max(wait, 0.01), 0.25))
 
 
 class BrokerClient(Protocol):
@@ -577,6 +742,7 @@ class TradeLockerBrokerClient:
                 password=password,
                 server=server,
             )
+        _tl_disable_sdk_retry(self._tl)
         self._account_acc_num: dict[str, int] = {}
         self._symbol_cache: dict[str, int] = {}
         self._symbol_specs_cache: dict[str, dict[str, Any]] = {}
@@ -625,7 +791,10 @@ class TradeLockerBrokerClient:
             "temporarily unavailable",
             "gateway timeout",
             "internal server error",
-            "status code 429",
+            "500 server error",
+            "502 bad gateway",
+            "503 service unavailable",
+            "504 gateway",
             "status code 500",
             "status code 502",
             "status code 503",
@@ -635,14 +804,21 @@ class TradeLockerBrokerClient:
         return any(marker in message for marker in transient_markers)
 
     def _call_with_retry(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
-        max_attempts = 4
-        delay_seconds = 0.75
+        max_attempts = 3
+        delay_seconds = 1.0
         last_error: Exception | None = None
+        fn_name = getattr(fn, "__name__", "")
         for attempt in range(1, max_attempts + 1):
+            _tl_wait_for_slot(fn_name)
             try:
                 return fn(*args, **kwargs)
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
+                if not isinstance(exc, BrokerApiError) and _tl_is_rate_limit_error(exc):
+                    wait = _tl_start_rate_limit_cooldown(exc)
+                    raise BrokerApiError(
+                        f"TradeLocker rate limit hit; cooling down for {int(math.ceil(wait))}s."
+                    ) from exc
                 if attempt >= max_attempts or not self._is_transient_tl_error(exc):
                     raise
                 time.sleep(delay_seconds)
@@ -860,7 +1036,9 @@ class TradeLockerBrokerClient:
                 continue
             try:
                 payload = self._call_with_retry(fn)
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                if _tl_is_cooldown_error(exc):
+                    raise
                 continue
             records = _records_from_any(payload)
             if records:
@@ -1226,7 +1404,7 @@ class TradeLockerBrokerClient:
         every lookup uses the active account only.
         """
         for name in ("_symbol_cache", "_symbol_specs_cache", "_details_cache", "_fx_usd_cache",
-                     "_instrument_names_cache"):
+                     "_instrument_names_cache", "_session_cache"):
             cache = self.__dict__.get(name)
             if isinstance(cache, dict):
                 cache.clear()
@@ -1306,18 +1484,38 @@ class TradeLockerBrokerClient:
         if status_id is None or not callable(fetch):
             return None
         try:
-            payload = self._call_with_retry(fetch, int(status_id))
+            key = int(status_id)
+        except (TypeError, ValueError):
+            return None
+        cache = self.__dict__.setdefault("_session_cache", {})
+        now = time.monotonic()
+        cached = cache.get(key)
+        if cached and now - cached[0] < 15.0:
+            return cached[1]
+        try:
+            payload = self._call_with_retry(fetch, key)
         except Exception:  # noqa: BLE001 - session lookup must never block an order
             return None
         if not isinstance(payload, dict):
             return None
+        result: bool | None = None
         operations = payload.get("allowedOperations")
         if isinstance(operations, (list, tuple)) and operations:
             try:
-                return any(bool(int(value)) for value in operations)
+                result = any(bool(int(value)) for value in operations)
             except (TypeError, ValueError):
-                return any(bool(value) for value in operations)
-        return None
+                result = any(bool(value) for value in operations)
+        if result is not None:
+            cache[key] = (now, result)
+        return result
+
+    def market_is_closed(self, symbol: str) -> bool:
+        """True only when the broker positively reports the market session is closed."""
+        try:
+            spec = self._resolve_symbol_spec(symbol)
+        except Exception:  # noqa: BLE001
+            return False
+        return self._session_allows_trading(spec) is False
 
     def contract_spec(self, symbol: str, price: float = 0.0) -> dict[str, float]:
         """USD value and allowed sizes of 1 lot, as the broker reports them."""
@@ -1404,7 +1602,9 @@ class TradeLockerBrokerClient:
                     continue
                 try:
                     payload = self._call_with_retry(fn, instrument_id)
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    if _tl_is_cooldown_error(exc):
+                        raise
                     continue
                 rec = _records_from_any(payload)
                 if rec:
@@ -1520,7 +1720,9 @@ class TradeLockerBrokerClient:
                         self._symbol_cache[normalized] = instrument_id
                         self._symbol_cache[variant] = instrument_id
                         return instrument_id
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    if _tl_is_cooldown_error(exc):
+                        raise
                     continue
 
         # ---- Pass 2: scan the full instrument list ----
