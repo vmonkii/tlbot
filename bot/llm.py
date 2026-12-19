@@ -22,20 +22,20 @@ from bot import fcc, nova_bridge, websearch
 
 log = logging.getLogger(__name__)
 
-GEMINI = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+GEMINI = ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 PAID_GEMINI = ["gemini-4-argon"]  # no free tier: only used with GEMINI_PAID=1
 OPENAI_PROVIDERS = [
     # name, url, key env vars, override env var, default models
     ("featherless", "https://api.featherless.ai/v1/chat/completions", ("FEATHERLESS_API_KEY",), "FEATHERLESS_MODELS",
      ["huihui-ai/Huihui-Qwen3.8-27B-abliterated", "huihui-ai/Huihui-Qwen3.6-35B-A3B-abliterated"]),
     ("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", ("NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY"), "NVIDIA_MODELS",
-     ["nvidia/nemotron-3-ultra-550b-a55b", "z-ai/glm-5.3-flash", "deepseek-ai/deepseek-v4.1-flash"]),
+     ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3.5-lightning-30b-a3b"]),
     ("groq", "https://api.groq.com/openai/v1/chat/completions", ("GROQ_API_KEY",), "GROQ_MODELS",
-     ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "qwen/qwen3.8-27b"]),
+     ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]),
     ("cloudflare", "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions",
      ("CLOUDFLARE_API_TOKEN", "CLOUDFARE_API_TOKEN"), "CLOUDFLARE_MODELS", ["@cf/openai/gpt-oss-120b", "@cf/moonshotai/kimi-k2.6", "@cf/qwen/qwen3.8-27b"]),
     ("openrouter", "https://openrouter.ai/api/v1/chat/completions", ("OPENROUTER_API_KEY",), "OPENROUTER_MODEL",
-     ["nvidia/nemotron-3-ultra-550b-a55b:free", "qwen/qwen3.8-27b:free", "openrouter/free"]),
+     ["nvidia/nemotron-3.5-super-vl:free", "openrouter/free"]),
     ("mistral", "https://api.mistral.ai/v1/chat/completions", ("MISTRAL_API_KEY",), "MISTRAL_MODELS",
      ["mistral-large-latest", "mistral-small-latest"]),
     ("zai", "https://api.z.ai/api/paas/v4/chat/completions", ("ZAI_API_KEY",), "ZAI_MODELS",
@@ -108,11 +108,11 @@ def _new_enough(model: str) -> bool:
 
 
 def gemini_models(tier: str = "fast") -> list[str]:
-    """Env overrides first, but anything older than 3.5 is ignored (old GEMINI_MODEL values in Render)."""
+    """Strongest free Gemini models first. Extra env models come after, and pre-3.5 names are ignored."""
     names = ("ULTRON_SMART_MODEL",) if tier == "smart" else ()
     env = [os.getenv(n, "").strip().removeprefix("models/") for n in (*names, "ULTRON_MODEL", "GEMINI_MODEL")]
     paid = PAID_GEMINI if tier == "smart" and os.getenv("GEMINI_PAID", "").strip() == "1" else []
-    return list(dict.fromkeys([*paid, *(m for m in env if _new_enough(m)), *GEMINI]))
+    return list(dict.fromkeys([*paid, *GEMINI, *(m for m in env if _new_enough(m))]))
 
 
 def anthropic_models() -> list[str]:
@@ -209,7 +209,7 @@ def get_cascade_tiers(task: str = "chat") -> list[dict[str, Any]]:
             "name": "openrouter",
             "base_url": "https://openrouter.ai/api/v1",
             "env_key": "OPENROUTER_API_KEY",
-            "models": ["nvidia/nemotron-3-ultra-550b-a55b:free", "qwen/qwen3.8-27b:free", "openrouter/free"],
+            "models": ["nvidia/nemotron-3.5-super-vl:free", "openrouter/free"],
         },
         {
             "name": "gemini",
@@ -221,7 +221,7 @@ def get_cascade_tiers(task: str = "chat") -> list[dict[str, Any]]:
             "name": "groq",
             "base_url": "https://api.groq.com/openai/v1",
             "env_key": "GROQ_API_KEY",
-            "models": ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "qwen/qwen3.8-27b"],
+            "models": ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
         },
         {
             "name": "featherless",
@@ -233,7 +233,7 @@ def get_cascade_tiers(task: str = "chat") -> list[dict[str, Any]]:
             "name": "nvidia",
             "base_url": "https://integrate.api.nvidia.com/v1",
             "env_key": "NVIDIA_API_KEY",
-            "models": ["nvidia/nemotron-3-ultra-550b-a55b", "z-ai/glm-5.3-flash", "deepseek-ai/deepseek-v4.1-flash"],
+            "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3.5-lightning-30b-a3b"],
         },
     ]
     return tiers

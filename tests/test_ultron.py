@@ -13,7 +13,7 @@ assert ultron.name() == "Nova"
 
 # model ladder
 os.environ["GEMINI_MODEL"] = "gem-x"
-assert ultron.models("fast")[0] == "gemini-3.8-flash" and "gem-x" not in ultron.models("fast")  # pre-3.5 names ignored
+assert ultron.models("fast")[0] == "gemini-helium" and "gem-x" not in ultron.models("fast")  # strongest free Gemini first; pre-3.5 names ignored
 assert len(set(ultron.models("smart"))) == len(ultron.models("smart"))
 
 # recall
