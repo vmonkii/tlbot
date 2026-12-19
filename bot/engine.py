@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from bot import trading_day
 from bot.indicators import structure_stop
 from bot.sizing import size_for_risk
 from bot.brain import Brain, is_paper_config
@@ -387,7 +388,7 @@ class UserTradingEngine:
         self._stop.set()
 
     def _reset_daily_if_needed(self) -> None:
-        today = datetime.now(timezone.utc).date().isoformat()
+        today = trading_day.day_id()
         if self._state.utc_day != today:
             self._state.utc_day = today
             self._state.trade_count = 0
@@ -409,11 +410,11 @@ class UserTradingEngine:
         """Update the consecutive-loss counter from one closed trade (net of fees).
 
         When `loss_streak_pause` consecutive losing trades close, new entries
-        are paused for `loss_streak_pause_minutes` (0 = rest of the UTC day).
-        A winning trade or a new UTC day clears the streak and the pause.
-        Exits are never blocked.
+        are paused for `loss_streak_pause_minutes` (0 = rest of the trading day).
+        A winning trade or a new trading day (15:00 MST) clears the streak and
+        the pause. Exits are never blocked.
         """
-        today = datetime.now(timezone.utc).date().isoformat()
+        today = trading_day.day_id()
         if self._loss_streak_day != today:
             self._loss_streak_day = today
             self._loss_streak = 0
@@ -430,9 +431,7 @@ class UserTradingEngine:
                 if minutes > 0:
                     until = now + minutes * 60.0
                 else:
-                    midnight = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
-                        hour=0, minute=0, second=0, microsecond=0)
-                    until = midnight.timestamp()
+                    until = trading_day.next_reset_ts()
                 self._loss_pause_until = max(self._loss_pause_until, until)
         elif net > 0:
             self._loss_streak = 0
@@ -1402,10 +1401,10 @@ class UserTradingEngine:
         # because 0 >= 0 is true and 0 <= -abs(0) is true on a fresh session.
         daily_cap = int(getattr(strategy, "max_trades_per_day", 0) or 0)
         if daily_cap > 0 and self._state.trade_count >= daily_cap:
-            self._last_skip_reason = "Daily trade limit reached (resets at 00:00 UTC)."
+            self._last_skip_reason = f"Daily trade limit reached (resets at {trading_day.RESET_TEXT})."
             return
         if strategy.max_trades_per_session > 0 and self._state.trade_count >= strategy.max_trades_per_session:
-            self._last_skip_reason = "Session trade limit reached (resets at 00:00 UTC)."
+            self._last_skip_reason = f"Session trade limit reached (resets at {trading_day.RESET_TEXT})."
             return
         pause = self._loss_pause_reason()
         if pause:
@@ -1414,11 +1413,11 @@ class UserTradingEngine:
         from bot.margin import resolve_daily_limit, resolve_daily_target
         _lim = resolve_daily_limit(self._cached_equity or self._cached_account_balance, strategy)
         if _lim > 0 and self._state.daily_realized_pnl <= -abs(_lim):
-            self._last_skip_reason = "Daily loss limit reached (resets at 00:00 UTC)."
+            self._last_skip_reason = f"Daily loss limit reached (resets at {trading_day.RESET_TEXT})."
             return
         _target = resolve_daily_target(self._cached_equity or self._cached_account_balance, strategy)
         if _target > 0 and self._state.daily_realized_pnl >= _target:
-            self._last_skip_reason = "Daily profit target reached (resets at 00:00 UTC)."
+            self._last_skip_reason = f"Daily profit target reached (resets at {trading_day.RESET_TEXT})."
             return
         if (
             not bypass_cooldown

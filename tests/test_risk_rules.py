@@ -246,7 +246,7 @@ def test_engine_daily_trade_cap_and_utc_reset():
     assert client.orders == []
     assert "Daily trade limit" in eng._last_skip_reason
 
-    # Simulate a stored state from a previous UTC day: all daily counters reset.
+    # Simulate a stored state from a previous trading day: all daily counters reset.
     eng._state.utc_day = "2000-01-01"
     eng._state.trade_count = 2
     eng._state.daily_realized_pnl = -400.0
@@ -290,7 +290,7 @@ def test_engine_loss_streak_pause_zero_minutes_lasts_until_utc_midnight():
     client = _FakeClient()
     asyncio.run(eng._handle_entry(client, StrategySignal(entry_signal=1)))
     assert client.orders == []
-    # A new UTC day clears the pause.
+    # A new trading day (15:00 MST) clears the pause.
     eng._state.utc_day = "2000-01-01"
     asyncio.run(eng._handle_entry(client, StrategySignal(entry_signal=1)))
     assert len(client.orders) == 1
@@ -357,14 +357,14 @@ def test_allout_tick_blocks_on_daily_loss_target_and_trade_cap():
 
     sc.count = 2
     asyncio.run(sc._tick("BTCUSDT", 50000.0, now))
-    assert sc.skip == "Daily trade limit reached (resets at 00:00 UTC)."
+    assert sc.skip == "Daily trade limit reached (resets at 15:00 MST)."
 
     sc.count = 0
     sc.config.strategy.daily_loss_mode = "usd"
     sc.config.strategy.daily_loss_value = 100.0
     sc.net = -150.0
     asyncio.run(sc._tick("BTCUSDT", 50000.0, now))
-    assert sc.skip == "Daily loss limit reached (resets at 00:00 UTC)."
+    assert sc.skip == "Daily loss limit reached (resets at 15:00 MST)."
 
     sc.net = 250.0
     sc.config.strategy.daily_loss_mode = "legacy"
@@ -372,9 +372,9 @@ def test_allout_tick_blocks_on_daily_loss_target_and_trade_cap():
     sc.config.strategy.daily_target_mode = "usd"
     sc.config.strategy.daily_target_value = 100.0
     asyncio.run(sc._tick("BTCUSDT", 50000.0, now))
-    assert sc.skip == "Daily profit target reached (resets at 00:00 UTC)."
+    assert sc.skip == "Daily profit target reached (resets at 15:00 MST)."
 
-    # New UTC day: counters and limits come back from the ledger reset.
+    # New trading day (15:00 MST): counters and limits come back from the ledger reset.
     sc._reset_day(now + 86400)
     assert sc.count == 0 and sc.net == 0.0
     assert sc._loss_pause_until == 0.0 and sc._loss_streak == 0
@@ -462,9 +462,9 @@ def test_allout_daily_trade_cap_resets_with_day_and_live_counter():
     sc._reset_day(now + 86400)  # next day: counts come from the ledger (5)
     assert sc.count == 5
     asyncio.run(sc._tick("BTCUSDT", 50000.0, now + 86400))
-    assert sc.skip == "Daily trade limit reached (resets at 00:00 UTC)."
+    assert sc.skip == "Daily trade limit reached (resets at 15:00 MST)."
 
-    # Next UTC day the ledger reports 0 trades.
+    # Next trading day the ledger reports 0 trades.
     sc.brain.totals = (0.0, 0.0, 0, 0.0)
     sc._reset_day(now + 2 * 86400)
     assert sc.count == 0

@@ -35,6 +35,7 @@ from telegram.ext import (
 )
 
 from bot.account_report import report_error_hint, trade_locker_report
+from bot.trading_day import RESET_TEXT, reset_label
 from bot.allout import LiveConfirmationRequired, resolve_execution
 from bot import blocks as _blocks
 from types import SimpleNamespace as _NS
@@ -3027,9 +3028,7 @@ class TelegramTradingBot:
         if snapshot.last_error:
             lines += ["", f"⚠️ <b>Last error</b>\n<code>{_esc(snapshot.last_error)}</code>"]
         zone = tz or _host_tz()
-        midnight = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-        roll = midnight.astimezone(zone).strftime("%H:%M ") + tz_label(zone)
-        lines += ["", f"🕒 Updated {stamp_in(zone)} · day resets {roll}"]
+        lines += ["", f"🕒 Updated {stamp_in(zone)} · day resets {reset_label(zone)}"]
         return "\n".join(lines)
 
     async def _dashboard_text(self, user_id: int) -> str:
@@ -3106,7 +3105,8 @@ class TelegramTradingBot:
                 lines.extend(_paper_lines(snapshot))
         if snapshot.last_error:
             lines += ["", f"⚠️ <b>Last error</b>\n<code>{_esc(snapshot.last_error)}</code>"]
-        lines += ["", f"🕒 Updated {stamp_in(self._user_tz(user_id))}"]
+        zone = self._user_tz(user_id)
+        lines += ["", f"🕒 Updated {stamp_in(zone)} · day resets {reset_label(zone)}"]
         return "\n".join(lines)
 
     def _main_menu_text(self, user_id: int) -> str:
@@ -4068,13 +4068,11 @@ class TelegramTradingBot:
             return _host_tz()
 
     def _day_boundary_text(self, user_id: int) -> str:
-        """When the trading day rolls over, in their clock."""
+        """When the broker trading day rolls over (3pm MST), in their clock."""
         try:
-            zone = self._user_tz(user_id)
-            midnight = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-            return midnight.astimezone(zone).strftime("%H:%M ") + tz_label(zone)
+            return reset_label(self._user_tz(user_id))
         except Exception:  # noqa: BLE001
-            return "00:00 UTC"
+            return RESET_TEXT
 
     async def _timezone_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         uid = update.effective_user.id

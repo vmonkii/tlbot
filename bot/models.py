@@ -106,7 +106,7 @@ class StrategySettings:
     max_trades_per_session: int = 120
     max_trades_per_day: int = 0                # 0 = no daily cap (Code of Honor presets use 2)
     loss_streak_pause: int = 0                 # consecutive losses that pause new entries (0 = off)
-    loss_streak_pause_minutes: int = 0         # pause length in minutes (0 = rest of UTC day)
+    loss_streak_pause_minutes: int = 0         # pause length in minutes (0 = rest of the trading day, 15:00 MST)
     max_daily_loss: float = 300.0
     # Default exits: the setup's own structural stop, no fixed target, and a
     # trailing stop 0.8R behind price once the trade is +1R. /settargets and
@@ -331,7 +331,7 @@ class UserConfig:
 
 @dataclass
 class RuntimeState:
-    utc_day: str = ""
+    utc_day: str = ""      # trading-day key; rolls at 15:00 MST (22:00 UTC)
     position_side: int = 0
     position_qty: float = 0.0
     entry_price: float = 0.0

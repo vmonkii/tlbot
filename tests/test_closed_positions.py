@@ -1,5 +1,5 @@
 """Closed-position rebuild must reproduce the TradeLocker app's Closed Positions -> Today numbers."""
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -47,7 +47,7 @@ class Book:
 
     def __init__(self):
         self.orders, self.n = [], 0
-        self.t0 = account_report.day_start_ms(ZONE)
+        self.t0 = account_report.day_start_ms()  # 22:00 UTC = 3pm MST
 
     def trade(self, inst, side, qty, entry, exit_, minute):
         self.n += 1
@@ -113,7 +113,7 @@ def test_xagusd_row_is_minus_4_10(monkeypatch):
 
 def test_yesterday_is_excluded_and_partials_net_out(monkeypatch):
     b = screenshot_book()
-    b.trade(1, 'buy', 1.0, 1.30000, 1.20000, -60)  # closed 1h before local midnight: not "today"
+    b.trade(1, 'buy', 1.0, 1.30000, 1.20000, -60)  # closed 1h before the 3pm MST rollover: not "today"
     b.orders += [  # one position: open 0.04, close 0.01 then 0.03 (average-cost, two rows)
         {'id': 900, 'tradableInstrumentId': 1, 'side': 'buy', 'filledQty': 0.04, 'avgPrice': 1.20000, 'positionId': 77, 'lastModified': b.t0 + 10_000, 'createdDate': b.t0 + 10_000},
         {'id': 901, 'tradableInstrumentId': 1, 'side': 'sell', 'filledQty': 0.01, 'avgPrice': 1.20100, 'positionId': 77, 'lastModified': b.t0 + 20_000, 'createdDate': b.t0 + 20_000},
@@ -137,17 +137,32 @@ def test_fee_is_exact_when_broker_session_equals_app_day(monkeypatch):
     assert 'Fee: -1.25' in text and 'Net after fees: -4.27' in text and '~' not in text
 
 
-def test_fee_scaled_when_broker_session_is_shorter_than_app_day(monkeypatch):
-    # Broker "today" only saw the newest 3 closes: +0.02 +1.63 -0.15 = 1.50
+def test_broker_today_figures_win_when_rebuilt_rows_differ(monkeypatch):
+    # The broker's own day figures are the headline, even if rebuilt rows drift.
     text = run(monkeypatch, screenshot_book(), todayGross='1.50', todayFees='0.60', todayNet='0.90', todayTradesCount=6)
-    # 3 newest closes = 0.02 + 0.09 + 0.01 = 0.12 lots -> $5/lot; app day has 0.20 lots -> $1.00
-    assert 'Fee: -1.00 (~ scaled from broker session (3 closes))' in text
-    assert 'Broker session: gross 1.50 · fees 0.60 · net 0.90 · fills 6' in text
+    assert 'Today gross P&L: 1.50' in text and 'Today fees: 0.60' in text and 'Today net P&L: 0.90' in text
+    assert 'Total P&L: 1.50' in text and 'Rebuilt rows P&L: -3.02' in text
+    assert 'Fee: -0.60' in text and 'Net after fees: 0.90' in text
 
 
-def test_no_clean_session_match_never_invents_a_fee(monkeypatch):
+def test_broker_figures_are_used_without_inventing_anything(monkeypatch):
     text = run(monkeypatch, screenshot_book(), todayGross='-999.00', todayFees='5.00', todayNet='-1004.00', todayTradesCount=3)
-    assert 'Fee: unavailable' in text and 'Total P&L: -3.02' in text
+    assert 'Total P&L: -999.00' in text and 'Rebuilt rows P&L: -3.02' in text
+    assert 'Fee: -5.00' in text and 'Net after fees: -1,004.00' in text
+
+
+def test_broker_day_resets_at_3pm_mst(monkeypatch):
+    before = datetime(2026, 12, 19, 21, 59, tzinfo=timezone.utc)
+    at = datetime(2026, 12, 19, 22, 0, tzinfo=timezone.utc)
+    prev = datetime(2026, 12, 18, 22, 0, tzinfo=timezone.utc)
+    assert account_report.day_start_ms(before) == int(prev.timestamp() * 1000)
+    assert account_report.day_start_ms(at) == int(at.timestamp() * 1000)
+    b = Book()
+    b.trade(1, 'buy', 0.03, 1.29167, 1.29162, -1)  # 1 min before the 3pm MST rollover
+    b.trade(1, 'buy', 0.03, 1.29167, 1.29162, 1)   # after it
+    monkeypatch.setattr(account_report, 'create_broker_client', lambda *_: b.client())
+    summary = account_report.closed_summary(account_report._read(cfg(), zone=ZONE)[1], ZONE)
+    assert summary['count'] == 1
 
 
 def test_order_history_failure_falls_back_to_broker_figures(monkeypatch):

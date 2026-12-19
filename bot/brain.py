@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from bot import neural
+from bot import neural, trading_day
 
 log = logging.getLogger("brain")
 
@@ -867,15 +867,15 @@ class Brain:
         return mult, ""
 
     def today_summary(self, user_id: int) -> str:
-        """Every AllOut trade closed since 00:00 UTC, grouped by setup and by market."""
-        start = int(time.time() // 86400) * 86400
+        """Every AllOut trade closed since 15:00 MST (22:00 UTC), grouped by setup and market."""
+        start = trading_day.day_start_ts()
         rows = [r for r in self.trades(user_id) if r["allout"] and r["closed_at"] >= start]
         if not rows:
-            return "No closed AllOut trades yet today (UTC)."
+            return "No closed AllOut trades yet today (since 15:00 MST)."
         tot_net = sum(r["net"] for r in rows)
         tot_fee = sum(r["fees"] for r in rows)
         wins = sum(1 for r in rows if r["net"] > 0)
-        out = [f"Today (UTC): {len(rows)} trades, {wins} wins, net ${tot_net:+,.2f} after est. costs ${tot_fee:,.2f}"]
+        out = [f"Today (since 15:00 MST): {len(rows)} trades, {wins} wins, net ${tot_net:+,.2f} after est. costs ${tot_fee:,.2f}"]
         for title, keyf in (("By setup", lambda r: r["mode"]), ("By market", lambda r: r["symbol"])):
             groups: dict[str, list[dict[str, Any]]] = {}
             for r in rows:

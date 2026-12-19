@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
+from bot import trading_day
 from bot.sizing import size_for_risk
 from bot.brain import (
     ALLOUT_DEFAULTS_VERSION, DEFAULT_ALLOUT_SLOTS, DEFAULT_ALLOUT_SYMBOLS,
@@ -734,9 +735,10 @@ class AllOutScanner:
             self.risk_note = f'Risk per trade updated: {after[0]} {after[1]:g} (applies to the next entry).'
 
     def _reset_day(self, now: float) -> None:
-        day = int(now // 86400)
+        day = trading_day.day_index(now)
         if day != self.day:
-            self.net, self.fees, self.count, self.total_realized = self.brain.paper_totals(self.uid, day * 86400, self.plan.mode)
+            self.net, self.fees, self.count, self.total_realized = self.brain.paper_totals(
+                self.uid, trading_day.day_start_ts(now), self.plan.mode)
             self.day = day
             self._loss_streak = 0
             self._loss_streak_day = day
@@ -754,11 +756,12 @@ class AllOutScanner:
         """Track consecutive losing closes (net of fees) and arm the loss-streak pause.
 
         `loss_streak_pause` losing trades in a row pause new entries for
-        `loss_streak_pause_minutes` (0 = rest of the UTC day). A winning trade
-        or a new UTC day clears the streak and the pause. Exits are never blocked.
+        `loss_streak_pause_minutes` (0 = rest of the trading day). A winning
+        trade or a new trading day (15:00 MST) clears the streak and the pause.
+        Exits are never blocked.
         """
         now = time.time() if now is None else float(now)
-        day = int(now // 86400)
+        day = trading_day.day_index(now)
         if self._loss_streak_day != day:
             self._loss_streak_day = day
             self._loss_streak = 0
@@ -771,7 +774,7 @@ class AllOutScanner:
             threshold = int(getattr(base, 'loss_streak_pause', 0) or 0)
             if threshold > 0 and self._loss_streak >= threshold:
                 minutes = float(getattr(base, 'loss_streak_pause_minutes', 0.0) or 0.0)
-                until = now + minutes * 60.0 if minutes > 0 else float((day + 1) * 86400)
+                until = now + minutes * 60.0 if minutes > 0 else trading_day.next_reset_ts(now)
                 self._loss_pause_until = max(self._loss_pause_until, until)
         elif net > 0:
             self._loss_streak = 0
@@ -1574,10 +1577,10 @@ class AllOutScanner:
                 return
             daily_cap = int(getattr(base, 'max_trades_per_day', 0) or 0)
             if daily_cap > 0 and self.count >= daily_cap:
-                self.skip = 'Daily trade limit reached (resets at 00:00 UTC).'
+                self.skip = f'Daily trade limit reached (resets at {trading_day.RESET_TEXT}).'
                 return
             if base.max_trades_per_session > 0 and self.count >= base.max_trades_per_session:
-                self.skip = 'Session trade limit reached (resets at 00:00 UTC).'
+                self.skip = f'Session trade limit reached (resets at {trading_day.RESET_TEXT}).'
                 return
             pause = self._loss_pause_reason(now)
             if pause:
@@ -1586,11 +1589,11 @@ class AllOutScanner:
             from bot.margin import resolve_daily_limit, resolve_daily_target
             _lim = resolve_daily_limit(self._equity(), base)
             if _lim > 0 and self.net <= -abs(_lim):
-                self.skip = 'Daily loss limit reached (resets at 00:00 UTC).'
+                self.skip = f'Daily loss limit reached (resets at {trading_day.RESET_TEXT}).'
                 return
             _tgt = resolve_daily_target(self._equity(), base)
             if _tgt > 0 and self.net >= _tgt:
-                self.skip = 'Daily profit target reached (resets at 00:00 UTC).'
+                self.skip = f'Daily profit target reached (resets at {trading_day.RESET_TEXT}).'
                 return
         if not found:
             if arming and not self.positions:
@@ -1711,7 +1714,7 @@ class AllOutScanner:
         base = self.config.strategy
         daily_cap = int(getattr(base, 'max_trades_per_day', 0) or 0)
         if daily_cap > 0 and self.count >= daily_cap:
-            self.skip = 'Daily trade limit reached (resets at 00:00 UTC).'
+            self.skip = f'Daily trade limit reached (resets at {trading_day.RESET_TEXT}).'
             return
         pause = self._loss_pause_reason(now)
         if pause:
@@ -1719,11 +1722,11 @@ class AllOutScanner:
             return
         _lim = resolve_daily_limit(self._equity(), base)
         if _lim > 0 and self.net <= -abs(_lim):
-            self.skip = 'Daily loss limit reached (resets at 00:00 UTC).'
+            self.skip = f'Daily loss limit reached (resets at {trading_day.RESET_TEXT}).'
             return
         _tgt = resolve_daily_target(self._equity(), base)
         if _tgt > 0 and self.net >= _tgt:
-            self.skip = 'Daily profit target reached (resets at 00:00 UTC).'
+            self.skip = f'Daily profit target reached (resets at {trading_day.RESET_TEXT}).'
             return
         tick, tick_value = _symbol_meta(closed.symbol)
         if not all(math.isfinite(x) and x > 0 for x in (tick, tick_value)):
