@@ -183,6 +183,33 @@ def test_snapshot_keeps_last_good_figures_when_a_read_fails(monkeypatch):
     assert account_report.account_snapshot(cfg(), ttl=0) == good
 
 
+def test_pnl_periods_match_broker_history_ranges(monkeypatch):
+    b = Book()
+    b.trade(2, 'buy', 1.0, 100.0, 101.0, 1)                  # today: +1.00
+    b.trade(2, 'buy', 1.0, 100.0, 103.0, -2 * 1440 + 30)     # 2 broker days ago: +3.00
+    b.trade(2, 'buy', 1.0, 100.0, 96.0, -10 * 1440 + 30)     # 10 broker days ago: -4.00
+    b.trade(2, 'buy', 1.0, 100.0, 110.0, -60 * 1440 + 30)    # 60 broker days ago: +10.00
+    monkeypatch.setattr(account_report, 'create_broker_client', lambda *_: b.client())
+    assert account_report.normalize_pnl_period('weekly') == 'week'
+    assert account_report.normalize_pnl_period('all-time') == 'all'
+    assert account_report.normalize_pnl_period('bogus') is None
+
+    week = account_report.trade_locker_pnl_report(cfg(), 'week', tz=ZONE)
+    assert 'Last 7 days' in week and 'Closed positions: 2' in week
+    assert 'Amount: 2.00 lots' in week and 'Total P&L: 4.00' in week
+
+    month = account_report.trade_locker_pnl_report(cfg(), 'month', tz=ZONE)
+    assert 'Last 30 days' in month and 'Closed positions: 3' in month
+    assert 'Total P&L: 0.00' in month
+
+    all_time = account_report.trade_locker_pnl_report(cfg(), 'all', tz=ZONE)
+    assert 'All time' in all_time and 'Closed positions: 4' in all_time
+    assert 'Total P&L: 10.00' in all_time
+
+    today = account_report.trade_locker_pnl_report(cfg(), 'today', tz=ZONE)
+    assert 'Today gross P&L' in today and 'Closed positions today' in today
+
+
 def test_equity_uses_projected_balance_and_figures_feed_the_mainframe(monkeypatch):
     b = screenshot_book()
     monkeypatch.setattr(account_report, 'create_broker_client', lambda *_: b.client(projectedBalance='480.00'))

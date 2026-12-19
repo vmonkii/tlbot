@@ -34,7 +34,9 @@ from telegram.ext import (
     filters,
 )
 
-from bot.account_report import account_snapshot, report_error_hint, trade_locker_report
+from bot.account_report import (
+    account_snapshot, normalize_pnl_period, report_error_hint, trade_locker_pnl_report, trade_locker_report,
+)
 from bot.trading_day import RESET_TEXT, reset_label
 from bot.allout import LiveConfirmationRequired, resolve_execution
 from bot import blocks as _blocks
@@ -1263,6 +1265,10 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("brain", self._cmd_brain_clean))
         self._app.add_handler(CommandHandler("plan", self._plan_command))
         self._app.add_handler(CommandHandler("today", self._today_command))
+        self._app.add_handler(CommandHandler("pnl", self._pnl_command))
+        self._app.add_handler(CommandHandler("week", self._pnl_week_command))
+        self._app.add_handler(CommandHandler("month", self._pnl_month_command))
+        self._app.add_handler(CommandHandler("all", self._pnl_all_command))
         self._app.add_handler(CommandHandler("setvalue", self._setvalue_command))
         self._app.add_handler(CommandHandler("setfees", self._setfees_command))
         self._app.add_handler(CommandHandler("fees", self._fees_command))
@@ -3268,7 +3274,8 @@ class TelegramTradingBot:
             "<code>/allout</code> menu  ·  <code>/allout market</code> + <code>/allout setups &lt;name&gt;</code> = 1 setup, 1 market  ·  "
             "<code>/allout symbols all</code> = whole catalog  ·  <code>/allout exec account|paper</code>  ·  <code>/setmode allout</code>\n\n"
             "🕹 <b>Control</b>\n"
-            "/run  ·  /stop  ·  /dashboard  ·  /status  ·  /showconfig  ·  /menu  ·  /link\n\n"
+            "/run  ·  /stop  ·  /dashboard  ·  /status  ·  /showconfig  ·  /menu  ·  /link\n"
+            "<code>/pnl [today|week|month|all]</code> - broker P&amp;L (also <code>/week</code> <code>/month</code> <code>/all</code>)\n\n"
             "💡 <b>Tips</b>\n"
             "• TradeLocker says 'instrument not found'? Run <code>/listsymbols btc</code>, "
             "then <code>/setsymbol &lt;THAT_NAME&gt;</code>.\n"
@@ -3944,6 +3951,45 @@ class TelegramTradingBot:
         if text is None:
             text = await asyncio.to_thread(brain.today_summary, uid)
         await self._send_menu_message(update, _esc(text), parse_mode=HTML)
+
+    async def _send_pnl(self, update: Update, uid: int, period: str) -> None:
+        config = self._store.get_user_config(uid)
+        if config is not None and normalize_broker_name(config.broker) == 'tradelocker':
+            try:
+                text = await asyncio.to_thread(trade_locker_pnl_report, config, period)
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger(__name__).exception("TradeLocker P&L report failed")
+                text = (f"Broker P&L unavailable ({report_error_hint(exc)}). "
+                        "Check the account, demo/live environment and connection.")
+            await self._send_menu_message(update, _esc(text), parse_mode=HTML)
+            return
+        if period == 'today':
+            brain = Brain.for_store(self._store)
+            text = await asyncio.to_thread(brain.today_summary, uid)
+            await self._send_menu_message(update, _esc(text), parse_mode=HTML)
+            return
+        await self._send_menu_message(
+            update,
+            "Weekly, monthly and all-time broker P&L need a TradeLocker account. Use /today for the bot estimate.",
+        )
+
+    async def _pnl_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        raw = context.args[0] if context.args else 'today'
+        period = normalize_pnl_period(raw)
+        if period is None:
+            await self._send_menu_message(
+                update, "Usage: /pnl today|week|month|all\nAlso: /week  ·  /month  ·  /all")
+            return
+        await self._send_pnl(update, update.effective_user.id, period)
+
+    async def _pnl_week_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self._send_pnl(update, update.effective_user.id, 'week')
+
+    async def _pnl_month_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self._send_pnl(update, update.effective_user.id, 'month')
+
+    async def _pnl_all_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self._send_pnl(update, update.effective_user.id, 'all')
 
     async def _plan_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         uid = update.effective_user.id

@@ -15,7 +15,7 @@ import logging
 import re
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
@@ -355,6 +355,24 @@ def _read(config: UserConfig, *, zone: Any = None, include_fills: bool = False) 
     return account, rows, state, info
 
 
+def closed_range_summary(rows: list[dict[str, Any]], start_ms: int, end_ms: int | None = None) -> dict[str, Any]:
+    """Aggregate rebuilt rows closed in [start_ms, end_ms); end_ms None means now/all."""
+    picked = [
+        r for r in (rows or [])
+        if int(r.get('ts') or 0) >= start_ms and (end_ms is None or int(r.get('ts') or 0) < end_ms)
+    ]
+    gross = sum((r['pnl'] for r in picked if r.get('pnl') is not None), Decimal('0.00'))
+    lots = sum((Decimal(r.get('qty') or 0) for r in picked), Decimal('0.00'))
+    unpriced = sum(1 for r in picked if r.get('pnl') is None)
+    return {
+        'count': len(picked),
+        'gross': _cents(gross),
+        'lots': lots,
+        'unpriced': unpriced,
+        'rows': picked,
+    }
+
+
 def closed_summary(rows: list[dict[str, Any]], zone: Any = None) -> dict[str, Any]:
     """Aggregate rebuilt rows for the current broker day (rolls at 15:00 MST).
 
@@ -362,18 +380,46 @@ def closed_summary(rows: list[dict[str, Any]], zone: Any = None) -> dict[str, An
     boundary is always 22:00 UTC.
     """
     start = day_start_ms()
-    end = start + _DAY_MS
-    today = [r for r in (rows or []) if start <= int(r.get('ts') or 0) < end]
-    gross = sum((r['pnl'] for r in today if r.get('pnl') is not None), Decimal('0.00'))
-    lots = sum((Decimal(r.get('qty') or 0) for r in today), Decimal('0.00'))
-    unpriced = sum(1 for r in today if r.get('pnl') is None)
-    return {
-        'count': len(today),
-        'gross': _cents(gross),
-        'lots': lots,
-        'unpriced': unpriced,
-        'rows': today,
-    }
+    return closed_range_summary(rows, start, start + _DAY_MS)
+
+
+_PNL_PERIOD_ALIASES = {
+    'today': 'today', 'day': 'today', '1d': 'today',
+    'week': 'week', 'weekly': 'week', '7d': 'week', 'w': 'week',
+    'month': 'month', 'monthly': 'month', '30d': 'month', 'm': 'month',
+    'all': 'all', 'alltime': 'all', 'all-time': 'all', 'all_time': 'all', 'total': 'all',
+}
+_PNL_PERIOD_DAYS = {'week': 7, 'month': 30}
+
+
+def normalize_pnl_period(value: Any = None) -> str | None:
+    """Map /pnl arguments and aliases to today | week | month | all."""
+    return _PNL_PERIOD_ALIASES.get(str(value or 'today').strip().lower())
+
+
+def period_summary(rows: list[dict[str, Any]], period: str = 'today', now: Any = None) -> dict[str, Any]:
+    """Broker-day-aligned closed-position summary for a P&L period.
+
+    week = the last 7 broker days including today; month = the last 30 broker
+    days including today; all = every closed row in the broker history.
+    """
+    key = normalize_pnl_period(period)
+    if key is None:
+        raise ValueError(f'Unknown P&L period: {period}')
+    if key == 'all':
+        start_ms, end_ms = 0, None
+    else:
+        days = _PNL_PERIOD_DAYS.get(key, 1)
+        start_ms = trading_day.day_start_ms(now) - (days - 1) * _DAY_MS
+        end_ms = start_ms + days * _DAY_MS if key == 'today' else None
+    summary = closed_range_summary(rows, start_ms, end_ms)
+    summary.update({'period': key, 'start_ms': start_ms, 'end_ms': end_ms})
+    return summary
+
+
+def _day_label(ms: int) -> str:
+    moment = datetime.fromtimestamp(int(ms) / 1000, timezone(timedelta(hours=-7)))
+    return f"{moment.strftime('%b')} {moment.day}, {moment.strftime('%H:%M')} MST"
 
 
 def trade_locker_report(config: UserConfig, *, include_fills: bool = False, tz: Any = None) -> str:
@@ -454,6 +500,59 @@ def trade_locker_report(config: UserConfig, *, include_fills: bool = False, tz: 
             if not seen:
                 lines.append('No identified fills returned.')
         lines.append('The REST fill feed does not supply net P&L per closed position.')
+    return '\n'.join(lines)
+
+
+def trade_locker_pnl_report(config: UserConfig, period: str = 'today', *, tz: Any = None) -> str:
+    """Broker P&L for today, the last 7/30 broker days, or all broker history."""
+    key = normalize_pnl_period(period)
+    if key is None:
+        raise ValueError(f'Unknown P&L period: {period}')
+    if key == 'today':
+        return trade_locker_report(config, tz=tz)
+
+    account, rows, state, info = _read(config, zone=tz, include_fills=False)
+    fetched = datetime.now(timezone.utc).strftime('%H:%M:%S UTC')
+    title = {'week': 'Last 7 days', 'month': 'Last 30 days', 'all': 'All time'}[key]
+    if info.get('orders_error'):
+        return (
+            f"🏦 TradeLocker · {account} · fetched {fetched}\n"
+            f"P&L · {title}: unavailable ({info['orders_error']})."
+        )
+
+    summary = period_summary(rows, key)
+    if key == 'all':
+        stamps = [int(r.get('ts') or 0) for r in rows if r.get('ts')]
+        range_line = f"Range: {_day_label(min(stamps))} → now" if stamps else 'Range: no closed positions'
+    else:
+        range_line = f"From: {_day_label(summary['start_ms'])} → now"
+
+    balance = _number(state, 'balance', 'accountBalance', 'cashBalance')
+    equity = _number(state, 'projectedBalance', 'equity', 'accountEquity', 'netLiquidation', 'netLiq')
+    open_pnl = _number(state, 'openNetPnL')
+    if open_pnl is None and equity is not None and balance is not None:
+        open_pnl = equity - balance
+
+    lines = [
+        f"📊 Broker P&L · {title}",
+        f"Account: {account} · fetched {fetched}",
+        range_line,
+        '',
+        f"Closed positions: {summary['count']}",
+        f"Amount: {summary['lots']:.2f} lots",
+        f"Total P&L: {_money(summary['gross'])}",
+    ]
+    if summary.get('unpriced'):
+        lines.append(f"Unpriced (non-USD quote): {summary['unpriced']}")
+    lines += [
+        '',
+        f"Balance: {_money(balance)}",
+        f"Equity: {_money(equity)}",
+        f"Open net P&L: {_money(open_pnl)}",
+        '',
+        'Total P&L is before fees. Broker history has no fee or swap data for past days.',
+        "For today's fees and net, use /today.",
+    ]
     return '\n'.join(lines)
 
 
