@@ -1894,7 +1894,8 @@ function renderNova(){
   const stack = $('#nova-stack');
   if (stack) {
     const chips = [];
-    chips.push('<span class="pchip">Bridge: ' + (st.configured ? (st.online ? 'online' : 'configured, not answering') : 'not set') + '</span>');
+    const novaUrl = st.bridge_url || (st.bridge && st.bridge.url) || '';
+    chips.push('<span class="pchip">Bridge: ' + (st.configured ? (st.online ? 'online' : 'configured, not answering') : 'not set') + (novaUrl ? ' · ' + esc(novaUrl) : '') + '</span>');
     (Array.isArray(st.providers) && st.providers.length ? st.providers : []).forEach(p => chips.push('<span class="pchip">ready: ' + esc(p) + '</span>'));
     (Array.isArray(st.fallbacks) ? st.fallbacks : []).forEach(p => chips.push('<span class="pchip">fallback: ' + esc(p) + '</span>'));
     chips.push('<span class="pchip">Freebuff login: ' + (st.freebuff_login ? 'saved ✓' : 'not saved') + '</span>');

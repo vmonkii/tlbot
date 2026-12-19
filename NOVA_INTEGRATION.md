@@ -15,7 +15,7 @@ Nothing breaks when Nova is not configured: the old providers work as before.
 | Piece | Files | What it does |
 | --- | --- | --- |
 | One Nova identity + prompt | `bot/nova_identity.py` | Single owner for Nova's name, voice, rules and prompts. Telegram chat/operator, web chat, Nova council, ideas, review, Quant Desk, media answers, vision, coding and self-patch all use this one prompt. Every prompt gets the deep-thinking protocol and matched specialist lenses merged into one answer. |
-| Nova bridge provider | `bot/nova_bridge.py`, `bot/llm.py` | OpenAI-compatible PC bridge as first provider. Smart/deep calls use `nova-deep` (deep thinking) first, then other Nova models. Env: `NOVA_BRIDGE_URL`, `NOVA_BRIDGE_TOKEN` (or `NOVA_API_KEY`), `NOVA_MODEL`, `NOVA_MODELS`. |
+| Nova bridge provider | `bot/nova_bridge.py`, `bot/llm.py` | OpenAI-compatible PC bridge as first provider with a built-in Nova AI URL: `http://127.0.0.1:8790`. Smart/deep calls use `nova-deep` (deep thinking) first, then other Nova models. Env: `NOVA_AI_URL` / `NOVA_BRIDGE_URL` (set `off` to disable), `NOVA_BRIDGE_TOKEN` (or `NOVA_API_KEY` / `NOVA_AI_KEY`), `NOVA_MODEL`, `NOVA_MODELS`. |
 | Nova assistant | `bot/nova.py`, `bot/ultron.py`, `bot/advisor.py` | Main identity is Nova Prime. `/nova` menu, `/swarm <task>` (parallel council), `/ideas [topic]` (world-news research watchlist), `/agents`. Plain Telegram chat and web chat both use the same Nova core; the old duplicate advisor prompt is gone. |
 | 91-agent swarm | `bot/nova_roster.py` | 91 lightweight agents in 9 teams: Command, Market Structure, News & Macro, Risk, Strategy, Review, Engineering, Nova Ops (all of Nova's general specialists), Life & Business. Pure data, tiny RAM. |
 | Today's trade breakdown | `bot/nova.py`, `bot/mainframe.py` | Closed trades today (UTC): wins/losses, net, fees, profit factor, by setup/market, **What worked**, **What to improve**, verdict + optional AI review. |
@@ -46,7 +46,8 @@ cd "C:\Users\Gaming PC\Nova"
 .\venv\Scripts\python.exe -m nova.openai_bridge
 ```
 
-- It listens on `http://127.0.0.1:8790` and saves the bridge token in `data\openai_bridge.json` (never commit this file; do not share it).
+- It listens on `http://127.0.0.1:8790` (this is the built-in Nova AI URL in tlbot) and saves the bridge token in `data\openai_bridge.json` (never commit this file; do not share it).
+- A bot running on the same PC uses the built-in `http://127.0.0.1:8790` URL. Put the bridge token in tlbot's local `.env` as `NOVA_BRIDGE_TOKEN` (or set `NOVA_BRIDGE_TOKEN` in the environment).
 - The bridge uses Nova's existing cloud provider keys in Nova's `.env` (Groq/Gemini/NVIDIA/OpenRouter/Poe). Check with `-m nova.openai_bridge --status`.
 - To reach it from Render, open a tunnel to port 8790, for example:
   `cloudflared tunnel --url http://127.0.0.1:8790`
@@ -59,7 +60,7 @@ In Render → your service → Environment, add:
 
 | Variable | Value | Needed? |
 | --- | --- | --- |
-| `NOVA_BRIDGE_URL` | `https://<your-tunnel-host>` | For Nova first. Leave unset to keep old providers only. |
+| `NOVA_BRIDGE_URL` (or `NOVA_AI_URL`) | `https://<your-tunnel-host>` | For a cloud bot (Render/Fly): use the public tunnel URL so it can reach Nova on your PC. Set `off` to disable Nova. |
 | `NOVA_BRIDGE_TOKEN` | token from `Nova/data/openai_bridge.json` | If the bridge is on (same token as the bridge). |
 | `NOVA_MODEL` | `nova-prime` (default) or `nova-deep` | Optional. Smart/deep calls use `nova-deep` first automatically; the PC bridge treats both `nova-prime` and `nova-deep` as deep thinking. |
 | `TELEGRAM_BOT_TOKEN` | your bot token | Yes (already set). |
@@ -99,7 +100,7 @@ This change also encrypts that folder into MongoDB with your other state when `M
 1. Push to GitHub `main` — Render auto-deploys if Auto-Deploy is on.
 2. Open Telegram, send `/nova`. Check the status card.
 3. Tap **Open Mainframe** (or `/web`) to open the Nova Mainframe.
-4. If the Nova bridge URL is set, the top pill shows `NOVA ONLINE`; otherwise it shows `FALLBACK MODE`.
+4. The built-in Nova AI URL is `http://127.0.0.1:8790`. If the bridge is reachable, the top pill shows `NOVA ONLINE`; otherwise it shows `FALLBACK MODE`. Check the URL with `/nova` ("Nova AI URL: ...").
 5. Send `/nova today` to see today's trade breakdown.
 6. Send `/ideas` to get a research watchlist from fresh world news (not financial advice).
 7. Send `/swarm review my risk, strategy and today's trades` to run the parallel swarm.

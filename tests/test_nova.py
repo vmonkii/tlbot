@@ -11,8 +11,8 @@ import pytest
 @pytest.fixture(autouse=True)
 def _clean_nova(monkeypatch):
     from bot import llm, nova, nova_bridge
-    for k in ("NOVA_BRIDGE_URL", "NOVA_URL", "NOVA_BASE_URL", "NOVA_API_KEY", "NOVA_BRIDGE_TOKEN",
-              "NOVA_MODEL", "NOVA_MODELS"):
+    for k in ("NOVA_BRIDGE_URL", "NOVA_AI_URL", "NOVA_URL", "NOVA_BASE_URL", "NOVA_API_KEY", "NOVA_AI_KEY",
+              "NOVA_BRIDGE_TOKEN", "NOVA_MODEL", "NOVA_MODELS"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(nova, "_NEWS_CACHE", {"ts": 0.0, "items": [], "error": ""})
     monkeypatch.setattr(nova, "_NEWS_WARM", {"busy": False})
@@ -76,10 +76,15 @@ def test_neuron_map_links_are_consistent():
 # --------------------------------------------------------------------------- bridge + llm chain
 def test_bridge_url_helpers(monkeypatch):
     from bot import nova_bridge as nb
-    assert nb.enabled() is False and nb.chat_url() == ""
+    # The Nova AI URL is built in: local PC bridge on port 8790.
+    assert nb.DEFAULT_URL == "http://127.0.0.1:8790"
+    assert nb.enabled() is True and nb.base_url() == "http://127.0.0.1:8790"
+    assert nb.chat_url() == "http://127.0.0.1:8790/v1/chat/completions"
+    monkeypatch.setenv("NOVA_AI_URL", "https://nova-ai.example.com/v1/")
+    assert nb.base_url() == "https://nova-ai.example.com"
+    assert nb.chat_url() == "https://nova-ai.example.com/v1/chat/completions"
     monkeypatch.setenv("NOVA_BRIDGE_URL", "https://nova.example.com/v1/")
     assert nb.base_url() == "https://nova.example.com"
-    assert nb.chat_url() == "https://nova.example.com/v1/chat/completions"
     assert nb.models_url() == "https://nova.example.com/v1/models"
     monkeypatch.setenv("NOVA_BRIDGE_TOKEN", "tok")
     monkeypatch.setenv("NOVA_MODEL", "nova-fast")
@@ -87,6 +92,11 @@ def test_bridge_url_helpers(monkeypatch):
     assert nb.models() == ["nova-fast", "nova-prime", "nova-deep"]
     monkeypatch.setenv("NOVA_BRIDGE_URL", "127.0.0.1:8790")
     assert nb.base_url() == "http://127.0.0.1:8790"
+    monkeypatch.setenv("NOVA_BRIDGE_URL", "off")
+    assert nb.enabled() is False and nb.chat_url() == ""
+    monkeypatch.delenv("NOVA_BRIDGE_URL")
+    monkeypatch.setenv("NOVA_AI_URL", "none")
+    assert nb.enabled() is False
 
 
 def test_llm_chain_puts_nova_first(monkeypatch):
@@ -146,9 +156,17 @@ def test_status_reports_nova_and_fallbacks(monkeypatch):
     monkeypatch.setattr(nova, "bridge_health", lambda force=False: {"configured": True, "reachable": True, "detail": "ok"})
     st = nova.status(include_health=True)
     assert st["mode"] == "nova" and st["online"] is True and st["configured"] is True
+    assert st["bridge_url"] == "http://127.0.0.1:8790"
     assert st["agents"] == len(nova.nova_roster.AGENTS)
     assert any("Freebuff" in x for x in st["fallbacks"])
     assert "nova" in st["providers"]
+
+
+def test_status_uses_built_in_nova_ai_url_when_env_missing():
+    from bot import nova
+    st = nova.status(include_health=False)
+    assert st["configured"] is True and st["bridge_url"] == "http://127.0.0.1:8790"
+    assert "Nova AI URL: http://127.0.0.1:8790" in nova._status_text()
 
 
 # --------------------------------------------------------------------------- news

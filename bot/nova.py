@@ -121,7 +121,8 @@ def status(include_health: bool = False) -> dict[str, Any]:
         "freebuff_login": freebuff_login,
         "agents": len(nova_roster.AGENTS),
         "teams": len(nova_roster.TEAMS),
-        "bridge": health or {"configured": configured},
+        "bridge": health or {"configured": configured, "url": nova_bridge.base_url()},
+        "bridge_url": nova_bridge.base_url(),
         "ts": int(time.time()),
     }
 
@@ -799,11 +800,12 @@ def _status_text() -> str:
               ("🔴 OFFLINE" if mode == "offline" else "🔵 FALLBACK MODE")))
     lines = [f"🟣 {NOVA_NAME} — {marker}",
              f"Agents: {s['agents']} in {s['teams']} teams · Models known: {s['model_count']}",
-             "Provider: " + ("Nova bridge (PC)" if s.get("configured") else "cloud model keys / FCC")]
+             "Provider: " + ("Nova bridge (PC)" if s.get("configured") else "cloud model keys / FCC"),
+             "Nova AI URL: " + (str(s.get("bridge_url") or "") or "off")]
     if s.get("configured") and not s.get("online"):
         lines.append("Nova bridge is configured but not answering right now — fallback models will answer.")
     if not s.get("configured"):
-        lines.append("Set NOVA_BRIDGE_URL to put Nova (your PC) first; without it the existing cloud/FCC models answer.")
+        lines.append("Nova bridge is off (NOVA_BRIDGE_URL=off); cloud/FCC models answer. Remove the off value to use the Nova AI URL again.")
     lines.append("Active AI providers: " + (", ".join(s.get("providers") or []) or "none yet — add a key"))
     lines.append("Freebuff coding fallback login: " + ("saved ✓" if s.get("freebuff_login") else "not saved (/freebuff login)"))
     lines.append("Fallback chain: " + " → ".join(s.get("fallbacks") or []))
