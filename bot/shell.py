@@ -91,7 +91,7 @@ def clean_env(ws: Path) -> Dict[str, str]:
         env.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
                     "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {auth}"})
         for who in ("AUTHOR", "COMMITTER"):
-            env.setdefault(f"GIT_{who}_NAME", "Lil Ronin")
+            env.setdefault(f"GIT_{who}_NAME", "Nova Prime")
             env.setdefault(f"GIT_{who}_EMAIL", "lil-ronin@users.noreply.github.com")
     (ws.parent / "home").mkdir(parents=True, exist_ok=True)
     return env

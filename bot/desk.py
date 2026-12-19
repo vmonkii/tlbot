@@ -1214,15 +1214,16 @@ def role_playbook(role_key: str) -> str:
 
 
 def _system_prompt(role: dict[str, str]) -> str:
+    from bot import nova_identity
     root = desk_dir()
-    parts = []
+    parts = [nova_identity.DESK_HEADER]
     for p in (root / "AGENTS.md", root / "docs" / "charter.md", root / "roles" / role["file"]):
         try:
             if p.is_file():
                 parts.append(p.read_text(encoding="utf-8", errors="replace").strip())
         except OSError:
             continue
-    if not parts:
+    if len(parts) == 1:
         parts.append(f"You are the {role['name']} on the ATH Quant Desk inside tlbot. {role['description']}")
     return "\n\n".join(parts)
 
@@ -1237,7 +1238,7 @@ def _ai(system: str, prompt: str, *, json_mode: bool = True, tier: str = "smart"
     for attempt in range(tries):
         try:
             text, _sources = llm.complete(system, prompt, temperature=0.2, max_tokens=max_tokens,
-                                          json_mode=json_mode, tier=tier, timeout=75)
+                                          json_mode=json_mode, tier=tier, timeout=110)
             return str(text or "").strip()
         except Exception as exc:  # noqa: BLE001 - retry a cold or overloaded provider
             last_exc = exc

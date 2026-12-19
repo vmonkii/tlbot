@@ -7,7 +7,7 @@ from typing import Optional
 from urllib.parse import quote
 
 import requests
-from bot import file_push, llm
+from bot import file_push, llm, nova_identity
 from telegram import Update
 from telegram.ext import ContextTypes, MessageHandler, filters
 
@@ -15,13 +15,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_MODEL = llm.GEMINI[0]
 _API = "https://generativelanguage.googleapis.com/v1beta/models"
-_SYSTEM_PROMPT = (
-    "You are Lil Ronin, a sharp, disciplined samurai trading advisor. "
-    "Analyze the provided trading chart image, identify key support/resistance levels, "
-    "trend structure, and setup potential, and reply with concise samurai wisdom. "
-    "Avoid special Markdown characters like unmatched underscores or asterisks "
-    "that could break Telegram formatting."
-)
+_SYSTEM_PROMPT = nova_identity.VISION_SYSTEM
 
 
 def _analyze_photo(photo_bytes, prompt, api_key, primary_model):
@@ -124,7 +118,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if file_push.is_authorized(update):  # lets /ask follow up on the chart; counts as untrusted data
         context.user_data["ronin_doc"] = {"name": "chart analysis", "text": analysis[:4000], "ts": time.time()}
-    reply = f"🗡️ Lil Ronin Vision Analysis:\n\n{analysis}"
+    reply = f"🟣 Nova Vision Analysis:\n\n{analysis}"
     await message.reply_text(reply if len(reply) <= 3800 else reply[:3799] + "…")
 
 

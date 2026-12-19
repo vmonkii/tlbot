@@ -606,7 +606,7 @@ def _commit_message(st: dict) -> str:
         return st["msg"][:200]
     names = [posixpath.basename(p) for p in list(st["files"]) + sorted(st.get("deletes") or ())]
     s = ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
-    return f"Lil Ronin upload via Telegram: {s}"
+    return f"Nova upload via Telegram: {s}"
 
 
 def do_push(st: dict) -> str:

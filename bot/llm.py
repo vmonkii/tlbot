@@ -336,7 +336,8 @@ async def chat_completion(
             if "openrouter.ai" in url:
                 headers["HTTP-Referer"] = "https://github.com/vmonkii/tlbot"
                 headers["X-Title"] = "tlbot"
-            for model in tier["models"]:
+            tier_models = tier["models"][:1] if tier["name"] == "nova" else tier["models"]
+            for model in tier_models:
                 cache_key = f"{tier['name']}:{model}"
                 if is_on_cooldown(cache_key):
                     continue
@@ -446,9 +447,16 @@ def _openai(url, key, model, system, contents, temperature, max_tokens, timeout)
 
 def _chain(system, contents, temperature, max_tokens, json_mode, search, tier, timeout, with_web):
     if nova_bridge.enabled():
-        for m in nova_bridge.models():
+        nmodels = nova_bridge.models()
+        if tier == "smart":
+            # Every smart/deep call uses the deep-thinking model. Only ONE Nova attempt per
+            # request so a hung bridge cannot eat the deadline and starve FCC/cloud fallbacks.
+            nmodels = ["nova-deep"]
+        else:
+            nmodels = nmodels[:1]
+        for m in nmodels:
             yield f"nova:{m}", lambda t, m=m: _openai(nova_bridge.chat_url(), nova_bridge.api_key(), m, system, with_web(),
-                                                      temperature, max_tokens, t)
+                                                      temperature, max_tokens, min(t, 75.0))
     if fcc.enabled():
         for m in fcc.models():
             yield f"fcc:{m}", lambda t, m=m: _openai(fcc.chat_url(), fcc.api_key(), m, system, with_web(),

@@ -6,9 +6,10 @@ Point tlbot at Nova running on your PC (or a tunnel to it) with:
     NOVA_BRIDGE_TOKEN=<same token you set on the Nova bridge>   (optional if no auth)
     NOVA_MODEL=nova-prime                                    (optional)
 
-When NOVA_BRIDGE_URL is set, every AI call tries Nova FIRST. If Nova is offline
-or returns an error, llm.py falls back to Free Claude Code (FCC), then the cloud
-provider keys. Nothing breaks when the bridge is not configured.
+When NOVA_BRIDGE_URL is set, every AI call tries Nova FIRST. Smart/deep calls use
+`nova-deep` (deep thinking) before `nova-prime`. If Nova is offline or returns an
+error, llm.py falls back to Free Claude Code (FCC), then the cloud provider keys.
+Nothing breaks when the bridge is not configured.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import os
 import time
 import urllib.request
 
-DEFAULT_MODELS = ["nova-prime"]
+DEFAULT_MODELS = ["nova-prime", "nova-deep", "nova-fast"]
 
 
 def base_url() -> str:

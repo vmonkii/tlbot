@@ -10,7 +10,7 @@ import re
 
 import requests
 
-from bot import shell, websearch
+from bot import nova_identity, shell, websearch
 
 log = logging.getLogger(__name__)
 
@@ -94,6 +94,13 @@ def market_data(symbol: str) -> str:
     return ""
 
 
+def all_minds_prompt() -> str:
+    """Every specialist skill as one text block (no network); merged into every Nova prompt."""
+    lines = [f"- {n}: {m[1]}" for n, m in MINDS.items()]
+    return ("\n\nALL NOVA SPECIALIST SKILLS (weigh every lens briefly; only matched skills below fetch live data; "
+            "answer as one Nova Prime):\n" + "\n".join(lines))
+
+
 def consult(question: str, context: str = "", everyone: bool = False) -> tuple[str, bool]:
     """Return (expertise block for the prompt, used_web). Empty block when no skill applies."""
     low = (question or "").lower()
@@ -113,6 +120,4 @@ def consult(question: str, context: str = "", everyone: bool = False) -> tuple[s
             used_web = True
         else:
             data.append("Web search failed: say you could not verify current news.")
-    return ("\n\nYOUR EXPERTISE FOR THIS MESSAGE (apply all of it and answer as one Nova Prime, "
-            "never as separate agents; end trade ideas with take, wait or skip):\n"
-            + "\n".join(lines) + "\n" + "\n".join(data)), used_web
+    return nova_identity.expertise_block(lines, data), used_web

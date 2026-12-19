@@ -179,13 +179,15 @@ def window(data: bytes, line: int, radius: int = 25) -> str:
 def _ai_json(system: str, user: str) -> dict:
     errs = re.findall(r"^\s*(\w*(?:Error|Exception): .+)$", user, re.M)  # look up the newest error online
     raw, _ = llm.complete(system, user, tier="smart", temperature=0.1, max_tokens=8192, json_mode=True,
-                          timeout=60, web_query=f"python {errs[-1]}" if errs else "")
+                          timeout=110, web_query=f"python {errs[-1]}" if errs else "")
     found = re.search(r"\{.*\}", raw, re.S)  # fallback models like to wrap JSON in prose
     return json.loads(found.group(0) if found else raw, strict=False)
 
 
-SYSTEM = (
-    "You are a senior Python debugger for a Telegram trading bot (python-telegram-bot, Render/Railway deploy). "
+from bot import nova_identity
+
+SYSTEM = (nova_identity.PRIME_SYSTEM + "\n\nTASK — DEBUGGER: "
+    "You are Nova Prime's senior Python debugger for a Telegram trading bot (python-telegram-bot, Render/Railway deploy). "
     "The owner says something worked before and is broken now. You get: static-check findings, the last runtime "
     "traceback, recent commits with diffs, and code around the failing line. Find the ROOT CAUSE — often a recent "
     "commit changed something upstream (renamed function, removed import, changed signature, missing env var, new "
@@ -313,7 +315,7 @@ def diagnose(gh: GitHub, st: dict, description: str, last_error: str) -> Dict[st
         except Exception as ex:
             rep["staged"].append(f"❌ patch rejected: {ex}")
     if st["files"]:
-        st["msg"] = f"Lil Ronin diagnose: {str(ai.get('root_cause', 'fix'))[:120]}"
+        st["msg"] = f"Nova diagnose: {str(ai.get('root_cause', 'fix'))[:120]}"
         for f in st["files"]:
             st["report"].append(f"✏️ {f}")
     return rep

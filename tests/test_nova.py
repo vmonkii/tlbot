@@ -84,7 +84,7 @@ def test_bridge_url_helpers(monkeypatch):
     monkeypatch.setenv("NOVA_BRIDGE_TOKEN", "tok")
     monkeypatch.setenv("NOVA_MODEL", "nova-fast")
     assert nb.api_key() == "tok"
-    assert nb.models() == ["nova-fast", "nova-prime"]
+    assert nb.models() == ["nova-fast", "nova-prime", "nova-deep"]
     monkeypatch.setenv("NOVA_BRIDGE_URL", "127.0.0.1:8790")
     assert nb.base_url() == "http://127.0.0.1:8790"
 
@@ -112,6 +112,11 @@ def test_llm_chain_puts_nova_first(monkeypatch):
     assert text == "nova says hi"
     assert seen[0] == ("http://127.0.0.1:8790/v1/chat/completions", "tok", "nova-prime")
     assert llm.last_model == "nova:nova-prime"
+    # smart/deep calls use the deep-thinking model on the Nova bridge first
+    seen.clear()
+    text, _sources = llm.complete("sys", "hi", tier="smart")
+    assert text == "nova says hi" and seen[0][2] == "nova-deep" and len(seen) == 1
+    assert llm.last_model == "nova:nova-deep"
 
 
 def test_llm_falls_back_when_nova_fails(monkeypatch):
@@ -335,7 +340,81 @@ def test_analyze_normal_and_disclaimer(monkeypatch):
     assert "not financial advice" in res["reply"].lower()
     assert res["reply"].lower().count("not financial advice") == 1
     assert "NOVA PRIME" in calls[0]["system"]
+    assert "DEEP THINKING PROTOCOL" in calls[0]["system"]
+    # matched specialist lenses are merged into the same single prompt
+    assert "YOUR SPECIALIST PANEL" in calls[0]["system"]
+    assert calls[0]["kw"].get("tier") == "smart"
     assert res["model"] == "nova:nova-prime"
+
+
+def test_one_identity_prompt_for_every_ai_path():
+    from bot import advisor as adv
+    from bot import desk as desk_mod
+    from bot import media, nova, nova_identity, specialists, ultron, vision_handler
+    assert nova.NOVA_NAME == nova_identity.NOVA_NAME == "Nova Prime"
+    assert nova.PRIME_SYSTEM is nova_identity.PRIME_SYSTEM
+    assert nova.IDEAS_SYSTEM is nova_identity.IDEAS_SYSTEM
+    assert ultron.ULTRON_SYSTEM is nova_identity.OPERATOR_SYSTEM
+    assert ultron.CODE_SYSTEM is nova_identity.CODE_SYSTEM
+    assert media._SEARCH_SYSTEM is nova_identity.WEB_SYSTEM
+    assert vision_handler._SYSTEM_PROMPT is nova_identity.VISION_SYSTEM
+    for prompt in (nova.PRIME_SYSTEM, ultron.ULTRON_SYSTEM, ultron.CODE_SYSTEM, media._SEARCH_SYSTEM,
+                   vision_handler._SYSTEM_PROMPT, nova_identity.ENGINEER_SYSTEM, nova_identity.DESK_HEADER):
+        assert "NOVA PRIME" in prompt or "Nova Prime" in prompt
+    for prompt in (nova.PRIME_SYSTEM, nova.IDEAS_SYSTEM, ultron.ULTRON_SYSTEM, ultron.CODE_SYSTEM,
+                   media._SEARCH_SYSTEM, vision_handler._SYSTEM_PROMPT, nova_identity.ENGINEER_SYSTEM,
+                   nova_identity.DESK_HEADER, nova_identity.CRITIC_SYSTEM):
+        assert "DEEP THINKING PROTOCOL" in prompt
+    panel = nova.swarm_panel("review my risk and the latest crypto news")
+    assert "Risk" in panel or "risk" in panel
+    assert "NOVA PRIME" in nova_identity.system_prompt(panel)
+    assert "ALL NOVA SPECIALIST SKILLS" in specialists.all_minds_prompt()
+    desk_role = {"name": "Analyst", "file": "__missing__.md", "description": "test role"}
+    assert "DEEP THINKING PROTOCOL" in desk_mod._system_prompt(desk_role)
+    assert "DEEP THINKING PROTOCOL" in nova_identity.patch_system("bot/x.py", 10)
+    block = nova_identity.expertise_block(["- x: y"], [])
+    assert "one Nova Prime" in block and "- x: y" in block
+    assert hasattr(adv, "ask_bot_ai")
+
+
+def test_ultron_ask_merges_panel_and_all_skills(monkeypatch):
+    from bot import ultron
+    seen = {}
+
+    def fake_complete(system, contents, **kw):
+        seen.update(system=system, contents=contents, kw=kw)
+        return "Boss, risk is capped.\n<BOT_ACTIONS>[\"/status\"]</BOT_ACTIONS>", []
+
+    monkeypatch.setattr(ultron, "complete", fake_complete)
+    reply, actions = ultron.ask("Check my risk and the latest crypto news", available_cmds="/status")
+    assert actions == ["/status"] and "<BOT_ACTIONS>" not in reply
+    assert "NOVA PRIME" in seen["system"] and "DEEP THINKING PROTOCOL" in seen["system"]
+    assert "NOVA SWARM PANEL" in seen["contents"]
+    assert "ALL NOVA SPECIALIST SKILLS" in seen["contents"]
+    assert seen["kw"].get("tier") == "smart"
+
+
+def test_llm_smart_nova_fallback_keeps_time_for_others(monkeypatch):
+    from bot import llm
+    _clear_llm_keys(monkeypatch)
+    monkeypatch.setattr(llm, "_DEAD", {})
+    monkeypatch.setattr(llm, "_COOLDOWNS", {})
+    monkeypatch.setenv("NOVA_BRIDGE_URL", "http://127.0.0.1:8790")
+    monkeypatch.setenv("FCC_BASE_URL", "http://127.0.0.1:8082")
+    seen = []
+
+    def fake_openai(url, key, model, system, contents, temperature, max_tokens, timeout):
+        seen.append((url, timeout))
+        if "8790" in url:
+            raise RuntimeError("nova hung")
+        return "cloud fallback", []
+
+    monkeypatch.setattr(llm, "_openai", fake_openai)
+    text, _ = llm.complete("sys", "hi", tier="smart", timeout=110)
+    assert text == "cloud fallback"
+    nova_calls = [x for x in seen if "8790" in x[0]]
+    assert len(nova_calls) == 1 and nova_calls[0][1] <= 75
+    assert seen[1][0] == "http://127.0.0.1:8082/v1/chat/completions"
 
 
 def test_analyze_deep_swarm_runs_lenses_then_synthesis(monkeypatch):
@@ -444,6 +523,9 @@ def test_panel_payload_shape(monkeypatch):
         assert key in p
     assert p["roster"]["count"] == len(nova.nova_roster.AGENTS)
     assert p["status"]["name"] == "Nova"
+    light = nova.panel_payload(uid=None, include_static=False)
+    assert "roster" not in light and "neuron" not in light
+    assert {"status", "today", "news", "server_time"} <= set(light)
 
 
 # --------------------------------------------------------------------------- telegram + web wiring
@@ -513,5 +595,26 @@ def test_mainframe_nova_api_requires_auth_and_responds(client, monkeypatch):
     assert r3.status_code == 200
     assert r3.get_json()["reply"] == "Nova reply"
     assert seen == {"q": "Review my risk", "mode": "swarm"}
+    light = client.get("/mf/api/nova?light=1")
+    assert light.status_code == 200
+    lb = light.get_json()
+    assert "roster" not in lb and "neuron" not in lb and "status" in lb and "today" in lb
+    # legacy web chat now uses the same Nova core
+    chat_seen = {}
+
+    def fake_chat_ask(q, mode, **kw):
+        chat_seen.update(q=q, mode=mode, kw=kw)
+        return {"ok": True, "reply": "Unified Nova reply", "agents": ["nova_core", "risk_manager"],
+                "stages": [], "count": 2, "mode": "nova", "model": "nova:nova-deep"}
+
+    monkeypatch.setattr(nova, "ask", fake_chat_ask)
+    rc = client.post("/mf/api/chat", json={"message": "Check my risk", "history": [{"r": "u", "t": "hi"}]})
+    assert rc.status_code == 200
+    cb = rc.get_json()
+    assert cb["reply"] == "Unified Nova reply" and cb["mode"] == "nova" and cb["count"] == 2
+    assert cb["model"] == "nova:nova-deep"
+    assert chat_seen["q"] == "Check my risk" and chat_seen["mode"] == "auto"
+    assert "You: hi" in chat_seen["kw"]["history"]
+    assert "RECENT WEB CHAT" not in chat_seen["kw"]["context"]
     st = client.get("/mf/api/state").get_json()
     assert "nova" in st and st["nova"]["name"] == "Nova" and "today_breakdown" in st

@@ -661,9 +661,11 @@ def learn_once() -> None:
     brief = json.dumps({"setups": [{k: x.get(k) for k in ("mode", "symbol", "tf", "n", "exp_r", "score")} for x in lead],
                         "sessions": [{k: x.get(k) for k in ("label", "verdict", "n", "exp_r")} for x in sess]}, default=str)
     try:
-        txt, _ = ultron.complete("You are a trading risk analyst. Output 3 short, specific, evidence-based lessons "
+        from bot import nova_identity
+        txt, _ = ultron.complete(nova_identity.PRIME_SYSTEM +
+                                 "\n\nTASK — RISK LESSONS: Output 3 short, specific, evidence-based lessons "
                                  "(max 25 words each), one per line, no numbering. Only claim what the numbers support; "
-                                 "say 'not enough data' where n is small.", brief, tier="fast", max_tokens=400, timeout=40)
+                                 "say 'not enough data' where n is small.", brief, tier="smart", max_tokens=600, timeout=90)
     except Exception as exc:  # noqa: BLE001
         log.info("learn skipped: %s", exc)
         return
@@ -802,7 +804,8 @@ def make_app():
     def api_nova():
         try:
             from bot import nova
-            return jsonify(nova.panel_payload(uid=_uid(), store=_ctx.get("store")))
+            light = str(request.args.get("light", "")).strip().lower() in ("1", "true", "yes")
+            return jsonify(nova.panel_payload(uid=_uid(), store=_ctx.get("store"), include_static=not light))
         except Exception as exc:  # noqa: BLE001
             return jsonify({"status": {"name": "Nova", "mode": "offline", "error": str(exc)[:160]},
                             "roster": {"count": 0, "teams": []}, "neuron": {"nodes": [], "links": []},
@@ -950,8 +953,9 @@ def make_app():
     @app.post("/mf/api/chat")
     @guard
     def chat():
+        """Legacy chat endpoint, now powered by the same Nova Prime core as /mf/api/nova/ask."""
         try:
-            from bot import ultron
+            from bot import nova
         except Exception as exc:  # noqa: BLE001
             return jsonify({"reply": "AI module unavailable: " + str(exc)[:120], "actions": []})
         d = request.get_json(silent=True) or {}
@@ -960,30 +964,31 @@ def make_app():
             return jsonify({"reply": "", "actions": []})
         hist = "\n".join(f"{'You' if h.get('r') == 'u' else 'Nova'}: {str(h.get('t', ''))[:500]}"
                          for h in (d.get("history") or [])[-10:])
+        uid = _uid()
+        if uid is None:
+            try:
+                uid = next(iter(sorted(_allowed_ids())), None)
+            except Exception:  # noqa: BLE001
+                uid = None
         extra = ""
-        try:
-            from bot import partner
-            uid = next(iter(sorted(_allowed_ids())), 0)
-            extra = partner.live_state(_ctx["store"], _ctx["manager"], uid)
-        except Exception:
+        if uid is not None:
             try:
-                uid = _uid()
-                if uid is not None:
-                    from bot import partner
-                    extra = partner.live_state(_ctx["store"], _ctx["manager"], uid)
-            except Exception:
-                pass
+                from bot import partner
+                extra = partner.live_state(_ctx.get("store"), _ctx.get("manager"), int(uid))
+            except Exception:  # noqa: BLE001
+                extra = ""
+        context = "\n\n".join(x for x in (
+            "Web mainframe chat. Actions are NOT executed from web; suggest commands for Telegram instead.",
+            extra,
+        ) if x)
         try:
-            reply, actions = ultron.ask(q, extra_context="Web mainframe chat. Actions are NOT executed from web; "
-                                        "suggest commands for Telegram instead.\n" + extra, chat_history=hist)
-            model = ""
-            try:
-                from bot import llm
-                model = str(getattr(llm, "last_model", "") or "")
-            except Exception:
-                pass
-            return jsonify({"reply": reply or "(no reply)", "model": model,
-                            "actions": [a if isinstance(a, str) else json.dumps(a) for a in (actions or [])][:4]})
+            res = nova.ask(q, "auto", uid=uid, store=_ctx.get("store"), manager=_ctx.get("manager"),
+                           context=context, history=hist)
+            if not isinstance(res, dict):
+                res = {"ok": False, "reply": "Nova returned an empty result."}
+            return jsonify({"reply": res.get("reply") or "(no reply)", "model": res.get("model", ""),
+                            "mode": res.get("mode", ""), "count": res.get("count", 0),
+                            "agents": res.get("agents", [])[:12], "actions": []})
         except Exception as exc:  # noqa: BLE001
             return jsonify({"reply": "I could not reach an AI model right now: " + str(exc)[:180], "actions": []})
 

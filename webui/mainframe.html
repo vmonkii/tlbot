@@ -462,7 +462,7 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
       <div>
         <div class="eyebrow">Nova Prime</div>
         <h2>Nova Command Deck</h2>
-        <div class="sub" id="nova-sub">Main AI assistant · 91 agents in 9 teams · today's trade breakdown, world-news ideas and neuron map.</div>
+        <div class="sub" id="nova-sub">Main AI assistant · Nova agent council · today's trade breakdown, world-news ideas and neuron map.</div>
       </div>
       <div class="sec-side">
         <span class="pill" id="nova-status-pill"><i class="dot"></i><b id="nova-status-text">NOVA —</b></span>
@@ -498,7 +498,7 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
     </div>
     <div class="cols" style="margin-top:16px">
       <div class="card lift">
-        <h3>Neuron Map <span class="right" id="neuron-meta">91 agents · 9 teams</span></h3>
+        <h3>Neuron Map <span class="right" id="neuron-meta">Nova agent council</span></h3>
         <canvas id="neuron-canvas" height="390" aria-label="Nova neuron map"></canvas>
         <div id="neuron-legend" class="neuron-legend"></div>
       </div>
@@ -735,7 +735,7 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
       <div>
         <div class="eyebrow">Nova Prime</div>
         <h2>Talk to Nova</h2>
-        <div class="sub">Main AI assistant with live context: book, risk, brain, models. For a full parallel swarm, use the Nova panel above.</div>
+        <div class="sub">Same Nova Prime core as the swarm panel: matched agent lenses merge into one deep-thinking prompt. Full multi-stage swarm is in the panel above.</div>
       </div>
     </div>
     <div class="card lift chat-shell">
@@ -1551,8 +1551,10 @@ async function refreshAll(force){
   const btn = $('#btn-refresh');
   if (btn) btn.classList.add('spin');
   try {
-    // Nova panel: 34 KB static roster/neuron graph, so load it on first view and every ~25s (or on force).
+    // Nova panel: static roster/neuron graph loads once (~30 KB); later polls use ?light=1 for status/today/news only.
     const wantNova = !!force || !NV || (Date.now() - novaFetchedAt > 25000);
+    const hasStatic = !!(NV && NV.roster && NV.neuron);
+    const novaUrl = hasStatic ? '/mf/api/nova?light=1' : '/mf/api/nova';
     const results = await Promise.allSettled([
       api('/mf/api/state'),
       api('/mf/api/models'),
@@ -1561,7 +1563,7 @@ async function refreshAll(force){
       api('/mf/api/market'),
       api('/mf/api/freebuff'),
       api('/mf/api/desk'),
-      wantNova ? api('/mf/api/nova').then(v => { novaFetchedAt = Date.now(); return v; }) : Promise.resolve(null)
+      wantNova ? api(novaUrl).then(v => { novaFetchedAt = Date.now(); return v; }) : Promise.resolve(null)
     ]);
     let any = false;
     const handle = (idx, fn) => {
@@ -1575,7 +1577,7 @@ async function refreshAll(force){
     handle(4, v => { MK = v; });
     handle(5, v => { FB = v; });
     handle(6, v => { DK = v; });
-    handle(7, v => { if (v) NV = v; });
+    handle(7, v => { if (v) NV = Object.assign({}, NV || {}, v); });
     if (S) {
       RK = S.risk || RK;
       if (M) renderHeader(); else renderHeader();
@@ -1652,7 +1654,7 @@ async function sendChat(){
   addMsg(text, 'u');
   chatHistory.push({r: 'u', t: text});
   if (btn) btn.disabled = true;
-  const wait = addMsg('thinking…', 'a');
+  const wait = addMsg('Nova is thinking deeply…', 'a');
   if (wait) wait.classList.add('typing');
   try {
     const res = await api('/mf/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
@@ -1660,6 +1662,8 @@ async function sendChat(){
     })});
     if (wait) { wait.classList.remove('typing'); wait.textContent = res.reply || '(no reply)'; }
     const meta = [];
+    if (res.count) meta.push(res.count + ' agents');
+    if (res.mode) meta.push('mode: ' + res.mode);
     if (res.model) meta.push('model: ' + res.model);
     (res.actions || []).forEach(a => meta.push('⚡ ' + String(a).slice(0, 120)));
     if (wait && meta.length) {
@@ -1671,7 +1675,7 @@ async function sendChat(){
     chatHistory.push({r: 'a', t: res.reply || ''});
     speak(res.reply || '');
   } catch (e) {
-    if (wait) { wait.classList.remove('typing'); wait.textContent = 'Could not reach the mainframe AI. Check that an AI provider key is set.'; }
+    if (wait) { wait.classList.remove('typing'); wait.textContent = 'Could not reach Nova. Check that an AI provider key is set.'; }
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -1702,7 +1706,7 @@ async function novaAsk(question, mode){
   mode = String(mode || 'auto').toLowerCase();
   const label = mode === 'news' ? 'Latest market headlines' : (mode === 'ideas' ? ('Research: ' + (question || 'world news watchlist')) : (mode === 'review' ? 'Today\'s trade review' : (mode === 'agents' ? 'Show Nova\'s agents' : (question || 'Run swarm'))));
   addNovaMsg(label, 'u');
-  const wait = addNovaMsg('Nova is thinking' + (mode === 'swarm' ? ' with the swarm' : '') + '…', 'a');
+  const wait = addNovaMsg('Nova is thinking deeply' + (mode === 'swarm' ? ' with the full swarm' : '') + '…', 'a');
   if (wait) wait.classList.add('typing');
   novaBusy = true;
   try {
@@ -1830,6 +1834,10 @@ function drawNeuron(){
 
 function renderNova(){
   const st = (NV && NV.status) || (S && S.nova) || {};
+  const sub = $('#nova-sub');
+  if (sub && NV && NV.roster && NV.roster.count) {
+    sub.textContent = 'Main AI assistant · ' + NV.roster.count + ' agents in ' + ((NV.roster.teams || []).length || 9) + ' teams · deep thinking on every prompt · today\'s breakdown, news ideas and neuron map.';
+  }
   const mode = String(st.mode || 'offline');
   const stTxt = $('#nova-status-text'), stPill = $('#nova-status-pill');
   if (stTxt) stTxt.textContent = mode === 'nova' ? 'NOVA ONLINE' : (mode === 'offline' ? 'OFFLINE' : (mode === 'fallback' ? 'FALLBACK MODE' : 'NOVA READY'));

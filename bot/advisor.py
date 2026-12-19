@@ -437,87 +437,10 @@ def build_daily_reset_review() -> str:
     )
 
 def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", available_cmds: str = "", **kwargs):
-    try:  # merged Nova Prime brain; legacy path below is only an exception fallback
-        from bot import ultron as _ultron
-        if True:  # one shared brain: Nova Prime strategy and advisor
-            return _ultron.ask(question, extra_context=extra_context, chat_history=chat_history,
-                               available_cmds=available_cmds)
-    except Exception:
-        pass
-    import json as _json
-    import os as _os
-    import re as _re
-    import urllib.error as _uerr
-    import urllib.request as _ureq
-
-    mem = load_memory()
-    brain_summary = format_clean_brain_report()
-
-    def _item_txt(item):
-        if isinstance(item, dict):
-            return str(item.get("text") or item.get("fact") or item)
-        return str(item)
-
-    core_str = "\n".join(f"- {_item_txt(c)}" for c in mem.get("core_profile", [])) or "- (none yet)"
-    notes_str = "\n".join(f"- {_item_txt(n)}" for n in mem.get("notes", [])) or "- (none yet)"
-
-    system_prompt = (
-        "You are Nova Prime, a sharp, disciplined samurai trading advisor inside a Telegram trading bot. "
-        "Keep answers concise, practical, and tailored to the user. "
-        "If the user reveals lasting facts about who they are, their trading rules, schedule, or preferences, "
-        'append a tag at the very end in the format: <MEMORY_LEARN imp="3" core="false">fact</MEMORY_LEARN> '
-        '(use core="true" and imp="5" only for core identity or permanent rules). '
-        "You have FULL permission to execute ANY bot command requested by the user (including /allout, /run, /stop, /live, /accounts, /setcreds, /fees, /brain, etc.). Whenever the user asks to run a command or change any setting, append: <BOT_ACTIONS>[\"/command args\"]</BOT_ACTIONS> using exact valid commands from AVAILABLE BOT COMMANDS. Subcommands reference: /allout symbols <SYM1,SYM2|all>, /allout setups <mode|all>, /allout tf <5s 15s 1m>, /allout rr <1.5>, /allout style <all|rapid|classic>, /allout trail <on|off>, /allout slots <N>, /allout exec <account|paper>, /allout levels <on|off>, /plan <run|revert|reset|on|off>. Use RECENT TELEGRAM CHAT LOG to understand ongoing context and what the user needs help with. Never leak raw tags to the user."
-    )
-
-    user_prompt = (
-        f"LOCKED CORE PROFILE:\n{core_str}\n\n"
-        f"RECENT OBSERVATIONS:\n{notes_str}\n\n"
-        f"CURRENT BRAIN STATS:\n{brain_summary}\n\n"
-        f"AVAILABLE BOT COMMANDS:\n{available_cmds or '(all standard bot commands)'}\n\n"
-        f"RECENT TELEGRAM CHAT LOG:\n{chat_history or '(no prior messages logged yet)'}\n\n"
-        f"EXTRA CONTEXT:\n{extra_context}\n\n"
-        f"USER MESSAGE:\n{question}"
-    )
-
-    raw_reply, err_detail = "", ""
-    try:
-        raw_reply, _ = llm.complete(system_prompt, user_prompt, temperature=0.45, max_tokens=2048, timeout=40)
-    except RuntimeError as exc:
-        err_detail = str(exc)
-
-    if not raw_reply:
-        clean_err = _re.sub(r"[*_`\[\]]", "", err_detail)
-        return f"⚔️ *Nova Prime hit a temporary API block:* `{clean_err}`", []
-
-    saver = globals().get("record_learning") or globals().get("update_memory")
-    for m in _re.finditer(r'<MEMORY_LEARN\s+imp="(\d+)"\s+core="(true|false)">(.*?)</MEMORY_LEARN>', raw_reply, flags=_re.DOTALL | _re.IGNORECASE):
-        imp_v = int(m.group(1))
-        is_c = m.group(2).lower() == "true"
-        fact_txt = m.group(3).strip()
-        if callable(saver):
-            try:
-                saver(fact_txt, importance=imp_v, pin_core=is_c)
-            except TypeError:
-                try:
-                    saver(fact_txt, importance=imp_v)
-                except Exception:
-                    pass
-
-    clean_reply = _re.sub(r"<MEMORY_LEARN.*?</MEMORY_LEARN>", "", raw_reply, flags=_re.DOTALL | _re.IGNORECASE).strip()
-
-    actions = []
-    act_match = _re.search(r"<BOT_ACTIONS>(.*?)</BOT_ACTIONS>", clean_reply, flags=_re.DOTALL | _re.IGNORECASE)
-    if act_match:
-        try:
-            parsed = _json.loads(act_match.group(1).strip())
-            if isinstance(parsed, list):
-                actions = parsed
-        except Exception:
-            pass
-        clean_reply = _re.sub(r"<BOT_ACTIONS>.*?</BOT_ACTIONS>", "", clean_reply, flags=_re.DOTALL | _re.IGNORECASE).strip()
-
-    return clean_reply, actions
+    """One Nova Prime brain for Telegram chat and web chat (see bot/nova_identity.py)."""
+    from bot import ultron as _ultron
+    return _ultron.ask(question, extra_context=extra_context, chat_history=chat_history,
+                       available_cmds=available_cmds)
 
 _LAST_RUNTIME_ERROR = ""
 
@@ -601,14 +524,8 @@ def propose_github_fix(instruction: str, file_path: str = "", chat_history: str 
     orig_lines = orig_code.splitlines()
     numbered = "\n".join(f"{i+1}: {line}" for i, line in enumerate(orig_lines))
 
-    sys_p = (
-        "You are Nova Prime, an expert Python engineer maintaining a Telegram trading bot. "
-        "The user may write casually with typos, shorthand, or incomplete sentences—use RECENT CHAT HISTORY to understand their exact goal. "
-        "Note: Telegram bots cannot pull new image files from the user's local PC; if they ask to change when a photo/GIF shows, modify the existing samurai.gif sending logic in code. "
-        "Return ONLY valid JSON with exact keys: "
-        '{"summary": "clear 1-line plain English summary of what was changed", "start_line": 10, "end_line": 15, "replace": "replacement python code without line numbers"}. '
-        "start_line and end_line are 1-based inclusive line numbers in the numbered file. Keep indentation exact."
-    )
+    from bot import nova_identity
+    sys_p = nova_identity.patch_system(target_file, len(orig_lines))
     usr_p = (
         f"TARGET FILE: {target_file} (total {len(orig_lines)} lines)\n"
         f"USER REQUEST: {instruction}\n"
@@ -620,7 +537,7 @@ def propose_github_fix(instruction: str, file_path: str = "", chat_history: str 
     try:  # code patches get the smart ladder
         hint = err_ctx.strip().splitlines()[-1] if err_ctx and err_ctx.strip() else ""
         raw, _ = llm.complete(sys_p, usr_p, tier="smart", temperature=0.1, max_tokens=8192,
-                              json_mode=True, timeout=60,
+                              json_mode=True, timeout=110,
                               web_query=f"python telegram bot {hint}" if "Error" in hint else "")
     except RuntimeError as exc:
         raise RuntimeError(f"AI model did not return a patch ({exc}).") from exc
@@ -683,10 +600,8 @@ def commit_github_fix(patch: dict) -> str:
 
 
 async def generate_code_patch(instruction: str, file_context: str = "") -> str:
-    system_prompt = (
-        "You are an elite staff software engineer and quantitative trading systems architect. "
-        "Write complete, clean, production-ready Python code with zero placeholders or truncation."
-    )
+    from bot import nova_identity
+    system_prompt = nova_identity.ENGINEER_SYSTEM
     user_prompt = instruction
     if file_context:
         user_prompt = f"Current file contents:\n```python\n{file_context}\n```\n\nTask:\n{instruction}"
@@ -703,17 +618,15 @@ async def generate_code_patch(instruction: str, file_context: str = "") -> str:
 
 
 async def ask_advisor(prompt: str, context: Optional[str] = None) -> str:
-    system_prompt = (
-        "You are an elite staff software engineer and quantitative trading systems architect. "
-        "Write complete, clean, production-ready Python code with zero placeholders or truncation."
-    )
+    from bot import nova_identity
+    system_prompt = nova_identity.ENGINEER_SYSTEM
     messages = [{"role": "system", "content": system_prompt}]
     if context:
         messages.append({"role": "system", "content": f"Context:\n{context}"})
     messages.append({"role": "user", "content": prompt})
     return await llm.chat_completion(
         messages=messages,
-        task="chat",
+        task="coding",
         temperature=0.2,
         max_tokens=8192,
     )
