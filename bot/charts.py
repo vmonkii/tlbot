@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 import requests
 
 from bot import file_push, tradingview
+from bot.instruments import market_open_now
 
 log = logging.getLogger(__name__)
 BAR = 900  # 15 minute TradingView chart/signal timeframe
@@ -48,6 +49,32 @@ def active_watchlist() -> list[str]:
             seen.add(key)
             names.append(n)
     return names
+
+
+def _broker_market_closed(name: str) -> bool:
+    """True when the active broker reports this market's session closed."""
+    sc = _scanner()
+    if sc is None:
+        return False
+    client = getattr(sc, "_client", None)
+    checker = getattr(client, "market_is_closed", None)
+    if not callable(checker):
+        return False
+    try:
+        resolved = sc.resolve_market(name) or name
+        paused = getattr(sc, "_closed_until", {}) or {}
+        if time.time() < paused.get(resolved, 0.0):
+            return True
+        return bool(checker(resolved))
+    except Exception:  # noqa: BLE001 - a failed check must not block open markets
+        return False
+
+
+def market_is_open(name: str) -> bool:
+    """Only open markets send setups: crypto 24/7, FX/futures in session."""
+    if not market_open_now(name):
+        return False
+    return not _broker_market_closed(name)
 
 
 def _safe_signal(name: str) -> dict | None:
@@ -166,6 +193,8 @@ def cleanest(limit: int = 3, uid: int | None = None) -> list[tuple[str, bytes]]:
     """Best TradingView setups across the watchlist, ranked by clean score."""
     found = []
     for name in watchlist():
+        if not market_is_open(name):
+            continue
         s = _safe_signal(name)
         if not s:
             continue
@@ -188,6 +217,8 @@ def fresh_alerts() -> list[tuple[str, bytes, dict | None]]:
     for key in [k for k in _state["sent"] if int(k[2]) < current_bucket - 8]:
         _state["sent"].discard(key)
     for name in active_watchlist():
+        if not market_is_open(name):
+            continue
         s = _safe_signal(name)
         if not s or s["score"] < _state["min"]:
             continue
@@ -205,6 +236,8 @@ def fresh_alerts() -> list[tuple[str, bytes, dict | None]]:
         head, tail, markup = "", "", _chart_buttons(name, s)
         if markup and engine_running() and _setup_buttons(name, s):  # engine / AllOut on = auto-trade on, no tap
             problem = auto_enter(name, s)
+            if problem and "market is closed" in problem.lower():
+                continue                  # closed market: never show the setup
             head = "🤖 Auto-taking this one\n" if not problem else "👀 Setup (not taken)\n"
             markup = None
             tail = ("\n📨 Sent to AllOut/engine (its limits still apply)." if not problem

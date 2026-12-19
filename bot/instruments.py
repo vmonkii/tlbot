@@ -24,8 +24,11 @@ Each instrument carries:
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Iterable
+from zoneinfo import ZoneInfo
 
 
 @dataclass(frozen=True)
@@ -759,6 +762,72 @@ def route_config_symbol(config: Any, broker: str) -> bool:
     return changed
 
 
+_ET = ZoneInfo("America/New_York")
+_CRYPTO_COINS: set[str] = {i.key[:-4].upper() for i in CRYPTO_INSTRUMENTS}
+
+
+def _lookup_instrument_any(symbol: str) -> Instrument | None:
+    """Find the instrument for any spelling, including .PRO/.T suffixes and EUR/USD."""
+    raw = str(symbol or "").strip().upper()
+    if ":" in raw:
+        raw = raw.rsplit(":", 1)[-1]
+    variants = [raw]
+    if "." in raw:
+        variants.append(raw.split(".", 1)[0])
+    for v in list(variants):
+        if "/" in v:
+            variants.append(v.replace("/", ""))
+    for v in variants:
+        inst = find_instrument(v)
+        if inst is not None:
+            return inst
+    return None
+
+
+def _is_crypto_symbol(symbol: str) -> bool:
+    inst = _lookup_instrument_any(symbol)
+    if inst is not None:
+        return inst.category == "crypto"
+    raw = str(symbol or "").strip().upper()
+    if ":" in raw:
+        raw = raw.rsplit(":", 1)[-1]
+    flat = re.sub(r"[^A-Z0-9]", "", raw.split(".", 1)[0])
+    return any(flat in (coin + "USD", coin + "USDT", coin + "USDC") for coin in _CRYPTO_COINS)
+
+
+def market_open_now(symbol: str, now: float | None = None) -> bool:
+    """True when the symbol's market is open at `now` (epoch seconds).
+
+    Crypto trades 24/7. FX opens Sunday 17:00 ET and closes Friday 17:00 ET.
+    Futures, indices, metals and energy follow CME hours: Sunday 18:00 ET to
+    Friday 17:00 ET, with the daily 17:00-18:00 ET maintenance break.
+    Unknown symbols use the CME-style hours so closed markets stay quiet.
+    """
+    inst = _lookup_instrument_any(symbol)
+    if _is_crypto_symbol(symbol):
+        return True
+    ts = time.time() if now is None else float(now)
+    et = datetime.fromtimestamp(ts, tz=_ET)
+    weekday, minute = et.weekday(), et.hour * 60 + et.minute   # Mon=0 ... Sun=6
+    if inst is not None and inst.category == "fx":
+        if weekday == 5:
+            return False
+        if weekday == 6:
+            return minute >= 17 * 60
+        if weekday == 4:
+            return minute < 17 * 60
+        return True
+    if weekday == 5:
+        return False
+    if weekday == 6:
+        return minute >= 18 * 60
+    if minute < 17 * 60:
+        return True
+    if weekday == 4:
+        return False
+    return minute >= 18 * 60
+
+
 __all__: Iterable[str] = (
     "Instrument",
     "ALL_INSTRUMENTS",
@@ -784,4 +853,5 @@ __all__: Iterable[str] = (
     "BROKER_DEFAULT_SYMBOLS",
     "default_symbol_for_broker",
     "route_config_symbol",
+    "market_open_now",
 )

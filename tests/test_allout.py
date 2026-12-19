@@ -387,8 +387,8 @@ def test_closed_market_pauses_chart_entry_and_does_not_spam(tmp_path):
     assert sc.request_chart_entry("EURUSD", -1, 0.005, 2.0, "EUR/USD") == ""
     asyncio.run(sc._drain_chart_queue(sc._client))
     assert orders == [] and "EURUSD" not in sc.positions
-    assert len(said) == 1
-    assert "market is closed" in said[0] and "No order sent" in said[0]
+    assert said == []                       # closed markets pause silently, no Telegram spam
+    assert "market is closed" in sc.skip.lower()
     assert time.time() + 30 < sc._closed_until["EURUSD"] <= time.time() + 90
     # A fresh chart setup during the pause is refused at once and not queued.
     msg = sc.request_chart_entry("EURUSD", 1, 0.005, 2.0, "EUR/USD")

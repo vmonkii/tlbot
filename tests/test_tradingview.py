@@ -119,6 +119,64 @@ def test_history_closes_drops_incomplete_bar(monkeypatch):
     assert tradingview.history_closes("EURUSD", "15", 10) == [1.0, 2.0, 3.0]
 
 
+def _et_ts(*args):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime(*args, tzinfo=ZoneInfo("America/New_York")).timestamp()
+
+
+def test_market_hours_only_open_markets_alert():
+    from bot.instruments import market_open_now
+
+    sat = _et_ts(2026, 12, 19, 15, 34)
+    for closed in ("MES", "SPX500", "SPX500.PRO", "EUR/USD", "EURUSD", "XAUUSD", "USOIL"):
+        assert market_open_now(closed, sat) is False, closed
+    assert market_open_now("BTC", sat) is True
+    assert market_open_now("ETHUSDT", sat) is True
+
+    sun_1730 = _et_ts(2026, 12, 20, 17, 30)      # FX open, futures still shut
+    assert market_open_now("EURUSD", sun_1730) is True
+    assert market_open_now("MES", sun_1730) is False
+    sun_1830 = _et_ts(2026, 12, 20, 18, 30)      # futures open
+    assert market_open_now("MES", sun_1830) is True
+    assert market_open_now("SPX500.PRO", sun_1830) is True
+
+    mon_1030 = _et_ts(2026, 12, 21, 10, 30)
+    assert market_open_now("MES", mon_1030) is True
+    mon_break = _et_ts(2026, 12, 21, 17, 30)     # daily CME break
+    assert market_open_now("MES", mon_break) is False
+    assert market_open_now("EURUSD", mon_break) is True
+    assert market_open_now("MES", _et_ts(2026, 12, 21, 18, 30)) is True
+    fri_late = _et_ts(2026, 12, 25, 17, 30)
+    assert market_open_now("MES", fri_late) is False
+    assert market_open_now("EURUSD", fri_late) is False
+
+
+def test_fresh_alerts_skip_closed_markets(monkeypatch):
+    import time as _time
+
+    now = int(_time.time())
+    monkeypatch.setattr(charts, "active_watchlist", lambda: ["MES", "SPX500.PRO", "EUR/USD", "BTC"])
+    checked = []
+    monkeypatch.setattr(charts, "market_is_open", lambda name: checked.append(name) or name == "BTC")
+    monkeypatch.setattr(charts, "engine_running", lambda: False)
+    monkeypatch.setattr(charts, "_safe_signal", lambda name: {
+        "name": name, "tv_symbol": "BINANCE:BTCUSDT", "side": 1, "entry": 100.0,
+        "stop": 98.0, "target": 104.0, "score": 80, "kind": "trend pullback",
+        "tf": 900, "tf_min": 15, "at": now, "bucket": now // 900,
+    })
+    monkeypatch.setattr(charts, "chart_picture", lambda *a, **k: b"png")
+    monkeypatch.setattr(charts, "_collect_positions", lambda uid: [])
+    charts._state["sent"].clear()
+    charts._state["min"] = 0
+    try:
+        alerts = charts.fresh_alerts()
+    finally:
+        charts._state["sent"].clear()
+    assert checked == ["MES", "SPX500.PRO", "EUR/USD", "BTC"]
+    assert len(alerts) == 1 and "BTC" in alerts[0][0]
+
+
 def test_position_strip_is_drawn():
     buf = io.BytesIO()
     Image.new("RGB", (400, 240), (15, 20, 30)).save(buf, "PNG")

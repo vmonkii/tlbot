@@ -54,7 +54,6 @@ STYLES = {'rapid', 'classic', 'all'}
 QUOTE_CONCURRENCY = 4         # symbols quoted in parallel per scan cycle (keeps broker rate limits calm)
 SYMBOL_DROP_AFTER = 3         # failed quotes (with every alternate tried) before a market is dropped
 MARKET_CLOSED_RETRY_SECONDS = 60    # re-check a closed market after 1 minute
-MARKET_CLOSED_NOTICE_EVERY = 1800  # at most one closed-market notice per 30 minutes
 SYMBOL_SUFFIXES = ('.ecn', '.cash', '.raw', '.pro')
 # The same instrument is written differently broker to broker. When a quote
 # fails we try these before giving up on the market.
@@ -397,7 +396,6 @@ class AllOutScanner:
         self._quote_ts: dict[str, float] = {}
         self._failed_until: dict[str, float] = {}
         self._closed_until: dict[str, float] = {}  # market closed: pause entries and scans
-        self._closed_notice_at: dict[str, float] = {}  # closed notice already sent for this pause
         self._misses: dict[str, int] = {}          # consecutive failed quotes per market
         self.dropped: dict[str, str] = {}          # market -> why it left the watchlist
         self._level_cache: dict[str, tuple[Any, dict[str, Any]]] = {}
@@ -2043,7 +2041,7 @@ class AllOutScanner:
         if symbol is None:
             return f'{name} is not on the AllOut market list (/allout symbols).'
         if time.time() < self._closed_until.get(symbol, 0.0):
-            return f'{symbol}: market is closed. AllOut will check again in about a minute.'
+            return f'{symbol}: market is closed. No order sent.'
         if not (math.isfinite(risk) and risk > 0):
             return 'The setup has no usable stop distance.'
         if symbol in self.positions:
@@ -2062,13 +2060,9 @@ class AllOutScanner:
                 pass
 
     def _notify_market_closed(self, symbol: str, label: str) -> None:
-        """A closed market must not spam Telegram: one notice per 30 minutes."""
-        now = time.time()
-        if now - self._closed_notice_at.get(symbol, 0.0) < MARKET_CLOSED_NOTICE_EVERY:
-            return
-        self._closed_notice_at[symbol] = now
-        self._say(f'⏸️ AllOut skipped {label} ({symbol}): the market is closed. No order sent. '
-                  f'AllOut will check again shortly.')
+        """Closed markets pause silently: never send a setup for a market that is not open."""
+        self.last_error = f'{symbol}: market is closed; AllOut paused this market until it opens.'
+        self.skip = f'{symbol}: market is closed; no order sent.'
 
     async def _market_closed_now(self, symbol: str) -> bool:
         """Ask the broker whether the session is closed before sending an order."""
