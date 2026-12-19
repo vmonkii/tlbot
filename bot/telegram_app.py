@@ -3142,24 +3142,23 @@ class TelegramTradingBot:
                     f"🎯 {_esc(_strategy_mode_name(config.strategy.strategy_mode))}"
                 )
         lines.append(f"Position: {_position_badge(snapshot.position)}")
+        is_tradelocker = config is not None and normalize_broker_name(config.broker) == "tradelocker"
         broker_today: dict[str, Any] | None = None
-        if (
-            config is not None
-            and normalize_broker_name(config.broker) == "tradelocker"
-            and config.credentials
-            and config.account_id
-        ):
+        if is_tradelocker and config.credentials and config.account_id:
             try:
                 broker_today = await asyncio.to_thread(account_snapshot, config)
             except Exception:  # noqa: BLE001 - keep the menu usable if the report fails
                 broker_today = None
-        if broker_today and broker_today.get("today_gross") is not None:
-            line = f"💰 Broker today: {_signed_money(broker_today.get('today_gross'))}"
-            if broker_today.get("today_net") is not None:
-                line += f"  ·  net {_signed_money(broker_today.get('today_net'))}"
-            if (broker_today.get("today_count") or 0) > 0:
-                line += f"  ·  closed <b>{int(broker_today['today_count'])}</b>"
-            lines.append(line)
+        if is_tradelocker:
+            if broker_today and broker_today.get("today_gross") is not None:
+                line = f"💰 Broker today: {_signed_money(broker_today.get('today_gross'))}"
+                if broker_today.get("today_net") is not None:
+                    line += f"  ·  net {_signed_money(broker_today.get('today_net'))}"
+                if (broker_today.get("today_count") or 0) > 0:
+                    line += f"  ·  closed <b>{int(broker_today['today_count'])}</b>"
+                lines.append(line)
+            else:
+                lines.append("💰 Broker today: unavailable - tap Menu to try again.")
         else:
             lines.append(
                 f"💰 Bot estimate today: {_signed_money(snapshot.total_pnl)}  ·  Bot trades: <b>{snapshot.trade_count}</b>"

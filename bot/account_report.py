@@ -464,12 +464,16 @@ def account_snapshot(config: UserConfig, ttl: float = 15.0, zone: Any = None) ->
         return {}
     key = (_key(config.credentials), str(config.account_id or ''), str(zone))
     now = time.monotonic()
-    if ttl and ttl > 0:
-        with _GUARD:
-            cached = _SNAPSHOT_CACHE.get(key)
-        if cached and now - cached[0] < ttl:
-            return cached[1]
-    account, rows, state, info = _read(config, zone=zone)
+    with _GUARD:
+        cached = _SNAPSHOT_CACHE.get(key)
+    if ttl and ttl > 0 and cached and now - cached[0] < ttl:
+        return cached[1]
+    try:
+        account, rows, state, info = _read(config, zone=zone)
+    except Exception:
+        if cached:
+            return cached[1]  # keep the last good broker figures if a read fails
+        raise
     summary = closed_summary(rows, zone)
     balance = _number(state, 'balance', 'accountBalance', 'cashBalance')
     equity = _number(state, 'projectedBalance', 'equity', 'accountEquity', 'netLiquidation', 'netLiq')

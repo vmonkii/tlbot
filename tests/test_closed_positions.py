@@ -174,6 +174,15 @@ def test_order_history_failure_falls_back_to_broker_figures(monkeypatch):
     assert 'Today gross P&L: 809.97' in text and 'Today net P&L: 229.14' in text and 'Total P&L' not in text
 
 
+def test_snapshot_keeps_last_good_figures_when_a_read_fails(monkeypatch):
+    b = screenshot_book()
+    monkeypatch.setattr(account_report, 'create_broker_client', lambda *_: b.client(todayGross='-3.02', todayNet='-4.27'))
+    good = account_report.account_snapshot(cfg(), ttl=60)
+    assert good['today_gross'] == pytest.approx(-3.02)
+    monkeypatch.setattr(account_report, '_read', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('down')))
+    assert account_report.account_snapshot(cfg(), ttl=0) == good
+
+
 def test_equity_uses_projected_balance_and_figures_feed_the_mainframe(monkeypatch):
     b = screenshot_book()
     monkeypatch.setattr(account_report, 'create_broker_client', lambda *_: b.client(projectedBalance='480.00'))
