@@ -1752,8 +1752,8 @@ class TelegramTradingBot:
         prompt = " ".join(context.args or []).strip()
         if not prompt:
             await update.message.reply_text(
-                "Usage: /freebuff <question or task>\n"
-                "Subcommands: /freebuff login | status | stop | resume | reset | logout")
+                "Usage: /freebuff login | status | stop | reset | logout\n"
+                "Free text chat uses Freebuff's official Developer API when FREEBUFF_API_KEY is set.")
             return
         _home = self._freebuff_env().get("HOME", "")
         if prompt.lower() == "login":
@@ -1814,13 +1814,20 @@ class TelegramTradingBot:
 
     async def _start_freebuff_job(self, update, context, prompt: str, *, chat_mode: bool = False,
                                   fallback_text: str | None = None, fallback_allow_code: bool = True) -> None:
+        if not chat_mode:
+            await update.message.reply_text(
+                "⚠️ Freebuff CLI tasks cannot be driven by a bot: Freebuff free mode refuses them and records account strikes.\n"
+                "Free text chat uses Freebuff's official Developer API when FREEBUFF_API_KEY is set. "
+                "/freebuff login, status, stop, reset and logout still work.")
+            return
         if getattr(self, "_freebuff_busy", False):
             await update.message.reply_text(
                 "⏳ Freebuff is still working on the last task. Wait, or send /freebuff stop." if chat_mode
                 else "⏳ Freebuff is already running a task. /freebuff stop to cancel it.")
             return
-        # Edit mode: run inside the /sh workspace (fresh copy of the GitHub repo) so changes can be staged + pushed.
-        edit_mode = shell.enabled()
+        # Chat goes through Freebuff's official Developer API; edit mode (staged diffs) only exists for CLI tasks,
+        # which are disabled because the Freebuff free tier refuses bot-driven CLI use.
+        edit_mode = shell.enabled() and not chat_mode
         ws = sh_state = None
         if edit_mode:
             ws = shell._ws(update.effective_user.id)
@@ -1927,9 +1934,15 @@ class TelegramTradingBot:
         async def _job() -> None:
             fallback_reason = ""
             try:
-                out = await asyncio.to_thread(
-                    self._run_freebuff_pty, task, None, _ping, str(ws) if edit_mode else None)
-                status = getattr(TelegramTradingBot, "_fb_status", "done")
+                if chat_mode:
+                    out, status = await asyncio.to_thread(
+                        freebuff_tasks.ask_readonly, prompt, extra=extra, history=history,
+                        commands=commands, root=str(Path(__file__).resolve().parents[1]),
+                        timeout=freebuff_tasks.chat_timeout())
+                else:
+                    out = await asyncio.to_thread(
+                        self._run_freebuff_pty, task, None, _ping, str(ws) if edit_mode else None)
+                    status = getattr(TelegramTradingBot, "_fb_status", "done")
                 clean_out, actions = (ultron.split_actions(out) if chat_mode else (out, []))
                 if edit_mode:
                     await asyncio.to_thread(freebuff_tasks.collect_from_workspace, ws)
@@ -1951,8 +1964,8 @@ class TelegramTradingBot:
                     st["report"][:] = [r for r in st["report"] if ".freebuff/" not in r]
                     st["msg"] = keep_msg
                     has_changes = bool(st["files"] or st["deletes"])
-                if chat_mode and status in ("login", "no_reply") and not has_changes and fallback_text is not None:
-                    fallback_reason = status
+                if chat_mode and status != "done" and not has_changes and fallback_text is not None:
+                    fallback_reason = status or "no_reply"
                 elif chat_mode and status == "done":
                     applied, to_approve = await self._apply_bot_actions(update, context, actions)
                     reply = clean_out.strip() or "(No reply from Freebuff)"
@@ -3364,7 +3377,7 @@ class TelegramTradingBot:
             "<code>/sh &lt;cmd&gt;</code> - run a command in a repo workspace (curl, unzip, pytest…); changes auto-stage for Push; <code>/sh off</code> disables\n"
             "<code>/diagnose [what broke]</code> - find why it stopped working + stage the fix\n"
             "🧠 <b>Nova (mind: Freebuff)</b> - type to chat. All free text and <code>/ask</code> go to Freebuff, the mind inside Nova, with Nova's models, agents and memory. Nova is the fallback.\n"
-            "<code>/freebuff login | status | stop | resume | reset</code> - Freebuff login and tasks. Free text can edit files and stage them for Push.\n"
+            "<code>/freebuff login | status | stop | reset</code> - Freebuff login and runner status. Free text uses Freebuff's Developer API when FREEBUFF_API_KEY is set.\n"
             "<code>/swarm &lt;task&gt;</code> - full Nova swarm (only when you ask)  ·  <code>/think &lt;q&gt;</code> - deep reasoning\n"
             "<code>/debate &lt;trade idea&gt;</code> - bull vs bear vs verdict\n"
             "<code>/code &lt;task&gt;</code> - Nova code fallback; writes, compiles + tests code, stages it for Push\n"

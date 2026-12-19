@@ -1086,8 +1086,8 @@ def _status_text() -> str:
     marker = ("🟢 ONLINE" if s.get("online") else ("🟡 READY" if mode == "nova" else
               ("🔴 OFFLINE" if mode == "offline" else "🔵 FALLBACK MODE")))
     lines = [f"🟣 {NOVA_NAME} — {marker}",
-             "Mind inside Nova: " + ("Freebuff ✓" if s.get("freebuff_ready")
-                                     else "Nova fallback (Freebuff login not saved — /freebuff login)"),
+             "Mind inside Nova: " + ("Freebuff ✓ (Developer API)" if s.get("freebuff_ready")
+                                     else "Nova (Freebuff Developer API key not set — add FREEBUFF_API_KEY)"),
              f"Agents: {s['agents']} in {s['teams']} teams · Models known: {s['model_count']}",
              "Provider: " + ("Nova bridge (PC)" if s.get("configured") else "cloud model keys / FCC"),
              "Nova AI URL: " + (str(s.get("bridge_url") or "") or "off")]

@@ -298,18 +298,11 @@ def test_cmd_freebuff_logout_and_reset(tmp_path, monkeypatch):
     assert freebuff_tasks.load_state()["status"] == "idle"
 
 
-def test_chat_available_needs_binary_and_saved_login(tmp_path, monkeypatch):
-    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "data" / "bot.db"))
-    monkeypatch.setenv("FREEBUFF_HOME", str(tmp_path / "home"))
+def test_chat_available_needs_official_developer_api_key(monkeypatch):
+    monkeypatch.delenv("FREEBUFF_API_KEY", raising=False)
     monkeypatch.setenv("FREEBUFF_CHAT", "1")
-    home = tmp_path / "home"
-    cfg = home / ".config" / "manicode"
-    cfg.mkdir(parents=True)
-    assert freebuff_tasks.chat_available() is False  # no binary yet
-    d = _fake_bin(tmp_path, FAKE_TASK)
-    monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ.get('PATH', '')}")
-    assert freebuff_tasks.chat_available() is False  # binary, but not logged in
-    (cfg / "credentials.json").write_text('{"token":"x"}', encoding="utf-8")
+    assert freebuff_tasks.chat_available() is False  # no Developer API key: never drive the CLI
+    monkeypatch.setenv("FREEBUFF_API_KEY", "fb_test")
     assert freebuff_tasks.chat_available() is True
     monkeypatch.setenv("FREEBUFF_CHAT", "0")
     assert freebuff_tasks.chat_available() is False
@@ -344,27 +337,43 @@ def test_chat_task_and_context_carry_nova_mind(tmp_path):
     assert freebuff_tasks.is_chrome_line("Answer its questions from your phone so work keeps moving.")
 
 
-def test_ask_readonly_uses_short_task_and_cleans_context(tmp_path, monkeypatch):
+def test_ask_readonly_uses_official_developer_api(tmp_path, monkeypatch):
+    import json
+    import urllib.request
     monkeypatch.setenv("FREEBUFF_CHAT", "1")
-    seen = {}
+    monkeypatch.setenv("FREEBUFF_API_KEY", "fb_test")
+    monkeypatch.delenv("FREEBUFF_API_BASE", raising=False)
+    monkeypatch.delenv("FREEBUFF_API_MODEL", raising=False)
+    captured = {}
 
-    def fake_run(task, timeout=None, notify=None, cwd=None):
-        seen["task"] = task
-        seen["cwd"] = cwd
-        ctx = Path(cwd) / ".freebuff" / "CHAT_CONTEXT.md"
-        seen["ctx_exists"] = ctx.exists()
-        seen["ctx_text"] = ctx.read_text(encoding="utf-8") if ctx.exists() else ""
-        return "Nova answer", "done"
+    class FakeResp:
+        def __enter__(self):
+            return self
 
-    monkeypatch.setattr(freebuff_tasks, "run_freebuff_pty", fake_run)
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"role": "assistant", "content": "Nova answer"}}]}).encode()
+
+    def fake_urlopen(req, timeout=None):
+        captured["url"] = req.full_url
+        captured["auth"] = req.get_header("Authorization")
+        captured["body"] = json.loads(req.data.decode())
+        return FakeResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     out, status = freebuff_tasks.ask_readonly("who are you?", extra="NOVA TEAM: risk manager",
-                                              history="You: hi", root=tmp_path)
+                                              history="You: hi", commands="/risk", root=tmp_path)
     assert (out, status) == ("Nova answer", "done")
-    assert len(seen["task"]) < 700 and ".freebuff/CHAT_CONTEXT.md" in seen["task"]
-    assert seen["ctx_exists"] is True and "NOVA TEAM: risk manager" in seen["ctx_text"]
-    assert "who are you?" in seen["ctx_text"]
-    assert not (tmp_path / ".freebuff" / "CHAT_CONTEXT.md").exists()
-    assert not (tmp_path / ".freebuff").exists()
+    assert captured["url"] == "https://freebuff.com/api/v1/paid/chat/completions"
+    assert captured["auth"] == "Bearer fb_test"
+    body = captured["body"]
+    assert body["model"] == "deepseek-v4.1-flash" and body["stream"] is False
+    assert body["messages"][1] == {"role": "user", "content": "who are you?"}
+    sysmsg = body["messages"][0]["content"]
+    assert "mind inside Nova Prime" in sysmsg and "NOVA TEAM: risk manager" in sysmsg
+    assert "You: hi" in sysmsg and "/risk" in sysmsg and "BOT_ACTIONS" in sysmsg
 
 
 def test_telegram_text_and_ask_route_to_freebuff_first(monkeypatch):
@@ -461,11 +470,14 @@ def test_freebuff_chat_job_replies_as_nova_and_applies_actions(monkeypatch):
 
     bot._apply_bot_actions = fake_apply
 
-    def fake_pty(task, timeout=None, notify=None, cwd=None):
-        TelegramTradingBot._fb_status = "done"
-        return "Answer as Nova Prime.\n<BOT_ACTIONS>[\"/risk\"]</BOT_ACTIONS>"
+    seen_ask = {}
 
-    bot._run_freebuff_pty = fake_pty
+    def fake_ask(question, **kw):
+        seen_ask["question"] = question
+        seen_ask["kw"] = kw
+        return "Answer as Nova Prime.\n<BOT_ACTIONS>[\"/risk\"]</BOT_ACTIONS>", "done"
+
+    monkeypatch.setattr(freebuff_tasks, "ask_readonly", fake_ask)
 
     async def run():
         await bot._start_freebuff_job(update, context, "check my risk", chat_mode=True, fallback_text="check my risk")
@@ -473,6 +485,7 @@ def test_freebuff_chat_job_replies_as_nova_and_applies_actions(monkeypatch):
             await t
 
     asyncio.run(run())
+    assert seen_ask["question"] == "check my risk" and "extra" in seen_ask["kw"]
     assert any("Freebuff is thinking as Nova" in s for s in sent)
     assert any("Answer as Nova Prime." in s and "/risk" in s for s in sent)
     assert seen_actions == ["/risk"] and "/risk" in context.user_data.get("last_reply", "")
@@ -505,11 +518,10 @@ def test_freebuff_chat_job_falls_back_on_login_or_no_reply(monkeypatch):
 
     bot._fallback_text = fake_fallback
 
-    def fake_pty(task, timeout=None, notify=None, cwd=None):
-        TelegramTradingBot._fb_status = "login"
-        return "⚠️ Freebuff isn't logged in."
+    def fake_ask(question, **kw):
+        return "", "no_reply"
 
-    bot._run_freebuff_pty = fake_pty
+    monkeypatch.setattr(freebuff_tasks, "ask_readonly", fake_ask)
 
     async def run():
         await bot._start_freebuff_job(update, context, "hello", chat_mode=True, fallback_text="hello")

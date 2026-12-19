@@ -867,7 +867,7 @@ async def cmd_ultron(update, context) -> None:
         f"AI providers ready: {providers_line}\n"
         f"Chat models: {' → '.join(models('fast')[:3])}\n"
         f"Deep models: {' → '.join(models('smart')[:3])}\n\n"
-        "Chat: just type. Freebuff is the mind inside Nova; Nova answers if Freebuff is offline.\n"
+        "Chat: just type. Freebuff answers as the mind inside Nova when its Developer API key is set; otherwise Nova answers.\n"
         "/think <q>  deep reasoning (draft → critique → final)\n"
         "/debate <idea>  bull vs bear vs verdict\n"
         "/code <task>  write + test + stage code (you tap Push)\n"
