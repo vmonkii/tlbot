@@ -44,8 +44,9 @@ def test_mainframe_includes_desk_section(client):
     html = client.get("/mf").get_data(as_text=True)
     for needle in ("Quant Desk", "Open Quant Desk", "/mf/api/desk", "desk-run-btn", "desk-board"):
         assert needle in html
-    for needle in ("MUSASHI", "Neural Net", "Code of Honor", "Risk Desk", "Freebuff", "Market Watch"):
+    for needle in ("NOVA", "Neural Net", "Code of Honor", "Risk Desk", "Freebuff", "Market Watch"):
         assert needle in html
+    assert "MUSASHI" not in html
 
 
 def test_desk_requires_login(client):

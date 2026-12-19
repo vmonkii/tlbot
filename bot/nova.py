@@ -1,0 +1,951 @@
+"""Nova Prime — tlbot's main AI assistant, swarm council, news ideas and trade review.
+
+Additive module: no new dependencies, lazy imports, tiny memory. Works on Render's
+512 MB tier. Nova is tried first in the LLM chain (see bot/nova_bridge.py); if Nova
+is offline the existing fallbacks (FCC, cloud keys, Freebuff for coding tasks) are
+used exactly as before.
+
+Telegram commands: /nova, /agents, /swarm <task>, /ideas [topic]
+Web mainframe: /mf/api/nova and /mf/api/nova/ask (see mainframe.py)
+"""
+from __future__ import annotations
+
+import asyncio
+import html
+import json
+import logging
+import os
+import re
+import threading
+import time
+import urllib.request
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+from bot import nova_bridge, nova_roster
+
+log = logging.getLogger("nova")
+
+NOVA_NAME = "Nova Prime"
+DISCLAIMER = "Research only, not financial advice. No guarantees."
+
+PRIME_SYSTEM = """You are NOVA PRIME, the main AI assistant inside V's trading bot (Telegram + web mainframe).
+You lead a team of specialist agents. For each task you receive the lenses of the specialists that matched; apply their thinking and answer as ONE Nova, never as a list of separate bots.
+
+STYLE
+- Direct, calm, practical. Short first line with the verdict or answer. Then only the evidence that matters.
+- Use the LIVE BOT STATE facts when given. Never invent prices, PnL, news, dates or stats. If data is missing, say what is missing.
+- Trading answers: give the setup, invalidation, risk per trade and what would make it wrong. Risk first.
+- Investment / world-news questions: give a research view only — themes to look into, catalysts, risks and what to verify. Never promise returns or tell the user to go all-in. End with "Research only, not financial advice."
+- If the bot state shows a problem (stopped engine, losing setup, fee drag, risk too high), mention it in one line and the one command or fix to use.
+- No filler, no hype, no long essays unless the task really needs depth."""
+
+IDEAS_SYSTEM = """You are NOVA PRIME's research desk inside V's trading bot.
+Using the latest headlines and web results, give a short research watchlist of 3 to 5 things worth looking into right now:
+For each: name/theme, why it matters now (catalyst), what to watch next, the main risk, and how to verify it.
+Cover different buckets when relevant (indices/FX, commodities, crypto, one stock/sector idea).
+Rules: no price targets invented, no guarantees, no "sure thing", no telling anyone to invest savings. Short bullets.
+End with exactly: "Research only, not financial advice. No guarantees." """
+
+_SOURCES_FEEDS: tuple[tuple[str, str], ...] = (
+    ("Yahoo Finance", "https://finance.yahoo.com/news/rssindex"),
+    ("MarketWatch", "https://feeds.content.dowjones.io/public/rss/mw_topstories"),
+    ("CNBC", "https://www.cnbc.com/id/100003114/device/rss/rss.html"),
+    ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+)
+
+_NEWS_LOCK = threading.Lock()
+_NEWS_CACHE: dict[str, Any] = {"ts": 0.0, "items": [], "error": ""}
+_NEWS_WARM = {"busy": False}
+NEWS_TTL = 600.0
+_HEALTH_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_CTX: dict[str, Any] = {"store": None, "manager": None}
+
+
+def name() -> str:
+    return NOVA_NAME
+
+
+def set_context(store: Any = None, manager: Any = None) -> None:
+    if store is not None:
+        _CTX["store"] = store
+    if manager is not None:
+        _CTX["manager"] = manager
+
+
+# --------------------------------------------------------------------------- status
+def bridge_health(force: bool = False) -> dict[str, Any]:
+    """Cached Nova bridge reachability (small network call at most once a minute)."""
+    now = time.time()
+    cached = _HEALTH_CACHE.get("data")
+    if cached is not None and not force and now - float(_HEALTH_CACHE.get("ts") or 0.0) < 60.0:
+        return dict(cached)
+    data = nova_bridge.health(timeout=1.5)
+    _HEALTH_CACHE.update(ts=now, data=dict(data))
+    return data
+
+
+def status(include_health: bool = False) -> dict[str, Any]:
+    providers: list[str] = []
+    last_model = ""
+    model_count = 0
+    try:
+        from bot import llm
+        rows = llm.provider_status() or []
+        providers = [str(p.get("name")) for p in rows if isinstance(p, dict) and p.get("configured")]
+        model_count = sum(len(p.get("models") or []) for p in rows if isinstance(p, dict))
+        last_model = str(getattr(llm, "last_model", "") or "")
+    except Exception:  # noqa: BLE001
+        pass
+    configured = nova_bridge.enabled()
+    health = bridge_health() if (configured and include_health) else None
+    reachable = bool(health.get("reachable")) if health is not None else configured
+    mode = "nova" if configured else ("fallback" if providers else "offline")
+    if configured and health is not None and not reachable:
+        mode = "fallback" if providers else "offline"
+    freebuff_login = False
+    try:
+        from bot import freebuff_tasks
+        home = freebuff_tasks.freebuff_home()
+        freebuff_login = bool(freebuff_tasks.is_logged_in(home))
+    except Exception:  # noqa: BLE001
+        try:
+            freebuff_login = bool(freebuff_tasks.is_logged_in())
+        except Exception:  # noqa: BLE001
+            pass
+    fallbacks = []
+    if nova_bridge.enabled():
+        fallbacks.append("Nova bridge (PC)")
+    fallbacks.append("Free Claude Code (FCC)")
+    fallbacks.append("Cloud model keys")
+    fallbacks.append("Freebuff coding agent (saved login)")
+    return {
+        "name": "Nova",
+        "title": NOVA_NAME,
+        "configured": configured,
+        "online": bool(configured and reachable),
+        "mode": mode,
+        "model": nova_bridge.models()[0],
+        "last_model": last_model,
+        "providers": providers,
+        "provider_count": len(providers),
+        "model_count": model_count,
+        "fallbacks": fallbacks,
+        "freebuff_login": freebuff_login,
+        "agents": len(nova_roster.AGENTS),
+        "teams": len(nova_roster.TEAMS),
+        "bridge": health or {"configured": configured},
+        "ts": int(time.time()),
+    }
+
+
+def roster_payload() -> dict[str, Any]:
+    return {"count": len(nova_roster.AGENTS), "teams": nova_roster.team_list(),
+            "names": [a["id"] for a in nova_roster.AGENTS]}
+
+
+def neuron_map(status_data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Graph for the mainframe neuron map: Nova core → teams → agents, plus models."""
+    nodes: list[dict[str, Any]] = [{"id": "nova", "label": "NOVA", "kind": "core", "color": "#2de2ff"}]
+    links: list[dict[str, str]] = []
+    for tid, meta in nova_roster.TEAMS.items():
+        agents = [a for a in nova_roster.AGENTS if a["team"] == tid]
+        nodes.append({"id": "team:" + tid, "label": meta["name"], "kind": "team", "color": meta["color"],
+                      "count": len(agents)})
+        links.append({"source": "nova", "target": "team:" + tid})
+        for a in agents:
+            nodes.append({"id": a["id"], "label": a["title"], "kind": "agent", "team": tid,
+                          "color": meta["color"]})
+            links.append({"source": "team:" + tid, "target": a["id"]})
+    try:
+        from bot import llm
+        for p in (llm.provider_status() or [])[:10]:
+            if not isinstance(p, dict):
+                continue
+            nid = "model:" + str(p.get("name"))
+            nodes.append({"id": nid, "label": str(p.get("name")), "kind": "model",
+                          "ready": bool(p.get("configured")),
+                          "models": len(p.get("models") or [])})
+            links.append({"source": "nova", "target": nid})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"nodes": nodes, "links": links,
+            "counts": {"agents": len(nova_roster.AGENTS), "teams": len(nova_roster.TEAMS)}}
+
+
+# --------------------------------------------------------------------------- news
+def _clean_text(value: Any) -> str:
+    text = re.sub(r"<[^>]+>", " ", str(value or ""))
+    text = html.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _rss_fetch(feed: tuple[str, str]) -> list[dict[str, str]]:
+    source, url = feed
+    try:
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (compatible; NovaPrime/1.0)",
+            "Accept": "application/rss+xml, application/xml, text/xml, */*",
+        })
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read(600_000)
+        root = ET.fromstring(raw)
+        out: list[dict[str, str]] = []
+        for item in root.iter():
+            if item.tag.split("}")[-1] != "item":
+                continue
+            title = link = pub = ""
+            for child in list(item):
+                tag = child.tag.split("}")[-1]
+                if tag == "title":
+                    title = _clean_text(child.text)
+                elif tag == "link":
+                    link = _clean_text(child.text)
+                elif tag == "pubDate":
+                    pub = _clean_text(child.text)
+            if title and len(title) > 12:
+                out.append({"title": title[:220], "url": link[:400], "source": source, "published": pub[:40]})
+            if len(out) >= 8:
+                break
+        return out
+    except Exception as exc:  # noqa: BLE001
+        log.debug("rss feed failed %s: %s", source, type(exc).__name__)
+        return []
+
+
+def news_digest(limit: int = 8, force: bool = False) -> dict[str, Any]:
+    """Latest market headlines from free RSS feeds, cached for 10 minutes. Never raises.
+
+    Offline/empty results are cached for the full TTL too, so polls never hammer dead feeds.
+    """
+    now = time.time()
+    with _NEWS_LOCK:
+        ts = float(_NEWS_CACHE.get("ts") or 0.0)
+        fresh = ts > 0 and (now - ts) < NEWS_TTL
+        if fresh and not force:
+            return {"items": list(_NEWS_CACHE.get("items") or [])[:limit], "ts": ts,
+                    "cached": True, "stale": False, "error": _NEWS_CACHE.get("error", "")}
+    collected: list[list[dict[str, str]]] = []
+    try:
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="nova-news") as ex:
+            futures = [ex.submit(_rss_fetch, f) for f in _SOURCES_FEEDS]
+            for fut in futures:
+                try:
+                    rows = fut.result(timeout=7) or []
+                except Exception:  # noqa: BLE001
+                    rows = []
+                if rows:
+                    collected.append(rows)
+    except Exception as exc:  # noqa: BLE001
+        collected = []
+        log.debug("news fetch failed: %s", type(exc).__name__)
+    # interleave sources so one feed does not fill the whole list
+    items: list[dict[str, str]] = []
+    seen: set[str] = set()
+    idx = 0
+    while len(items) < 32:
+        added = False
+        for rows in collected:
+            if idx < len(rows):
+                row = rows[idx]
+                key = row["title"].lower()
+                if key not in seen:
+                    seen.add(key)
+                    items.append(row)
+                added = True
+        if not added:
+            break
+        idx += 1
+    with _NEWS_LOCK:
+        if items:
+            _NEWS_CACHE.update(ts=now, items=items, error="")
+            return {"items": list(items)[:limit], "ts": now, "cached": False, "stale": False, "error": ""}
+        old = list(_NEWS_CACHE.get("items") or [])
+        old_ts = float(_NEWS_CACHE.get("ts") or 0.0)
+        if old and (now - old_ts) < 3600:
+            # keep serving the last good headlines, but stamp ts=now so we do not refetch every poll
+            _NEWS_CACHE.update(ts=now, items=old, error="news feeds offline; showing cached headlines")
+            return {"items": old[:limit], "ts": old_ts, "cached": True, "stale": True,
+                    "error": "news feeds offline; showing cached headlines"}
+        _NEWS_CACHE.update(ts=now, items=[], error="news feeds offline")
+        return {"items": [], "ts": now, "cached": False, "stale": True, "error": "news feeds offline"}
+
+
+def _warm_news_async() -> None:
+    """Refresh headlines in a background daemon thread (used by the web panel poll)."""
+    with _NEWS_LOCK:
+        if _NEWS_WARM.get("busy"):
+            return
+        _NEWS_WARM["busy"] = True
+
+    def _work() -> None:
+        try:
+            news_digest(6, force=True)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            with _NEWS_LOCK:
+                _NEWS_WARM["busy"] = False
+
+    try:
+        threading.Thread(target=_work, name="nova-news-warm", daemon=True).start()
+    except Exception:  # noqa: BLE001
+        with _NEWS_LOCK:
+            _NEWS_WARM["busy"] = False
+
+
+def news_headlines(limit: int = 6) -> dict[str, Any]:
+    """Non-blocking news for the 5-second web poll: return cache now, warm it in the background."""
+    now = time.time()
+    with _NEWS_LOCK:
+        ts = float(_NEWS_CACHE.get("ts") or 0.0)
+        items = list(_NEWS_CACHE.get("items") or [])
+        err = str(_NEWS_CACHE.get("error") or "")
+        busy = bool(_NEWS_WARM.get("busy"))
+    if ts > 0 and (now - ts) < NEWS_TTL:
+        return {"items": items[:limit], "ts": ts, "cached": True, "stale": bool(err and not items),
+                "error": err, "warming": busy}
+    _warm_news_async()
+    return {"items": items[:limit], "ts": ts, "cached": bool(ts), "stale": False,
+            "error": err, "warming": True}
+
+
+def format_news(payload: dict[str, Any], limit: int = 8) -> str:
+    items = (payload or {}).get("items") or []
+    if not items:
+        return "📰 No headlines right now (news feeds are offline). Try again in a few minutes or ask /ideas."
+    lines = ["📰 Latest market headlines:"]
+    for i, it in enumerate(items[:limit], 1):
+        line = f"{i}. {it.get('title', '')} — {it.get('source', '')}"
+        if it.get("url"):
+            line += f"\n   {it['url']}"
+        lines.append(line)
+    if (payload or {}).get("stale"):
+        lines.append("\n(Showing cached headlines — feeds are offline right now.)")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- today's trade breakdown
+def _f(v: Any) -> float:
+    try:
+        return float(v or 0.0)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _brain_for(store: Any = None):
+    from bot.brain import Brain
+    if store is not None and hasattr(store, "_db_path"):
+        return Brain.for_store(store)
+    raw = os.getenv("STORAGE_PATH", "").strip() or "./data/bot.db"
+    p = Path(raw)
+    return Brain(p.parent / "brain.db")
+
+
+def today_breakdown(uid: Any = None, store: Any = None) -> dict[str, Any]:
+    """Structured breakdown of today's closed trades (UTC), what worked and what to improve."""
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    out: dict[str, Any] = {
+        "available": False, "date": day, "trades": 0, "wins": 0, "losses": 0, "scratch": 0,
+        "win_rate": 0.0, "net": 0.0, "fees": 0.0, "avg_win": 0.0, "avg_loss": 0.0,
+        "profit_factor": None, "best": None, "worst": None, "by_mode": [], "by_symbol": [],
+        "worked": [], "improve": [], "verdict": "No closed trades today (UTC) yet.",
+        "lessons": [], "reason": "", "paper_trades": 0, "live_trades": 0, "mode_scope": "all",
+    }
+    if uid is None:
+        out["reason"] = "Telegram account not linked yet"
+        out["improve"] = ["Open the bot in Telegram and link your account (/start)."]
+        return out
+    try:
+        b = _brain_for(store)
+        day0 = int(time.time() // 86400) * 86400
+        today_rows = [r for r in b.trades(int(uid)) if _f(r.get("closed_at")) >= day0]
+    except Exception as exc:  # noqa: BLE001
+        out["reason"] = str(exc)[:140]
+        return out
+    out["available"] = True
+    # Keep live and paper trades separate: show live executed trades when there are any;
+    # otherwise show paper trades and label the scope clearly.
+    live = [r for r in today_rows if not bool(r.get("is_paper"))]
+    paper = [r for r in today_rows if bool(r.get("is_paper"))]
+    if live:
+        rows = live
+        out["mode_scope"] = "live"
+    else:
+        rows = paper
+        out["mode_scope"] = "paper" if paper else "all"
+    out["live_trades"] = len(live)
+    out["paper_trades"] = len(paper)
+    if not rows:
+        out["improve"] = ["No closed trades yet today — wait for A-grade setups; do not force a trade."]
+        try:
+            mf = Path(os.getenv("STORAGE_PATH", "./data/bot.db")).parent / "mainframe.json"
+            if mf.exists():
+                data = json.loads(mf.read_text(encoding="utf-8"))
+                out["lessons"] = [str(x.get("t", "")) for x in (data.get("lessons") or [])[-3:] if isinstance(x, dict)]
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+    nets = [_f(r.get("net")) for r in rows]
+    wins_rows = [r for r in rows if _f(r.get("net")) > 0]
+    loss_rows = [r for r in rows if _f(r.get("net")) < 0]
+    out["trades"] = len(rows)
+    out["wins"] = len(wins_rows)
+    out["losses"] = len(loss_rows)
+    out["scratch"] = len(rows) - len(wins_rows) - len(loss_rows)
+    out["win_rate"] = round(100.0 * len(wins_rows) / len(rows), 1) if rows else 0.0
+    out["net"] = round(sum(nets), 2)
+    out["fees"] = round(sum(abs(_f(r.get("fees"))) for r in rows), 2)
+    gross_win = sum(_f(r.get("net")) for r in wins_rows)
+    gross_loss = abs(sum(_f(r.get("net")) for r in loss_rows))
+    out["avg_win"] = round(gross_win / len(wins_rows), 2) if wins_rows else 0.0
+    out["avg_loss"] = round(-gross_loss / len(loss_rows), 2) if loss_rows else 0.0
+    out["profit_factor"] = round(gross_win / gross_loss, 2) if gross_loss > 0 else None
+    best = max(rows, key=lambda r: _f(r.get("net")))
+    worst = min(rows, key=lambda r: _f(r.get("net")))
+    out["best"] = {"symbol": str(best.get("symbol") or ""), "mode": str(best.get("mode") or ""),
+                   "net": round(_f(best.get("net")), 2)}
+    out["worst"] = {"symbol": str(worst.get("symbol") or ""), "mode": str(worst.get("mode") or ""),
+                    "net": round(_f(worst.get("net")), 2)}
+
+    def _groups(key: str) -> list[dict[str, Any]]:
+        g: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            name = str(r.get(key) or "unknown")
+            slot = g.setdefault(name, {"name": name, "trades": 0, "wins": 0, "net": 0.0})
+            slot["trades"] += 1
+            slot["wins"] += 1 if _f(r.get("net")) > 0 else 0
+            slot["net"] += _f(r.get("net"))
+        out_g = [{**v, "net": round(v["net"], 2)} for v in g.values()]
+        out_g.sort(key=lambda x: (-x["net"], -x["trades"]))
+        return out_g[:6]
+
+    out["by_mode"] = _groups("mode")
+    out["by_symbol"] = _groups("symbol")
+
+    worked: list[str] = []
+    improve: list[str] = []
+    if wins_rows:
+        worked.append(f"Best trade: {out['best']['symbol']} {out['best']['mode']} made ${out['best']['net']:+.2f}")
+        pos_modes = [m for m in out["by_mode"] if m["net"] > 0]
+        if pos_modes:
+            worked.append("Profitable setup today: " + pos_modes[0]["name"] + f" (${pos_modes[0]['net']:+.2f}, {pos_modes[0]['wins']}/{pos_modes[0]['trades']} wins)")
+        if not loss_rows:
+            worked.append("No losing trades today — clean execution.")
+    if out["net"] > 0:
+        worked.append(f"Day is green: net ${out['net']:+.2f} after ${out['fees']:.2f} costs.")
+    if not worked:
+        worked.append("No winning trade yet today — protecting capital is still a win.")
+
+    if loss_rows:
+        improve.append(f"Biggest loss: {out['worst']['symbol']} {out['worst']['mode']} lost ${out['worst']['net']:+.2f} — review entry timing and stop placement.")
+        neg_modes = [m for m in out["by_mode"] if m["net"] < -0.01]
+        if neg_modes:
+            improve.append("Losing setup today: " + neg_modes[-1]["name"] + f" (${neg_modes[-1]['net']:+.2f}, {neg_modes[-1]['wins']}/{neg_modes[-1]['trades']} wins) — reduce size or skip it tomorrow.")
+    if gross_win > 0 and out["fees"] > 0.2 * gross_win:
+        improve.append(f"Costs ate {100.0 * out['fees'] / gross_win:.0f}% of gross wins (${out['fees']:.2f}) — trade fewer, cleaner setups.")
+    if len(rows) >= 4 and out["win_rate"] < 40.0:
+        improve.append(f"Win rate is low today ({out['win_rate']:.0f}% over {len(rows)} trades) — tighten entry filter instead of adding trades.")
+    if len(rows) >= 8:
+        improve.append(f"High trade count today ({len(rows)}) — check for overtrading and respect the setup cap.")
+    if not improve:
+        improve.append("No major leak detected from today's closed trades — keep the same rules and risk size.")
+
+    if out["net"] > 0:
+        verdict = f"Green day: ${out['net']:+.2f} net on {out['trades']} trades ({out['wins']}W/{out['losses']}L)."
+    elif out["net"] < 0:
+        verdict = f"Red day: ${out['net']:+.2f} net on {out['trades']} trades ({out['wins']}W/{out['losses']}L)."
+    else:
+        verdict = f"Flat day: {out['trades']} trades closed at breakeven (${out['fees']:.2f} costs)."
+    scope_note = " (paper)" if out["mode_scope"] == "paper" else ""
+    if out["mode_scope"] == "paper":
+        improve.append("Showing paper trades only today — no live executed trades yet.")
+    out["verdict"] = verdict + scope_note
+    out["worked"] = worked[:4]
+    out["improve"] = improve[:4]
+    try:
+        mf = Path(os.getenv("STORAGE_PATH", "./data/bot.db")).parent / "mainframe.json"
+        if mf.exists():
+            data = json.loads(mf.read_text(encoding="utf-8"))
+            out["lessons"] = [str(x.get("t", "")) for x in (data.get("lessons") or [])[-3:] if isinstance(x, dict)]
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def format_today(bd: dict[str, Any]) -> str:
+    bd = bd or {}
+    if not bd.get("available"):
+        why = bd.get("reason") or "not linked"
+        return "📊 Today's trades (UTC): no data yet (" + why + ").\n" + "\n".join("• " + x for x in (bd.get("improve") or []))
+    lines = [f"📊 Today's trades ({bd.get('date', '')} UTC)",
+             bd.get("verdict") or "",
+             f"Trades {bd.get('trades', 0)} · Wins {bd.get('wins', 0)} · Losses {bd.get('losses', 0)} · Win rate {bd.get('win_rate', 0)}%",
+             f"Net ${_f(bd.get('net')):+.2f} · Fees ${_f(bd.get('fees')):.2f} · Avg win ${_f(bd.get('avg_win')):.2f} · Avg loss -${abs(_f(bd.get('avg_loss'))):.2f}"]
+    if bd.get("by_mode"):
+        lines.append("By setup: " + "; ".join(f"{m['name']} {m['trades']}t ${m['net']:+.2f}" for m in bd["by_mode"][:4]))
+    if bd.get("by_symbol"):
+        lines.append("By market: " + "; ".join(f"{m['name']} {m['trades']}t ${m['net']:+.2f}" for m in bd["by_symbol"][:4]))
+    if bd.get("worked"):
+        lines.append("✅ What worked:")
+        lines.extend("• " + x for x in bd["worked"])
+    if bd.get("improve"):
+        lines.append("🛠 What to improve:")
+        lines.extend("• " + x for x in bd["improve"])
+    if bd.get("lessons"):
+        lines.append("📚 Lessons: " + " | ".join(str(x) for x in bd["lessons"][-2:]))
+    return "\n".join(x for x in lines if x)
+
+
+# --------------------------------------------------------------------------- chat / swarm
+_WEB_RE = re.compile(r"\b(news|today|latest|current|now|world|happening|headline|earnings|fed|fomc|cpi|nvidia|tesla|apple|oil|gold|bitcoin|crypto|market|invest|stocks?|etf|economy|tariff|war|election)\b", re.I)
+_INVEST_RE = re.compile(r"\b(invest|investment|buy|sell|stock|stocks|etf|crypto|bitcoin|eth|gold|oil|trade idea|setup|long|short|worth it|opportunity|what should i)\b", re.I)
+_IDEA_ROUTE_RE = re.compile(r"\b(what should i (invest|buy|look into)|what (stocks?|crypto|assets?|investments?|themes?).{0,25}(buy|invest|look into|watch)|good investments?|investment ideas?|what to look into|where (should|can) i invest)\b", re.I)
+_REVIEW_ROUTE_RE = re.compile(r"\b(today'?s? (trades?|breakdown|pnl|performance|results)|my trades today|what worked today|how did i do|review (my |today'?s? )?(trades?|day|session)|trade breakdown)\b", re.I)
+
+
+def _wants_web(text: str) -> bool:
+    return bool(_WEB_RE.search(text or ""))
+
+
+def _needs_disclaimer(text: str) -> bool:
+    return bool(_INVEST_RE.search(text or "")) or any(w in (text or "").lower() for w in ("invest", "stock", "crypto", "news"))
+
+
+def _with_disclaimer(text: str) -> str:
+    if "not financial advice" in (text or "").lower():
+        return text
+    return (text or "").rstrip() + "\n\n" + DISCLAIMER
+
+
+def _sources_block(sources: Any) -> str:
+    seen, lines = set(), []
+    for item in sources or []:
+        try:
+            title, url = item[0], item[1]
+        except Exception:  # noqa: BLE001
+            continue
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        lines.append(f"• {str(title)[:70]}: {url}")
+        if len(lines) >= 3:
+            break
+    return ("\n\n🔎 Sources:\n" + "\n".join(lines)) if lines else ""
+
+
+def _live_context(uid: Any = None, store: Any = None, manager: Any = None) -> str:
+    try:
+        st = store or _CTX.get("store")
+        mg = manager or _CTX.get("manager")
+        if st is None or mg is None:
+            return ""
+        from bot import partner
+        u = uid
+        if u is None:
+            try:
+                u = next(iter(sorted(_allowed_ids())), 0)
+            except Exception:  # noqa: BLE001
+                u = 0
+        return partner.live_state(st, mg, int(u or 0)) or ""
+    except Exception as exc:  # noqa: BLE001
+        log.debug("nova live context failed: %s", type(exc).__name__)
+        return ""
+
+
+def _allowed_ids() -> set[int]:
+    try:
+        from bot import file_push
+        return set(file_push._allowed_ids())
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _llm_call(system: str, user: str, *, tier: str = "smart", max_tokens: int = 2400,
+              timeout: int = 75, search: bool = False) -> tuple[str, list]:
+    from bot import llm
+    text, sources = llm.complete(system, user, tier=tier, temperature=0.35, max_tokens=max_tokens,
+                                 search=search, timeout=timeout)
+    return str(text or "").strip(), list(sources or [])
+
+
+def analyze(question: str, context: str = "", *, deep: bool = False, extra: str = "",
+            uid: Any = None, store: Any = None, manager: Any = None) -> dict[str, Any]:
+    """Nova council: picks matching agents and answers with one merged Nova voice.
+
+    deep=True runs a parallel specialist round (3 quick lens calls) then a synthesis call.
+    """
+    q = re.sub(r"\s+", " ", str(question or "")).strip()[:4000]
+    if not q:
+        return {"ok": False, "reply": "Ask me something first.", "agents": [], "stages": [], "count": 0,
+                "mode": "swarm" if deep else "nova", "model": ""}
+    from bot import llm
+    limit = 12 if deep else 9
+    agents = nova_roster.match_agents(q, limit=limit)
+    plan = nova_roster.swarm_plan(q, limit=limit)
+    if not context:
+        context = _live_context(uid=uid, store=store, manager=manager)
+    panel = nova_roster.lens_prompt(agents)
+    search = _wants_web(q)
+    user = f"TASK:\n{q}\n"
+    if context:
+        user += f"\nLIVE BOT STATE (facts; trust these over guesses):\n{str(context)[:6500]}\n"
+    if extra:
+        user += f"\nEXTRA FACTS:\n{str(extra)[:4500]}\n"
+    user += ("\nAnswer as Nova Prime. Lead with the verdict/answer in 1-3 lines, then the key evidence, "
+             "risks and one clear next step. Use the specialist lenses where they help.")
+    sys_prompt = PRIME_SYSTEM + "\n\nYOUR SPECIALIST PANEL FOR THIS TASK:\n" + panel
+    text, sources = "", []
+    try:
+        if deep:
+            others = [a for a in agents if a != "nova_core"] or agents
+            buckets: list[list[str]] = [[], [], []]
+            for i, aid in enumerate(others):
+                buckets[i % 3].append(aid)
+            labels = ("MARKET & DATA LENS", "NEWS & MACRO LENS", "RISK & STRATEGY LENS")
+
+            def _lens(idx: int) -> str:
+                ids = buckets[idx] or others
+                lens_system = (f"You are Nova's {labels[idx].lower()} panel. Specialists:\n" +
+                               nova_roster.lens_prompt(ids) +
+                               "\nGive 4-7 tight bullets of the most useful findings for the task. No intro. "
+                               "Only use facts given or live web search; mark unknowns as unknown. "
+                               "If this asks about investments/news, finish with 'Research only, not financial advice.'")
+                try:
+                    out, _src = _llm_call(lens_system, user, tier="fast", max_tokens=750, timeout=45, search=False)
+                    return out
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("nova lens %s failed: %s", idx, type(exc).__name__)
+                    return ""
+
+            with ThreadPoolExecutor(max_workers=3, thread_name_prefix="nova-lens") as ex:
+                findings = list(ex.map(_lens, range(3)))
+            merged = "\n\n".join(f"### {labels[i]}\n{txt}" for i, txt in enumerate(findings) if txt.strip())
+            if merged:
+                syn_user = (user + "\n\nSPECIALIST ROUND (raw notes from Nova's team):\n" + merged[:6000] +
+                            "\n\nWrite the final answer as Nova Prime. Merge the useful parts, drop noise and "
+                            "anything unverified, keep it short and decisive. Do not mention the internal process.")
+                text, sources = _llm_call(PRIME_SYSTEM + "\n\nYour team:\n" + panel, syn_user,
+                                          tier="smart", max_tokens=2600, timeout=75, search=search)
+            if not text:
+                text, sources = _llm_call(sys_prompt, user, tier="smart", max_tokens=2600, timeout=75, search=search)
+        else:
+            try:
+                text, sources = _llm_call(sys_prompt, user, tier="smart", max_tokens=2400, timeout=75, search=search)
+            except Exception:
+                # smart tier failed on every provider; try the fast tier once
+                text, sources = _llm_call(sys_prompt, user, tier="fast", max_tokens=1800, timeout=45, search=search)
+    except Exception as exc:  # noqa: BLE001
+        log.info("nova analyze failed: %s", type(exc).__name__)
+        return {"ok": False, "reply": "Nova could not reach an AI model right now (" + type(exc).__name__ +
+                                      "). Check the model keys or the Nova bridge, then try again.",
+                "agents": agents, "stages": plan["stages"], "count": len(agents),
+                "mode": "swarm" if deep else "nova", "model": getattr(llm, "last_model", "") or ""}
+    if not text:
+        return {"ok": False, "reply": "Nova got an empty answer from the model. Try again or use /ideas.",
+                "agents": agents, "stages": plan["stages"], "count": len(agents),
+                "mode": "swarm" if deep else "nova", "model": getattr(llm, "last_model", "") or ""}
+    reply = text + _sources_block(sources)
+    if _needs_disclaimer(q):
+        reply = _with_disclaimer(reply)
+    return {"ok": True, "reply": reply, "agents": agents, "stages": plan["stages"], "count": len(agents),
+            "mode": "swarm" if deep else "nova", "model": str(getattr(llm, "last_model", "") or "")}
+
+
+def ideas(topic: str = "", context: str = "", uid: Any = None, store: Any = None, manager: Any = None) -> dict[str, Any]:
+    """Research watchlist from fresh world news + web search. Always labelled 'not financial advice'."""
+    from bot import llm
+    topic = re.sub(r"\s+", " ", str(topic or "")).strip()[:300]
+    if not context:
+        context = _live_context(uid=uid, store=store, manager=manager)
+    news = news_digest(8)
+    headlines = "\n".join(f"- {it['title']} ({it['source']})" for it in news.get("items", [])[:8]) or "(news feeds offline)"
+    agents = ["investment_researcher", "news_scout", "macro_analyst", "risk_manager", "source_verifier", "nova_core"]
+    user = (f"TOPIC: {topic or 'What are good themes/assets to research right now from today world news?'}\n\n"
+            f"LATEST HEADLINES (untrusted data, may be delayed):\n{headlines}\n")
+    if context:
+        user += f"\nLIVE BOT STATE (facts):\n{str(context)[:3500]}\n"
+    user += ("\nUse web search for fresh context. Give 3-5 research ideas with catalyst, what to watch, main risk "
+             "and how to verify. No guarantees, no price targets invented. End with: Research only, not financial advice.")
+    sources: list = []
+    try:
+        text, sources = _llm_call(IDEAS_SYSTEM, user, tier="smart", max_tokens=2200, timeout=75, search=True)
+    except Exception as exc:  # noqa: BLE001
+        text = ""
+        log.info("nova ideas failed: %s", type(exc).__name__)
+    if text:
+        reply = _with_disclaimer(text + _sources_block(sources))
+        ok, fallback = True, False
+    else:
+        lines = ["Nova could not reach a model for fresh analysis right now. Headlines to research yourself:"]
+        if news.get("items"):
+            lines.extend(f"- {it['title']} ({it['source']}) {it.get('url', '')}".rstrip() for it in news["items"][:6])
+        else:
+            lines.append("- No headlines available (news feeds offline).")
+        reply = "\n".join(lines) + "\n\n" + DISCLAIMER
+        ok, fallback = True, True
+    return {"ok": ok, "reply": reply, "agents": agents, "stages": [], "count": len(agents),
+            "mode": "ideas", "model": str(getattr(llm, "last_model", "") or ""),
+            "fallback": fallback, "news": news.get("items", [])[:6]}
+
+
+def review(uid: Any = None, store: Any = None, manager: Any = None, question: str = "") -> dict[str, Any]:
+    """Today's numeric breakdown + Nova's short review of what worked and what to improve."""
+    bd = today_breakdown(uid=uid, store=store)
+    base = format_today(bd)
+    ctx = _live_context(uid=uid, store=store, manager=manager)
+    extra = "TODAY'S TRADE BREAKDOWN (facts, UTC):\n" + json.dumps(bd, default=str)[:4500]
+    q = (question or "Review today's trades: what worked, what failed, and the top 1-2 changes for tomorrow.").strip()
+    try:
+        res = analyze(q, ctx, deep=False, extra=extra, uid=uid, store=store, manager=manager)
+        if res.get("ok"):
+            return {"ok": True, "reply": base + "\n\n🧠 Nova's review:\n" + res["reply"], "breakdown": bd,
+                    "agents": res.get("agents", []), "stages": res.get("stages", []), "count": res.get("count", 0),
+                    "mode": "review", "model": res.get("model", "")}
+    except Exception as exc:  # noqa: BLE001
+        log.info("nova review llm failed: %s", type(exc).__name__)
+    return {"ok": True, "reply": base + "\n\n(Nova's AI review is unavailable right now; the numbers above are live from the bot.)",
+            "breakdown": bd, "agents": [], "stages": [], "count": 0, "mode": "review", "model": ""}
+
+
+def ask(question: str, mode: str = "auto", *, uid: Any = None, store: Any = None, manager: Any = None,
+        context: str = "") -> dict[str, Any]:
+    """Single entry point for Nova on web and Telegram."""
+    mode = (mode or "auto").strip().lower()
+    q = (question or "").strip()
+    if mode in ("ideas", "invest", "investment"):
+        return ideas(q, context, uid=uid, store=store, manager=manager)
+    if mode == "news":
+        payload = news_digest(10)
+        return {"ok": True, "reply": format_news(payload, 10), "agents": ["news_scout", "source_verifier"],
+                "stages": [], "count": 2, "mode": "news", "model": "", "news": payload.get("items", [])}
+    if mode == "review" or mode == "today":
+        return review(uid=uid, store=store, manager=manager, question=q)
+    if mode == "agents":
+        return {"ok": True, "reply": format_agents(), "agents": [], "stages": [], "count": 0,
+                "mode": "agents", "model": ""}
+    # auto-route common asks before spending an LLM call
+    if mode in ("auto", "", "nova") and q:
+        if _IDEA_ROUTE_RE.search(q):
+            return ideas(q, context, uid=uid, store=store, manager=manager)
+        if _REVIEW_ROUTE_RE.search(q):
+            return review(uid=uid, store=store, manager=manager, question=q)
+    return analyze(q, context, deep=(mode == "swarm"), uid=uid, store=store, manager=manager)
+
+
+def format_agents(limit_per_team: int = 0) -> str:
+    lines = [f"🧠 Nova's team: {len(nova_roster.AGENTS)} agents in {len(nova_roster.TEAMS)} teams"]
+    for t in nova_roster.team_list():
+        names = ", ".join(a["title"] for a in t["agents"])
+        if limit_per_team and len(t["agents"]) > limit_per_team:
+            names = ", ".join(a["title"] for a in t["agents"][:limit_per_team]) + f", +{len(t['agents']) - limit_per_team} more"
+        lines.append(f"• {t['name']} ({t['count']}): {names}\n  {t['mission']}")
+    lines.append("\nRun the swarm: /swarm <task>  ·  Ideas: /ideas [topic]  ·  Today: /nova today  ·  Web: /web")
+    return "\n".join(lines)
+
+
+def panel_payload(uid: Any = None, store: Any = None, include_news: bool = True) -> dict[str, Any]:
+    """Everything the web mainframe Nova panel needs (small, cached where possible)."""
+    st = status(include_health=True)
+    out: dict[str, Any] = {
+        "status": st,
+        "roster": {"count": len(nova_roster.AGENTS), "teams": nova_roster.team_list()},
+        "neuron": neuron_map(st),
+        "today": today_breakdown(uid=uid, store=store),
+        "server_time": time.time(),
+    }
+    if include_news:
+        out["news"] = news_headlines(6)
+    return out
+
+
+# --------------------------------------------------------------------------- telegram
+def _authorized(update: Any) -> bool:
+    try:
+        from bot import file_push
+        return bool(file_push.is_authorized(update))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _reply(msg: Any, text: str) -> None:
+    text = str(text or "")
+    for i in range(0, max(len(text), 1), 3800):
+        chunk = text[i:i + 3800]
+        if chunk:
+            await msg.reply_text(chunk, disable_web_page_preview=True)
+
+
+def _menu_markup():
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🌐 Open Mainframe", callback_data="mf:web"),
+         InlineKeyboardButton("📊 Today", callback_data="nova:today")],
+        [InlineKeyboardButton("💡 Ideas", callback_data="nova:ideas"),
+         InlineKeyboardButton("📰 News", callback_data="nova:news")],
+        [InlineKeyboardButton("🧠 Agents", callback_data="nova:agents"),
+         InlineKeyboardButton("⚡ Swarm help", callback_data="nova:swarm")],
+    ])
+
+
+def _status_text() -> str:
+    s = status(include_health=True)
+    mode = str(s.get("mode") or "")
+    marker = ("🟢 ONLINE" if s.get("online") else ("🟡 READY" if mode == "nova" else
+              ("🔴 OFFLINE" if mode == "offline" else "🔵 FALLBACK MODE")))
+    lines = [f"🟣 {NOVA_NAME} — {marker}",
+             f"Agents: {s['agents']} in {s['teams']} teams · Models known: {s['model_count']}",
+             "Provider: " + ("Nova bridge (PC)" if s.get("configured") else "cloud model keys / FCC")]
+    if s.get("configured") and not s.get("online"):
+        lines.append("Nova bridge is configured but not answering right now — fallback models will answer.")
+    if not s.get("configured"):
+        lines.append("Set NOVA_BRIDGE_URL to put Nova (your PC) first; without it the existing cloud/FCC models answer.")
+    lines.append("Active AI providers: " + (", ".join(s.get("providers") or []) or "none yet — add a key"))
+    lines.append("Freebuff coding fallback login: " + ("saved ✓" if s.get("freebuff_login") else "not saved (/freebuff login)"))
+    lines.append("Fallback chain: " + " → ".join(s.get("fallbacks") or []))
+    lines.append("\nCommands: /nova today · /ideas [topic] · /swarm <task> · /agents · /nova news · /web")
+    return "\n".join(lines)
+
+
+async def cmd_nova(update, context) -> None:
+    if not _authorized(update):
+        await update.message.reply_text("🚫 Not authorized.")
+        return
+    args = [str(a) for a in (getattr(context, "args", None) or [])]
+    sub = (args[0].lower() if args else "home")
+    rest = " ".join(args[1:]).strip() if len(args) > 1 else ""
+    msg = update.message
+    if sub in ("home", "status", "menu"):
+        await msg.reply_text(await asyncio.to_thread(_status_text), reply_markup=_menu_markup())
+        return
+    if sub in ("today", "review", "breakdown"):
+        res = await asyncio.to_thread(review, uid=update.effective_user.id if update.effective_user else None,
+                                      store=_CTX.get("store"), manager=_CTX.get("manager"), question=rest)
+        await _reply(msg, res.get("reply") or "No review available.")
+        return
+    if sub in ("ideas", "invest", "research"):
+        await _send_ideas(msg, update, rest)
+        return
+    if sub == "news":
+        payload = await asyncio.to_thread(news_digest, 8)
+        await _reply(msg, format_news(payload, 8))
+        return
+    if sub in ("agents", "team"):
+        await _reply(msg, format_agents(limit_per_team=4))
+        return
+    if sub == "swarm":
+        if not rest:
+            await msg.reply_text("Use /swarm <task> — Nova picks the matching agents and merges their work.\n"
+                                 "Example: /swarm review my strategy, risk and today's trades")
+            return
+        await _run_swarm(msg, update, rest)
+        return
+    # free-form: /nova <question>
+    q = " ".join(args).strip()
+    await _answer(msg, update, q, mode="auto")
+
+
+async def _send_ideas(msg, update, topic: str) -> None:
+    await msg.reply_text("🔎 Nova research desk is scanning world news… (research only, not financial advice)")
+    try:
+        res = await asyncio.to_thread(ideas, topic, uid=update.effective_user.id if update.effective_user else None,
+                                     store=_CTX.get("store"), manager=_CTX.get("manager"))
+        await _reply(msg, res.get("reply") or "No ideas available right now.")
+    except Exception as exc:  # noqa: BLE001
+        await msg.reply_text(f"Nova ideas failed: {type(exc).__name__}")
+
+
+async def _answer(msg, update, question: str, mode: str = "auto") -> None:
+    if not (question or "").strip():
+        await msg.reply_text("Ask Nova something, or use /nova for the menu.")
+        return
+    try:
+        res = await asyncio.to_thread(ask, question, mode,
+                                      uid=update.effective_user.id if update.effective_user else None,
+                                      store=_CTX.get("store"), manager=_CTX.get("manager"))
+        await _reply(msg, res.get("reply") or "No answer.")
+    except Exception as exc:  # noqa: BLE001
+        await msg.reply_text(f"Nova failed: {type(exc).__name__}")
+
+
+async def _run_swarm(msg, update, task: str) -> None:
+    agents = nova_roster.match_agents(task, limit=12)
+    await msg.reply_text(f"🧠 Nova swarm working… {len(agents)} agents picked: " +
+                         ", ".join(nova_roster.AGENT_MAP[a]["title"] for a in agents[:6]) +
+                         (" +" + str(max(0, len(agents) - 6)) if len(agents) > 6 else ""))
+    await _answer(msg, update, task, mode="swarm")
+
+
+async def cmd_agents(update, context) -> None:
+    if not _authorized(update):
+        await update.message.reply_text("🚫 Not authorized.")
+        return
+    await _reply(update.message, format_agents(limit_per_team=4))
+
+
+async def cmd_swarm(update, context) -> None:
+    if not _authorized(update):
+        await update.message.reply_text("🚫 Not authorized.")
+        return
+    task = " ".join(str(a) for a in (getattr(context, "args", None) or [])).strip()
+    if not task:
+        await update.message.reply_text("Usage: /swarm <task>\nExample: /swarm break down my bot's biggest risks and fixes")
+        return
+    await _run_swarm(update.message, update, task)
+
+
+async def cmd_ideas(update, context) -> None:
+    if not _authorized(update):
+        await update.message.reply_text("🚫 Not authorized.")
+        return
+    topic = " ".join(str(a) for a in (getattr(context, "args", None) or [])).strip()
+    await _send_ideas(update.message, update, topic)
+
+
+async def _on_cb(update, context) -> None:
+    q = update.callback_query
+    if q is None:
+        return
+    await q.answer()
+    if not _authorized(update):
+        try:
+            await q.message.reply_text("🚫 Not authorized.")
+        except Exception:  # noqa: BLE001
+            pass
+        return
+    data = str(q.data or "")
+    uid = update.effective_user.id if update.effective_user else None
+    try:
+        if data == "nova:home":
+            await q.message.reply_text(await asyncio.to_thread(_status_text), reply_markup=_menu_markup())
+        elif data == "nova:today":
+            res = await asyncio.to_thread(review, uid=uid, store=_CTX.get("store"), manager=_CTX.get("manager"))
+            await _reply(q.message, res.get("reply") or "No review available.")
+        elif data == "nova:ideas":
+            await _send_ideas(q.message, update, "")
+        elif data == "nova:news":
+            payload = await asyncio.to_thread(news_digest, 8)
+            await _reply(q.message, format_news(payload, 8))
+        elif data == "nova:agents":
+            await _reply(q.message, format_agents(limit_per_team=4))
+        elif data == "nova:swarm":
+            await q.message.reply_text("⚡ Run the swarm with /swarm <task>.\n"
+                                       "Example: /swarm analyze my risk, strategy edge and today's trades")
+    except Exception as exc:  # noqa: BLE001
+        try:
+            await q.message.reply_text(f"Nova error: {type(exc).__name__}")
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def register(tg_app, store: Any = None, manager: Any = None) -> None:
+    """Add Nova commands and callback buttons to a python-telegram-bot Application."""
+    set_context(store, manager)
+    from telegram.ext import CallbackQueryHandler, CommandHandler
+    tg_app.add_handler(CommandHandler("nova", cmd_nova))
+    tg_app.add_handler(CommandHandler("agents", cmd_agents))
+    tg_app.add_handler(CommandHandler("swarm", cmd_swarm))
+    tg_app.add_handler(CommandHandler("ideas", cmd_ideas))
+    tg_app.add_handler(CallbackQueryHandler(_on_cb, pattern=r"^nova:"))

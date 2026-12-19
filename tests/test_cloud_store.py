@@ -157,6 +157,36 @@ def test_failed_restore_pauses_uploads(monkeypatch, tmp_path) -> None:
     assert cloud_store.sync_now(str(db_path))["uploaded"] == ["bot.db"]
 
 
+def test_freebuff_login_backup_roundtrips_encrypted(monkeypatch, tmp_path) -> None:
+    fake = _setup(monkeypatch, tmp_path)
+    data_dir = tmp_path / "data"
+    login_dir = data_dir / "freebuff" / "login-backup" / ".config" / "manicode"
+    login_dir.mkdir(parents=True)
+    cred = login_dir / "credentials.json"
+    cred.write_text('{"token": "freebuff-secret-login"}', encoding="utf-8")
+    monkeypatch.setenv("STORAGE_PATH", str(data_dir / "bot.db"))
+    res = cloud_store.sync_now(str(data_dir / "bot.db"))
+    assert res["error"] == ""
+    assert res["uploaded"] == [cloud_store.LOGIN_ARCHIVE]
+    assert "freebuff-secret-login" not in bytes(fake.docs[cloud_store.LOGIN_ARCHIVE]["blob"]).decode("latin1")
+
+    cred.unlink()
+    cred.parent.rmdir()
+    monkeypatch.setattr(cloud_store, "_last_hashes", {})
+    called = []
+    from bot import freebuff_tasks
+    monkeypatch.setattr(freebuff_tasks, "restore_login", lambda home="": called.append(1) or 0)
+    restored = cloud_store.restore(str(data_dir / "bot.db"))
+    assert restored["error"] == ""
+    assert cloud_store.LOGIN_ARCHIVE in restored["restored"]
+    assert cred.read_text(encoding="utf-8") == '{"token": "freebuff-secret-login"}'
+    assert called == [1]
+    # Second restore on the same host keeps the local login backup.
+    monkeypatch.setattr(cloud_store, "_last_hashes", {})
+    again = cloud_store.restore(str(data_dir / "bot.db"))
+    assert cloud_store.LOGIN_ARCHIVE in again["skipped"]
+
+
 def test_disabled_without_uri(monkeypatch, tmp_path) -> None:
     monkeypatch.delenv("MONGODB_URI", raising=False)
     res = cloud_store.sync_now(str(tmp_path / "data" / "bot.db"))

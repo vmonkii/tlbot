@@ -1,4 +1,4 @@
-"""One model chain for the whole bot: Free Claude Code gateway (optional) → Gemini → abliterated (Featherless) → NVIDIA → Groq → Cloudflare → OpenRouter → Hugging Face.
+"""One model chain for the whole bot: Nova bridge (optional, first) → Free Claude Code gateway (optional) → Gemini → abliterated (Featherless) → NVIDIA → Groq → Cloudflare → OpenRouter → Hugging Face.
 
 A model that fails is rested for a while and the next one is tried. Providers without a key are skipped.
 A comma-separated env value gives a provider several keys (multi-key fallback).
@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from bot import fcc, websearch
+from bot import fcc, nova_bridge, websearch
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +59,7 @@ PROVIDER_KEY_NAMES = (
     "TOGETHER_API_KEY", "ZAI_API_KEY", "COHERE_API_KEY", "HF_TOKEN", "HUGGINGFACE_API_KEY",
     "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFARE_API_TOKEN", "CLOUDFARE_ACCOUNT_ID",
     "NVIDIA_NIM_API_KEY", "FCC_BASE_URL", "OLLAMA_BASE_URL",
+    "NOVA_BRIDGE_URL", "NOVA_URL", "NOVA_BASE_URL", "NOVA_API_KEY", "NOVA_BRIDGE_TOKEN", "NOVA_MODEL", "NOVA_MODELS",
 )
 DEADLINE = 150  # seconds for one question, all providers together
 
@@ -128,6 +129,11 @@ def provider_status() -> list[dict[str, Any]]:
     """Health of every provider for the Mainframe / /ultron card. Never raises."""
     out: list[dict[str, Any]] = []
     try:
+        n_models = nova_bridge.models()
+        n_keys = [f"nova:{m}" for m in n_models]
+        out.append({"name": "nova", "configured": nova_bridge.enabled(), "models": n_models,
+                    "cooldown_until": max([_COOLDOWNS.get(k, 0.0) for k in n_keys] + [0.0]),
+                    "dead_until": max([_DEAD.get(k, 0.0) for k in n_keys] + [0.0])})
         f_models = fcc.models()
         f_keys = [f"fcc:{m}" for m in f_models]
         out.append({"name": "free_claude_code", "configured": fcc.enabled(), "models": f_models,
@@ -184,6 +190,13 @@ def set_cooldown(key: str, seconds: int) -> None:
 def get_cascade_tiers(task: str = "chat") -> list[dict[str, Any]]:
     g_models = gemini_models("smart" if task in ("coding", "vision") else "fast")
     tiers: list[dict[str, Any]] = []
+    if nova_bridge.enabled():
+        tiers.append({
+            "name": "nova",
+            "base_url": nova_bridge.base_url() + "/v1",
+            "env_key": "NOVA_BRIDGE_URL",
+            "models": nova_bridge.models(),
+        })
     if fcc.enabled():
         tiers.append({
             "name": "free_claude_code",
@@ -432,6 +445,10 @@ def _openai(url, key, model, system, contents, temperature, max_tokens, timeout)
 
 
 def _chain(system, contents, temperature, max_tokens, json_mode, search, tier, timeout, with_web):
+    if nova_bridge.enabled():
+        for m in nova_bridge.models():
+            yield f"nova:{m}", lambda t, m=m: _openai(nova_bridge.chat_url(), nova_bridge.api_key(), m, system, with_web(),
+                                                      temperature, max_tokens, t)
     if fcc.enabled():
         for m in fcc.models():
             yield f"fcc:{m}", lambda t, m=m: _openai(fcc.chat_url(), fcc.api_key(), m, system, with_web(),

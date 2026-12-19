@@ -11,10 +11,12 @@ working with local files only.
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import os
 import re
 import sqlite3
+import tarfile
 import tempfile
 import threading
 import time
@@ -23,8 +25,9 @@ from typing import Any
 
 log = logging.getLogger("cloud_store")
 
-# Files that hold user state. Caches, research data and the freebuff login are
-# deliberately excluded.
+# Files that hold user state. Caches and research data are deliberately excluded.
+# The Freebuff login backup folder is stored separately as one encrypted archive
+# (LOGIN_ARCHIVE) so the login survives a redeploy without a persistent disk.
 BACKUP_FILES: tuple[str, ...] = (
     "bot.db",
     "brain.db",
@@ -36,6 +39,12 @@ BACKUP_FILES: tuple[str, ...] = (
     "tradingview_auth.json",
     "persona.txt",
 )
+
+# Freebuff's saved login lives in a nested folder, so it is archived as ONE encrypted doc.
+LOGIN_ARCHIVE = "freebuff-login.tar.gz"
+LOGIN_MAX_BYTES = 4 * 1024 * 1024
+LOGIN_MAX_FILES = 120
+EXTRA_BACKUP_IDS: tuple[str, ...] = (LOGIN_ARCHIVE,)
 
 MAX_BYTES = 25 * 1024 * 1024
 DEFAULT_INTERVAL = 30.0
@@ -177,6 +186,88 @@ def _snapshot_bytes(path: Path) -> bytes:
     return path.read_bytes()
 
 
+def _login_backup_dir(base: Path) -> Path:
+    return base / "freebuff" / "login-backup"
+
+
+def _login_backup_has_files(base: Path) -> bool:
+    d = _login_backup_dir(base)
+    try:
+        return d.is_dir() and any(p.is_file() for p in d.rglob("*"))
+    except OSError:
+        return False
+
+
+def _pack_login_backup(base: Path) -> bytes | None:
+    """Pack the Freebuff login backup folder into a small tar.gz, or None when absent."""
+    src = _login_backup_dir(base)
+    if not src.is_dir():
+        return None
+    try:
+        buf = io.BytesIO()
+        total = 0
+        count = 0
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for f in sorted(src.rglob("*")):
+                if not f.is_file() or f.is_symlink():
+                    continue
+                size = f.stat().st_size
+                if size > 1024 * 1024 or count >= LOGIN_MAX_FILES or total + size > LOGIN_MAX_BYTES:
+                    continue
+                rel = f.relative_to(src)
+                arc = "freebuff/login-backup/" + rel.as_posix()
+                info = tarfile.TarInfo(arc)
+                info.size = size
+                info.mtime = int(f.stat().st_mtime)
+                info.mode = 0o600
+                with f.open("rb") as fh:
+                    tar.addfile(info, fh)
+                total += size
+                count += 1
+        return buf.getvalue() if count else None
+    except Exception as exc:  # noqa: BLE001
+        _warn("Freebuff login backup packing failed: %s", type(exc).__name__)
+        return None
+
+
+def _unpack_login_backup(base: Path, raw: bytes) -> int:
+    """Restore the Freebuff login backup folder from an archive. Safe paths only."""
+    prefix = "freebuff/login-backup/"
+    dest_root = (base / "freebuff" / "login-backup").resolve()
+    restored = 0
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tar:
+            for member in tar.getmembers():
+                if not member.isfile() or member.size <= 0 or member.size > 1024 * 1024:
+                    continue
+                name = member.name.replace("\\", "/")
+                if not name.startswith(prefix) or ".." in name.split("/"):
+                    continue
+                rel = name[len(prefix):]
+                if not rel:
+                    continue
+                dest = (dest_root / rel).resolve()
+                if dest_root not in dest.parents:
+                    continue
+                fh = tar.extractfile(member)
+                if fh is None:
+                    continue
+                data = fh.read(1024 * 1024 + 1)
+                if len(data) > 1024 * 1024:
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                try:
+                    os.chmod(dest, 0o600)
+                except OSError:
+                    pass
+                restored += 1
+    except Exception as exc:  # noqa: BLE001
+        _warn("Freebuff login backup unpack failed: %s", type(exc).__name__)
+        return 0
+    return restored
+
+
 def _write_atomic(dest: Path, data: bytes) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{dest.name}.{os.getpid()}.restore.tmp")
@@ -214,7 +305,7 @@ def restore(storage_path: str) -> dict[str, Any]:
         col = _collection()
         if col is None:
             return result
-        docs = list(col.find({"_id": {"$in": list(BACKUP_FILES)}}))
+        docs = list(col.find({"_id": {"$in": list(BACKUP_FILES) + list(EXTRA_BACKUP_IDS)}}))
     except Exception as exc:  # noqa: BLE001 - never stop startup on cloud errors
         _restore_failed = True
         result["error"] = _safe_err(exc)
@@ -229,9 +320,10 @@ def restore(storage_path: str) -> dict[str, Any]:
         _write_marker(base)
         log.info("Cloud restore: no backup found yet")
         return result
+    login_restored = False
     for doc in docs:
         rel = str(doc.get("_id") or "")
-        if rel not in BACKUP_FILES:
+        if rel not in BACKUP_FILES and rel not in EXTRA_BACKUP_IDS:
             continue
         blob = doc.get("blob")
         if not blob:
@@ -244,6 +336,19 @@ def restore(storage_path: str) -> dict[str, Any]:
         sha = hashlib.sha256(raw).hexdigest()
         if doc.get("sha256") and str(doc["sha256"]) != sha:
             log.warning("Cloud restore: checksum mismatch for %s; skipped", rel)
+            continue
+        if rel == LOGIN_ARCHIVE:
+            try:
+                if not fresh_host and _login_backup_has_files(base):
+                    result["skipped"].append(rel)
+                    continue
+                if _unpack_login_backup(base, raw):
+                    with _lock:
+                        _last_hashes[rel] = sha
+                    result["restored"].append(rel)
+                    login_restored = True
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Cloud restore: could not unpack Freebuff login (%s)", type(exc).__name__)
             continue
         dest = base / rel
         try:
@@ -264,6 +369,12 @@ def restore(storage_path: str) -> dict[str, Any]:
                  len(result["restored"]), ", ".join(result["restored"]))
     if result["skipped"]:
         log.info("Cloud restore: kept newer local file(s): %s", ", ".join(result["skipped"]))
+    if login_restored:
+        try:  # put the saved Freebuff login back into HOME right away
+            from bot import freebuff_tasks
+            freebuff_tasks.restore_login()
+        except Exception:  # noqa: BLE001
+            pass
     return result
 
 
@@ -330,6 +441,34 @@ def sync_now(storage_path: str, *, only_changed: bool = True) -> dict[str, Any]:
             with _lock:
                 _last_hashes[rel] = sha
             result["uploaded"].append(rel)
+        # Freebuff login backup folder -> one encrypted archive doc.
+        try:
+            login_raw = _pack_login_backup(base)
+            if login_raw is None:
+                with _lock:
+                    known = LOGIN_ARCHIVE in _last_hashes
+                if known:
+                    col.delete_one({"_id": LOGIN_ARCHIVE})
+                    with _lock:
+                        _last_hashes.pop(LOGIN_ARCHIVE, None)
+                    result["deleted"].append(LOGIN_ARCHIVE)
+            else:
+                sha = hashlib.sha256(login_raw).hexdigest()
+                with _lock:
+                    same = only_changed and _last_hashes.get(LOGIN_ARCHIVE) == sha
+                if same:
+                    result["skipped"].append(LOGIN_ARCHIVE)
+                else:
+                    token = fernet.encrypt(login_raw)
+                    col.replace_one({"_id": LOGIN_ARCHIVE}, {
+                        "_id": LOGIN_ARCHIVE, "blob": Binary(token), "sha256": sha,
+                        "size": len(login_raw), "updated_at": time.time(), "schema": 1,
+                    }, upsert=True)
+                    with _lock:
+                        _last_hashes[LOGIN_ARCHIVE] = sha
+                    result["uploaded"].append(LOGIN_ARCHIVE)
+        except Exception as exc:  # noqa: BLE001
+            result["error"] = _safe_err(exc)
     except Exception as exc:  # noqa: BLE001
         result["error"] = _safe_err(exc)
     if result["uploaded"] or result["deleted"]:

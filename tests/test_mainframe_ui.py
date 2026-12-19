@@ -14,6 +14,12 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
     monkeypatch.setattr(mainframe, "_uid", lambda: None)
     monkeypatch.setattr(mainframe, "_ctx", {})
+    from bot import nova
+    for k in ("NOVA_BRIDGE_URL", "NOVA_URL", "NOVA_BASE_URL", "NOVA_BRIDGE_TOKEN", "NOVA_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(nova, "news_headlines", lambda limit=6: {"items": [], "ts": 0, "cached": False, "stale": False, "error": "test"})
+    monkeypatch.setattr(nova, "_NEWS_WARM", {"busy": False})
+    monkeypatch.setattr(nova, "_HEALTH_CACHE", {"ts": 0.0, "data": None})
     mainframe._mkt_cache.update(ts=0.0, rows=[])
     monkeypatch.setattr(
         mainframe,
@@ -36,8 +42,10 @@ def test_page_shell(client):
     r = client.get("/mf")
     assert r.status_code == 200
     html = r.get_data(as_text=True)
-    for needle in ("MUSASHI", "Neural Net", "Code of Honor", "Risk Desk", "Freebuff", "Market Watch"):
+    for needle in ("NOVA", "Neural Net", "Code of Honor", "Risk Desk", "Freebuff", "Market Watch",
+                   "Nova Command Deck", "Agent Roster", "neuron-canvas", "/mf/api/nova", "Today's Trade Breakdown"):
         assert needle in html
+    assert "MUSASHI" not in html
 
 
 def test_health(client):
@@ -48,8 +56,9 @@ def test_health(client):
 def test_requires_login(client):
     assert client.get("/mf/api/state").status_code == 401
     for path in ("/mf/api/models", "/mf/api/brain", "/mf/api/market", "/mf/api/backtest",
-                 "/mf/api/freebuff", "/mf/api/risk"):
+                 "/mf/api/freebuff", "/mf/api/risk", "/mf/api/nova", "/mf/api/nova/roster"):
         assert client.get(path).status_code == 401
+    assert client.post("/mf/api/nova/ask", json={"message": "hi"}).status_code == 401
     assert client.post("/mf/api/login", json={"password": "nope"}).status_code == 401
     assert client.post("/mf/api/login", json={}).status_code == 401
 
@@ -59,12 +68,14 @@ def test_authed_endpoints_return_json(client):
     state = client.get("/mf/api/state")
     assert state.status_code == 200
     data = state.get_json()
-    for key in ("uid", "mode", "local", "gemini", "lessons", "freebuff", "server_time"):
+    for key in ("uid", "mode", "local", "gemini", "lessons", "freebuff", "server_time", "nova", "today_breakdown"):
         assert key in data
+    assert data["nova"]["name"] == "Nova"
 
     for path, key in (("/mf/api/models", "providers"), ("/mf/api/brain", "neural"),
                       ("/mf/api/market", "rows"), ("/mf/api/backtest", "winners"),
-                      ("/mf/api/freebuff", "status"), ("/mf/api/risk", "available")):
+                      ("/mf/api/freebuff", "status"), ("/mf/api/risk", "available"),
+                      ("/mf/api/nova", "roster")):
         r = client.get(path)
         assert r.status_code == 200, path
         body = r.get_json()

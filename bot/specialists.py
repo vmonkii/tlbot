@@ -1,5 +1,5 @@
 """One mind, many skills. The advisor picks the skills a message needs, feeds them real data and
-answers as Musashi in a single model call. Advice only.
+answers as Nova Prime in a single model call. Advice only.
 
 Skills are adapted from agent ideas in Shubhamsaboo/awesome-llm-apps (Apache-2.0).
 """
@@ -113,6 +113,6 @@ def consult(question: str, context: str = "", everyone: bool = False) -> tuple[s
             used_web = True
         else:
             data.append("Web search failed: say you could not verify current news.")
-    return ("\n\nYOUR EXPERTISE FOR THIS MESSAGE (apply all of it and answer as one Musashi, "
+    return ("\n\nYOUR EXPERTISE FOR THIS MESSAGE (apply all of it and answer as one Nova Prime, "
             "never as separate agents; end trade ideas with take, wait or skip):\n"
             + "\n".join(lines) + "\n" + "\n".join(data)), used_web

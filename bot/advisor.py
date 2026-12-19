@@ -22,18 +22,18 @@ SAMURAI_QUOTES = [
 ]
 
 RONIN_THINKING_PHRASES = [
-    "⚔️ *Musashi is sharpening his blade...*",
-    "🗡️ *Mini Moto is contemplating the strategy...*",
-    "⚔️ *Sashi is calculating the strike...*",
-    "🗡️ *Miyamoto Musashi is observing the market wind...*",
-    "⚔️ *Mini Moto is meditating on the charts...*",
-    "🗡️ *Sashi is reading the orderflow...*",
-    "⚔️ *Musashi is drawing the twin katanas...*",
-    "🗡️ *Miyamoto is assessing the battlefield...*",
-    "⚔️ *Lil Ronin Sashi is analyzing the setup...*",
-    "🗡️ *Mini Moto is reading the Five Rings...*",
-    "⚔️ *Musashi is waiting in the high grass...*",
-    "🗡️ *Sashi is balancing sword and spirit...*",
+    "🟣 *Nova Prime is aligning the swarm...*",
+    "✨ *Nova is checking the risk rails...*",
+    "🧠 *Nova Core is weighing the specialist views...*",
+    "📡 *Nova Sentinel is scanning the market backdrop...*",
+    "🛰️ *Nova is reading the charts and news...*",
+    "💡 *Nova is turning the numbers into a clear answer...*",
+    "🟣 *Nova Prime is merging the team's notes...*",
+    "✨ *Nova is checking today's trades and lessons...*",
+    "🧠 *Nova Mind is connecting the dots...*",
+    "📡 *Nova is verifying sources and facts...*",
+    "🛰️ *Nova is preparing a short, direct reply...*",
+    "💡 *Nova is balancing reward against risk...*",
 ]
 
 MAX_CORE_PROFILE = 15
@@ -60,7 +60,7 @@ def _default_memory() -> Dict[str, Any]:
     return {
         "core_profile": [
             "User runs the vmonkii/tlbot Telegram trading bot deployed on Render.",
-            "User wants one unified advisor, Musashi: master strategist and disciplined ronin with sharp analytical intelligence.",
+            "User wants one unified advisor, Nova Prime: sharp strategist with a team of specialist agents and honest risk focus.",
             "User timezone is America/Phoenix (MST, UTC-7).",
             "Never trigger /live or /allout automatically; /run activates trading.",
         ],
@@ -273,13 +273,13 @@ def format_clean_brain_report() -> str:
     mem = load_memory()
 
     lines: List[str] = [
-        "🧠 *MUSASHI — CLEAN BRAIN OVERVIEW*",
+        "🧠 *NOVA — CLEAN BRAIN OVERVIEW*",
         "",
         "*1. What Each Brain Module Does*",
         "• *Brain Ledger:* Logs every closed trade, R-multiple, and PnL.",
         "• *Bandit / Arm Selector:* Weights setups that win and throttles cold setups.",
         "• *Session Tracker:* Tracks performance across Asia, London, and NY hours.",
-        "• *Musashi Memory:* Locks core identity/rules & auto-prunes stale notes.",
+        "• *Nova Prime Memory:* Locks core identity/rules & auto-prunes stale notes.",
         "",
     ]
 
@@ -409,7 +409,7 @@ def build_daily_reset_review() -> str:
 
     if not sample:
         return (
-            "🗡️ *Musashi — Daily Market Reset Journal (22:05 UTC)*\n"
+            "🗡️ *Nova Prime — Daily Market Reset Journal (22:05 UTC)*\n"
             "No trades recorded yet for this cycle. Blade stays sharp and ready."
         )
 
@@ -429,7 +429,7 @@ def build_daily_reset_review() -> str:
     best = max(setup_r.items(), key=lambda x: x[1]) if setup_r else ("None", 0.0)
     worst = min(setup_r.items(), key=lambda x: x[1]) if setup_r else ("None", 0.0)
     return (
-        f"🗡️ *Musashi — Daily Reset Review ({label})*\n"
+        f"🗡️ *Nova Prime — Daily Reset Review ({label})*\n"
         f"• *Overview:* `{len(sample)}` trades (`{wins}W / {losses}L`) | Net `{net_r:+.2f}R`\n"
         f"• *Strongest Setup:* `{best[0]}` (`{best[1]:+.2f}R`)\n"
         f"• *Weakest Setup:* `{worst[0]}` (`{worst[1]:+.2f}R`)\n"
@@ -437,9 +437,9 @@ def build_daily_reset_review() -> str:
     )
 
 def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", available_cmds: str = "", **kwargs):
-    try:  # merged Musashi brain; legacy path below is only an exception fallback
+    try:  # merged Nova Prime brain; legacy path below is only an exception fallback
         from bot import ultron as _ultron
-        if True:  # one shared brain: Musashi strategy and advisor
+        if True:  # one shared brain: Nova Prime strategy and advisor
             return _ultron.ask(question, extra_context=extra_context, chat_history=chat_history,
                                available_cmds=available_cmds)
     except Exception:
@@ -462,7 +462,7 @@ def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", a
     notes_str = "\n".join(f"- {_item_txt(n)}" for n in mem.get("notes", [])) or "- (none yet)"
 
     system_prompt = (
-        "You are Musashi, a sharp, disciplined samurai trading advisor inside a Telegram trading bot. "
+        "You are Nova Prime, a sharp, disciplined samurai trading advisor inside a Telegram trading bot. "
         "Keep answers concise, practical, and tailored to the user. "
         "If the user reveals lasting facts about who they are, their trading rules, schedule, or preferences, "
         'append a tag at the very end in the format: <MEMORY_LEARN imp="3" core="false">fact</MEMORY_LEARN> '
@@ -488,7 +488,7 @@ def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", a
 
     if not raw_reply:
         clean_err = _re.sub(r"[*_`\[\]]", "", err_detail)
-        return f"⚔️ *Musashi hit a temporary API block:* `{clean_err}`", []
+        return f"⚔️ *Nova Prime hit a temporary API block:* `{clean_err}`", []
 
     saver = globals().get("record_learning") or globals().get("update_memory")
     for m in _re.finditer(r'<MEMORY_LEARN\s+imp="(\d+)"\s+core="(true|false)">(.*?)</MEMORY_LEARN>', raw_reply, flags=_re.DOTALL | _re.IGNORECASE):
@@ -602,7 +602,7 @@ def propose_github_fix(instruction: str, file_path: str = "", chat_history: str 
     numbered = "\n".join(f"{i+1}: {line}" for i, line in enumerate(orig_lines))
 
     sys_p = (
-        "You are Musashi, an expert Python engineer maintaining a Telegram trading bot. "
+        "You are Nova Prime, an expert Python engineer maintaining a Telegram trading bot. "
         "The user may write casually with typos, shorthand, or incomplete sentences—use RECENT CHAT HISTORY to understand their exact goal. "
         "Note: Telegram bots cannot pull new image files from the user's local PC; if they ask to change when a photo/GIF shows, modify the existing samurai.gif sending logic in code. "
         "Return ONLY valid JSON with exact keys: "
@@ -660,7 +660,7 @@ def commit_github_fix(patch: dict) -> str:
             f"/repos/{repo}/contents/{file_path}",
             method="PUT",
             payload={
-                "message": f"Musashi self-patch: {patch['summary'][:72]}",
+                "message": f"Nova Prime self-patch: {patch['summary'][:72]}",
                 "content": b64_content,
                 "sha": patch["sha"],
             },

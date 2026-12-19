@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#05060b">
-<title>MUSASHI // RONIN TRINITY MAINFRAME</title>
+<title>NOVA // PRIME MAINFRAME</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23070912' stroke='%23ff2e4d' stroke-width='3'/%3E%3Cpath d='M18 38c10-3 18-12 24-24M20 46c10-3 19-13 26-27' stroke='%23f5c26b' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
 :root{
@@ -327,6 +327,69 @@ footer{position:relative;z-index:2;text-align:center;color:var(--dim);font-size:
   .w-stats{grid-template-columns:repeat(2,1fr)}
   .sec-head h2{font-size:18px}
 }
+/* ---------- NOVA PRIME THEME ---------- */
+:root{--nova:#9b8cff;--nova2:#c9bcff;--nova-glow:rgba(155,140,255,.35)}
+body{
+  background:
+    radial-gradient(1100px 620px at 12% -8%, rgba(124,92,255,.22), transparent 62%),
+    radial-gradient(900px 620px at 92% 8%, rgba(45,226,255,.14), transparent 60%),
+    radial-gradient(900px 700px at 50% 110%, rgba(226,140,255,.10), transparent 60%),
+    linear-gradient(180deg,#05060d 0%,#090a18 45%,#05060d 100%);
+}
+::selection{background:rgba(155,140,255,.38);color:#fff}
+::-webkit-scrollbar-thumb:hover{background:rgba(155,140,255,.5);background-clip:padding-box}
+.login-card{border-color:rgba(155,140,255,.36);background:linear-gradient(165deg,rgba(20,16,40,.94),rgba(8,10,20,.96));box-shadow:0 30px 80px rgba(0,0,0,.6),0 0 70px rgba(124,92,255,.2)}
+.login-card .logo,.brand .mark{filter:drop-shadow(0 0 14px rgba(155,140,255,.55))}
+.login-card h1{background:linear-gradient(90deg,var(--cyan),var(--nova2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.brand-name{background:linear-gradient(90deg,#fff 0%,#bff6ff 38%,var(--nova2) 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
+.icon-btn:hover{color:#fff;border-color:rgba(155,140,255,.55);background:rgba(155,140,255,.14)}
+nav.nav a.active{color:#fff;border-color:rgba(155,140,255,.5);background:linear-gradient(180deg,rgba(155,140,255,.22),rgba(155,140,255,.07));box-shadow:0 0 18px rgba(155,140,255,.16)}
+nav.nav a:hover{border-color:rgba(155,140,255,.2)}
+.eyebrow{color:var(--nova2)}
+.eyebrow::before{background:linear-gradient(90deg,var(--nova),var(--cyan))}
+.card{background:linear-gradient(160deg,rgba(22,22,50,.8),rgba(9,11,24,.76))}
+.card.lift:hover{border-color:rgba(155,140,255,.38)}
+.card h3{color:var(--nova2)}
+.kpi .ibadge{background:rgba(155,140,255,.13);color:var(--nova2);border-color:rgba(155,140,255,.26)}
+.msg.a{background:linear-gradient(160deg,rgba(124,92,255,.2),rgba(16,15,34,.78));border-color:rgba(155,140,255,.32);color:#f0edff}
+.msg.u{background:linear-gradient(160deg,rgba(45,226,255,.14),rgba(45,226,255,.06));border-color:rgba(45,226,255,.28);color:#dcf8ff}
+.quick:hover{color:#fff;border-color:rgba(155,140,255,.5);background:rgba(155,140,255,.12)}
+.pill.live{border-color:rgba(45,226,255,.38);color:var(--cyan);background:rgba(45,226,255,.08)}
+.pill.live .dot{background:var(--cyan);box-shadow:0 0 0 0 rgba(45,226,255,.6);animation:pulse 1.8s infinite}
+.pill.live b{color:#e2fbff}
+.btn{background:linear-gradient(135deg,#7c5cff,#2de2ff);border:none;color:#05060d;font-weight:700}
+#toast{border-color:rgba(155,140,255,.45);background:rgba(16,14,32,.95);color:#ece7ff}
+.tk b{color:var(--txt)}
+/* nova panel */
+.nova-log{min-height:150px;max-height:360px;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:4px 2px;margin:12px 0}
+.nova-log .msg{max-width:92%}
+.nova-kpi small{display:block;font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);margin-bottom:4px}
+.nova-kpi b{font-family:var(--mono);font-size:18px;display:block}
+.nova-today-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
+.nova-today-stats div{padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.025)}
+.nova-today-stats small{display:block;font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+.nova-today-stats b{font-family:var(--mono);font-size:14px}
+.nova-list{margin:8px 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted)}
+.nova-list li{padding:6px 9px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.025)}
+.nova-verdict{font-size:13px;font-weight:600;margin:6px 0 2px}
+.neuron-legend{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.dotc{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px}
+#neuron-canvas{width:100%;height:390px;display:block;border-radius:14px;border:1px solid var(--line);background:radial-gradient(circle at 50% 48%, rgba(124,92,255,.16), rgba(5,6,13,.5) 72%)}
+.news-list{display:flex;flex-direction:column;gap:7px;max-height:390px;overflow:auto;padding-right:2px}
+.news-list a{color:var(--txt);text-decoration:none;font-size:12.5px;line-height:1.4}
+.news-list a:hover{color:var(--nova2);text-decoration:underline}
+.news-item{padding:7px 9px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.025)}
+.news-item small{display:block;color:var(--dim);font-size:10px;margin-top:2px;letter-spacing:.06em;text-transform:uppercase}
+.team-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.team-tab.active{color:#fff;border-color:rgba(155,140,255,.55);background:rgba(155,140,255,.18)}
+.agent-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.agent-card{padding:11px 12px;border-radius:12px;border:1px solid var(--line);border-left:3px solid var(--nova);background:rgba(255,255,255,.025)}
+.agent-card b{display:block;font-size:12.5px;font-weight:600}
+.agent-card small{display:block;color:var(--dim);font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;margin:2px 0 5px}
+.agent-card p{margin:0;color:var(--muted);font-size:11.5px;line-height:1.45}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.pchip{display:inline-flex;align-items:center;font-size:10.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--muted)}
+@media(max-width:720px){.nova-today-stats{grid-template-columns:repeat(2,1fr)}#neuron-canvas{height:320px}}
 @media(prefers-reduced-motion:reduce){
   *{animation-duration:.001s!important;transition-duration:.001s!important}
   canvas#bg{display:none}
@@ -337,14 +400,14 @@ footer{position:relative;z-index:2;text-align:center;color:var(--dim);font-size:
 <body>
 <canvas id="bg" aria-hidden="true"></canvas>
 
-<div id="login-overlay" role="dialog" aria-modal="true" aria-label="Mainframe login">
+<div id="login-overlay" role="dialog" aria-modal="true" aria-label="Nova Mainframe login">
   <div class="login-card">
-    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="lg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f5c26b"/><stop offset="1" stop-color="#ff2e4d"/></linearGradient></defs>
+    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="lg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2de2ff"/><stop offset="1" stop-color="#9b8cff"/></linearGradient></defs>
       <circle cx="32" cy="32" r="29" fill="#070912" stroke="url(#lg1)" stroke-width="2.5"/>
       <path d="M15 40c11-4 20-14 27-28M18 49c11-4 21-15 29-30" stroke="url(#lg1)" stroke-width="3" fill="none" stroke-linecap="round"/>
       <circle cx="32" cy="32" r="3.2" fill="#ff2e4d"/></svg>
-    <h1>MUSASHI</h1>
-    <p>RONIN TRINITY MAINFRAME<br>Open from the Telegram <b>Open Mainframe</b> button, or enter the password.</p>
+    <h1>NOVA</h1>
+    <p>NOVA PRIME MAINFRAME<br>Open from the Telegram <b>Open Mainframe</b> button, or enter the password.</p>
     <input class="t" id="login-pass" type="password" placeholder="Mainframe password" autocomplete="current-password">
     <button class="btn" id="login-btn" style="width:100%">ENTER MAINFRAME</button>
     <div id="login-err" role="alert"></div>
@@ -354,14 +417,14 @@ footer{position:relative;z-index:2;text-align:center;color:var(--dim);font-size:
 <header class="topbar">
   <div class="brand">
     <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
-      <defs><linearGradient id="lg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f5c26b"/><stop offset="1" stop-color="#ff2e4d"/></linearGradient></defs>
+      <defs><linearGradient id="lg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2de2ff"/><stop offset="1" stop-color="#9b8cff"/></linearGradient></defs>
       <circle cx="32" cy="32" r="29" fill="#070912" stroke="url(#lg2)" stroke-width="2.5"/>
       <path d="M15 40c11-4 20-14 27-28M18 49c11-4 21-15 29-30" stroke="url(#lg2)" stroke-width="3" fill="none" stroke-linecap="round"/>
       <circle cx="32" cy="32" r="3.2" fill="#ff2e4d"/>
     </svg>
     <div>
-      <div class="brand-name">MUSASHI</div>
-      <div class="brand-sub">Ronin Trinity // Mainframe</div>
+      <div class="brand-name">NOVA</div>
+      <div class="brand-sub">Nova Prime // Mainframe</div>
     </div>
   </div>
   <div class="top-meta">
@@ -379,18 +442,78 @@ footer{position:relative;z-index:2;text-align:center;color:var(--dim);font-size:
 <div class="ticker-wrap" aria-hidden="true"><div class="ticker-track" id="ticker"><span class="tk">SYSTEM BOOT…</span></div></div>
 
 <nav class="nav" aria-label="Sections">
-  <a href="#overview" class="active">Overview</a>
+  <a href="#nova" class="active">Nova</a>
+  <a href="#overview">Overview</a>
   <a href="#markets">Markets</a>
   <a href="#strategies">Strategies</a>
   <a href="/mf/desk">Quant Desk</a>
   <a href="#ai">AI Models</a>
   <a href="#brain">Brain</a>
   <a href="#risk">Risk</a>
+  <a href="#agents">Agents</a>
   <a href="#freebuff">Freebuff</a>
   <a href="#chat">Chat</a>
 </nav>
 
 <main>
+  <!-- NOVA PRIME -->
+  <section id="nova">
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">Nova Prime</div>
+        <h2>Nova Command Deck</h2>
+        <div class="sub" id="nova-sub">Main AI assistant · 91 agents in 9 teams · today's trade breakdown, world-news ideas and neuron map.</div>
+      </div>
+      <div class="sec-side">
+        <span class="pill" id="nova-status-pill"><i class="dot"></i><b id="nova-status-text">NOVA —</b></span>
+        <span class="pill" id="nova-model-pill"><b id="nova-model-text">MODEL —</b></span>
+      </div>
+    </div>
+    <div class="kpis" id="nova-kpis">
+      <div class="card nova-kpi"><small>Nova agents</small><b id="nova-kpi-agents">—</b><span class="hint">9 teams, picked per task</span></div>
+      <div class="card nova-kpi"><small>Active AI provider</small><b id="nova-kpi-provider">—</b><span class="hint" id="nova-kpi-provider-sub">Nova → FCC → cloud keys</span></div>
+      <div class="card nova-kpi"><small>Models known</small><b id="nova-kpi-models">—</b><span class="hint">bridges, providers and fallbacks</span></div>
+      <div class="card nova-kpi"><small>Freebuff login</small><b id="nova-kpi-freebuff">—</b><span class="hint">coding fallback without re-login</span></div>
+    </div>
+    <div class="cols">
+      <div class="card lift">
+        <h3>🧠 Ask Nova — Swarm Council <span class="right" id="nova-ask-meta">agents merge into one answer</span></h3>
+        <div class="quick-chips" id="nova-actions">
+          <button class="quick" data-nova-act="today">📊 Today's breakdown</button>
+          <button class="quick" data-nova-act="ideas">💡 Ideas from world news</button>
+          <button class="quick" data-nova-act="news">📰 Latest news</button>
+          <button class="quick" data-nova-act="swarm" data-nova-q="Review today's trades, my risk rails, strategy edge and the bot setup. What worked, what failed and what are the top fixes?">⚡ Full swarm review</button>
+          <button class="quick" data-nova-act="agents">🧠 Show agents</button>
+        </div>
+        <div id="nova-log" class="nova-log"><div class="empty">Ask Nova anything, or tap a quick action. Swarm mode picks the matching agents, runs three lenses in parallel, then merges one answer. Research only, not financial advice.</div></div>
+        <div class="chat-input-row">
+          <input class="t" id="nova-input" placeholder="Ask Nova… e.g. what should I research from today's news?" autocomplete="off">
+          <button class="btn" id="nova-send" data-nova-act="swarm">SWARM</button>
+        </div>
+      </div>
+      <div class="card lift">
+        <h3>📊 Today's Trade Breakdown <span class="right" id="nova-today-date"></span></h3>
+        <div id="nova-today-body"><div class="empty">Loading today's closed trades…</div></div>
+      </div>
+    </div>
+    <div class="cols" style="margin-top:16px">
+      <div class="card lift">
+        <h3>Neuron Map <span class="right" id="neuron-meta">91 agents · 9 teams</span></h3>
+        <canvas id="neuron-canvas" height="390" aria-label="Nova neuron map"></canvas>
+        <div id="neuron-legend" class="neuron-legend"></div>
+      </div>
+      <div class="card lift">
+        <h3>📰 World News Watchlist <span class="right">cached 10 min</span></h3>
+        <div id="nova-news-list" class="news-list"><div class="empty">Loading headlines…</div></div>
+        <div class="sub" style="margin-top:8px">Research only, not financial advice. Tap “Ideas from world news” for a watchlist.</div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h3>Nova Stack &amp; Fallbacks <span class="right">Nova → FCC → cloud → Freebuff</span></h3>
+      <div id="nova-stack" class="chips"><span class="pchip">loading…</span></div>
+    </div>
+  </section>
+
   <!-- OVERVIEW -->
   <section id="overview">
     <div class="sec-head">
@@ -575,6 +698,20 @@ footer{position:relative;z-index:2;text-align:center;color:var(--dim);font-size:
     </div>
   </section>
 
+  <!-- AGENTS -->
+  <section id="agents">
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">Nova Swarm</div>
+        <h2>Agent Roster</h2>
+        <div class="sub" id="agents-sub">91 lightweight agents in 9 teams. Nova picks the matching ones for each task and merges their work.</div>
+      </div>
+      <div class="sec-side"><span class="pill"><b id="agents-count">—</b></span></div>
+    </div>
+    <div class="team-tabs" id="agent-teams"></div>
+    <div class="agent-grid" id="agent-grid"><div class="card"><div class="skeleton" style="width:60%;height:12px;margin-bottom:8px"></div><div class="skeleton" style="width:90%;height:12px"></div></div></div>
+  </section>
+
   <!-- FREEBUFF -->
   <section id="freebuff">
     <div class="sec-head">
@@ -596,9 +733,9 @@ footer{position:relative;z-index:2;text-align:center;color:var(--dim);font-size:
   <section id="chat">
     <div class="sec-head">
       <div>
-        <div class="eyebrow">Musashi</div>
-        <h2>Talk to the Mainframe</h2>
-        <div class="sub">Full live context: book, risk, brain, models. Suggestions are run in Telegram.</div>
+        <div class="eyebrow">Nova Prime</div>
+        <h2>Talk to Nova</h2>
+        <div class="sub">Main AI assistant with live context: book, risk, brain, models. For a full parallel swarm, use the Nova panel above.</div>
       </div>
     </div>
     <div class="card lift chat-shell">
@@ -609,10 +746,11 @@ footer{position:relative;z-index:2;text-align:center;color:var(--dim);font-size:
         <button class="quick" data-q="Review my last trades and tell me what to fix.">Review trades</button>
         <button class="quick" data-q="Which setups and sessions have the best edge?">Best edge</button>
         <button class="quick" data-q="Explain the Code of Honor rules in simple words.">Code of Honor</button>
+        <button class="quick" data-q="What should I look into from today's world news? Research only, not financial advice.">News ideas</button>
       </div>
       <div class="chat-input-row">
         <button class="icon-btn" id="chat-mic" title="Voice input" aria-label="Voice input"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg></button>
-        <input class="t" id="chat-input" placeholder="Ask Musashi about your book, risk or setups…" autocomplete="off">
+        <input class="t" id="chat-input" placeholder="Ask Nova about your book, risk, news or setups…" autocomplete="off">
         <button class="icon-btn" id="chat-voice" title="Speak replies" aria-label="Speak replies"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg></button>
         <button class="btn" id="chat-send">SEND <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></svg></button>
       </div>
@@ -621,7 +759,7 @@ footer{position:relative;z-index:2;text-align:center;color:var(--dim);font-size:
 </main>
 
 <footer>
-  <div>MUSASHI // RONIN TRINITY MAINFRAME · <span id="footer-mode">—</span> · <span id="footer-updated">—</span></div>
+  <div>NOVA // PRIME MAINFRAME · <span id="footer-mode">—</span> · <span id="footer-updated">—</span></div>
 </footer>
 <div id="toast" role="status"></div>
 
@@ -695,8 +833,11 @@ const HONOR_RULES = [
   ['lock','Daily loss + daily target stop · no averaging losers']
 ];
 
-let S = null, M = null, B = null, BT = null, MK = null, FB = null, RK = null, DK = null;
+let S = null, M = null, B = null, BT = null, MK = null, FB = null, RK = null, DK = null, NV = null;
 let chatHistory = [];
+let novaBusy = false;
+let agentFilter = '';
+let novaFetchedAt = 0;
 let voiceOn = false;
 let pollTimer = null;
 let refreshing = false;
@@ -1410,6 +1551,8 @@ async function refreshAll(force){
   const btn = $('#btn-refresh');
   if (btn) btn.classList.add('spin');
   try {
+    // Nova panel: 34 KB static roster/neuron graph, so load it on first view and every ~25s (or on force).
+    const wantNova = !!force || !NV || (Date.now() - novaFetchedAt > 25000);
     const results = await Promise.allSettled([
       api('/mf/api/state'),
       api('/mf/api/models'),
@@ -1417,7 +1560,8 @@ async function refreshAll(force){
       api('/mf/api/backtest'),
       api('/mf/api/market'),
       api('/mf/api/freebuff'),
-      api('/mf/api/desk')
+      api('/mf/api/desk'),
+      wantNova ? api('/mf/api/nova').then(v => { novaFetchedAt = Date.now(); return v; }) : Promise.resolve(null)
     ]);
     let any = false;
     const handle = (idx, fn) => {
@@ -1431,6 +1575,7 @@ async function refreshAll(force){
     handle(4, v => { MK = v; });
     handle(5, v => { FB = v; });
     handle(6, v => { DK = v; });
+    handle(7, v => { if (v) NV = v; });
     if (S) {
       RK = S.risk || RK;
       if (M) renderHeader(); else renderHeader();
@@ -1444,6 +1589,8 @@ async function refreshAll(force){
       renderBrain();
       renderRisk();
       renderFreebuff();
+      renderNova();
+      renderAgents(agentFilter);
     }
     if (MK) renderMarkets();
     if (DK && !(S)) renderDesk();
@@ -1528,6 +1675,247 @@ async function sendChat(){
   } finally {
     if (btn) btn.disabled = false;
   }
+}
+
+/* ---------- nova prime ---------- */
+function addNovaMsg(text, role, meta){
+  const log = $('#nova-log');
+  if (!log) return null;
+  if (log.dataset.started !== '1') { log.innerHTML = ''; log.dataset.started = '1'; }
+  const d = document.createElement('div');
+  d.className = 'msg ' + role;
+  d.textContent = text;
+  if (meta && meta.length) {
+    const m = document.createElement('div');
+    m.className = 'meta';
+    meta.forEach(x => { const s = document.createElement('span'); s.className = 'pchip'; s.textContent = x; m.appendChild(s); });
+    d.appendChild(m);
+  }
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+  return d;
+}
+
+async function novaAsk(question, mode){
+  if (novaBusy) { toast('Nova is still thinking…'); return; }
+  question = String(question || '').trim();
+  mode = String(mode || 'auto').toLowerCase();
+  const label = mode === 'news' ? 'Latest market headlines' : (mode === 'ideas' ? ('Research: ' + (question || 'world news watchlist')) : (mode === 'review' ? 'Today\'s trade review' : (mode === 'agents' ? 'Show Nova\'s agents' : (question || 'Run swarm'))));
+  addNovaMsg(label, 'u');
+  const wait = addNovaMsg('Nova is thinking' + (mode === 'swarm' ? ' with the swarm' : '') + '…', 'a');
+  if (wait) wait.classList.add('typing');
+  novaBusy = true;
+  try {
+    const res = await api('/mf/api/nova/ask', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({message: question, mode: mode})});
+    if (wait) {
+      wait.classList.remove('typing');
+      wait.textContent = (res && res.reply) || '(no reply)';
+      const meta = [];
+      if (res && res.count) meta.push(res.count + ' agents');
+      if (res && res.mode) meta.push('mode: ' + res.mode);
+      if (res && res.model) meta.push('model: ' + res.model);
+      if (res && res.fallback) meta.push('headlines fallback');
+      if (meta.length) {
+        const m = document.createElement('div');
+        m.className = 'meta';
+        meta.forEach(x => { const s = document.createElement('span'); s.className = 'pchip'; s.textContent = x; m.appendChild(s); });
+        wait.appendChild(m);
+      }
+    }
+    refreshAll(true);
+  } catch (e) {
+    if (wait) { wait.classList.remove('typing'); wait.textContent = 'Nova could not answer: ' + (e && e.message ? e.message : 'error'); }
+  } finally { novaBusy = false; }
+}
+
+function drawNeuron(){
+  const cv = $('#neuron-canvas');
+  const d = NV && NV.neuron;
+  if (!cv || !d) return;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = Math.max(280, cv.clientWidth || 640), H = cv.clientHeight || 390;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const nodes = Array.isArray(d.nodes) ? d.nodes : [];
+  const links = Array.isArray(d.links) ? d.links : [];
+  const teams = nodes.filter(n => n.kind === 'team');
+  const agents = nodes.filter(n => n.kind === 'agent');
+  const models = nodes.filter(n => n.kind === 'model');
+  const cx = W / 2, cy = H / 2;
+  const R = Math.min(W, H);
+  const pos = { nova: {x: cx, y: cy} };
+  teams.forEach((n, i) => {
+    const a = -Math.PI / 2 + i * Math.PI * 2 / Math.max(1, teams.length);
+    pos[n.id] = {x: cx + Math.cos(a) * R * 0.2, y: cy + Math.sin(a) * R * 0.2, n: n};
+  });
+  const byTeam = {};
+  agents.forEach(n => { const k = n.team || 'x'; if (!byTeam[k]) byTeam[k] = []; byTeam[k].push(n); });
+  Object.keys(byTeam).forEach(tid => {
+    const anchor = pos['team:' + tid];
+    const base = anchor ? Math.atan2(anchor.y - cy, anchor.x - cx) : 0;
+    const arr = byTeam[tid];
+    const spread = Math.min(1.05, 0.2 * arr.length);
+    arr.forEach((n, i) => {
+      const a = base + (arr.length === 1 ? 0 : ((i / (arr.length - 1)) - 0.5) * spread);
+      const rr = R * 0.4 + (i % 3) * 6;
+      pos[n.id] = {x: cx + Math.cos(a) * rr, y: cy + Math.sin(a) * rr, n: n};
+    });
+  });
+  models.forEach((n, i) => {
+    pos[n.id] = {x: W * (i + 1) / (models.length + 1), y: H - 28, n: n};
+  });
+  links.forEach(l => {
+    const a = pos[l.source], b = pos[l.target];
+    if (!a || !b) return;
+    ctx.strokeStyle = 'rgba(155,140,255,.15)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  });
+  nodes.forEach(n => {
+    const p = pos[n.id];
+    if (!p) return;
+    ctx.save();
+    if (n.kind === 'core') {
+      const gr = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, 46);
+      gr.addColorStop(0, 'rgba(45,226,255,.55)');
+      gr.addColorStop(0.45, 'rgba(124,92,255,.28)');
+      gr.addColorStop(1, 'rgba(124,92,255,0)');
+      ctx.fillStyle = gr;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 46, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#c9bcff';
+      ctx.beginPath(); ctx.arc(p.x, p.y, 15, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#05060d';
+      ctx.font = '700 8px ui-monospace,monospace';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('NOVA', p.x, p.y + 0.5);
+    } else if (n.kind === 'team') {
+      ctx.fillStyle = n.color || '#2de2ff';
+      ctx.beginPath(); ctx.arc(p.x, p.y, 6.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#dfe6ff';
+      ctx.font = '600 10px ui-sans-serif,system-ui,sans-serif';
+      ctx.textAlign = 'center';
+      const ti = teams.findIndex(t => t.id === n.id);
+      if (p.y > cy + R * 0.18 && ti % 2 === 1) {
+        ctx.textBaseline = 'top';
+        ctx.fillText(String(n.label || ''), p.x, p.y + 10);
+      } else {
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(String(n.label || ''), p.x, p.y - 9);
+      }
+    } else if (n.kind === 'model') {
+      ctx.fillStyle = n.ready ? '#2ee6a8' : '#5b6787';
+      ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = n.ready ? '#bff5e3' : '#7c88a8';
+      ctx.font = '9px ui-monospace,monospace';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.fillText(String(n.label || '').replace(/_/g, ' ').slice(0, 15), p.x, p.y + 7);
+    } else {
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = n.color || '#2de2ff';
+      ctx.beginPath(); ctx.arc(p.x, p.y, 2.4, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  });
+  const meta = $('#neuron-meta');
+  if (meta) meta.textContent = agents.length + ' agents · ' + teams.length + ' teams · ' + models.length + ' providers';
+  const lg = $('#neuron-legend');
+  if (lg) {
+    lg.innerHTML = teams.map(t => '<span class="pchip"><i class="dotc" style="background:' + esc(t.color || '#2de2ff') + '"></i>' + esc(t.label || '') + ' (' + (Number(t.count) || 0) + ')</span>').join('') +
+      models.map(m => '<span class="pchip">' + esc(m.label || '') + (m.ready ? ' ✓' : ' —') + '</span>').join('');
+  }
+}
+
+function renderNova(){
+  const st = (NV && NV.status) || (S && S.nova) || {};
+  const mode = String(st.mode || 'offline');
+  const stTxt = $('#nova-status-text'), stPill = $('#nova-status-pill');
+  if (stTxt) stTxt.textContent = mode === 'nova' ? 'NOVA ONLINE' : (mode === 'offline' ? 'OFFLINE' : (mode === 'fallback' ? 'FALLBACK MODE' : 'NOVA READY'));
+  if (stPill) stPill.className = 'pill ' + (mode === 'nova' ? 'live' : (mode === 'offline' ? 'warn' : ''));
+  const mt = $('#nova-model-text');
+  if (mt) mt.textContent = 'MODEL ' + (st.last_model || st.model || '—');
+  const aEl = $('#nova-kpi-agents');
+  if (aEl) aEl.textContent = (st.agents || (NV && NV.roster && NV.roster.count) || '—') + ' / ' + (st.teams || 9);
+  const pEl = $('#nova-kpi-provider');
+  if (pEl) pEl.textContent = mode === 'nova' ? 'Nova bridge' : (Array.isArray(st.providers) && st.providers.length ? st.providers[0] : 'none');
+  const ps = $('#nova-kpi-provider-sub');
+  if (ps) ps.textContent = (Array.isArray(st.providers) && st.providers.length) ? ('ready: ' + st.providers.join(', ')) : 'Nova → FCC → cloud keys';
+  const mEl = $('#nova-kpi-models');
+  if (mEl) mEl.textContent = st.model_count !== undefined ? String(st.model_count) : '—';
+  const fEl = $('#nova-kpi-freebuff');
+  if (fEl) fEl.textContent = st.freebuff_login ? 'saved ✓' : 'not saved';
+  const t = (NV && NV.today) || (S && S.today_breakdown) || {};
+  const tDate = $('#nova-today-date');
+  if (tDate) tDate.textContent = t.date ? (t.date + ' UTC') : '';
+  const tb = $('#nova-today-body');
+  if (tb) {
+    if (t.available) {
+      const netCls = Number(t.net) > 0 ? 'pos' : (Number(t.net) < 0 ? 'neg' : '');
+      const worked = Array.isArray(t.worked) ? t.worked : [];
+      const improve = Array.isArray(t.improve) ? t.improve : [];
+      const modes = Array.isArray(t.by_mode) ? t.by_mode : [];
+      const syms = Array.isArray(t.by_symbol) ? t.by_symbol : [];
+      tb.innerHTML =
+        '<div class="nova-verdict ' + netCls + '">' + esc(t.verdict || '') + '</div>' +
+        '<div class="nova-today-stats">' +
+          '<div><small>Trades</small><b>' + num(t.trades, 0) + '</b></div>' +
+          '<div><small>Win rate</small><b>' + num(t.win_rate, 1) + '%</b></div>' +
+          '<div><small>Net</small><b class="' + netCls + '">' + signedMoney(t.net) + '</b></div>' +
+          '<div><small>Wins / Losses</small><b>' + num(t.wins, 0) + ' / ' + num(t.losses, 0) + '</b></div>' +
+          '<div><small>Fees</small><b>' + money(t.fees) + '</b></div>' +
+          '<div><small>Profit factor</small><b>' + (t.profit_factor === null || t.profit_factor === undefined ? '—' : num(t.profit_factor, 2)) + '</b></div>' +
+        '</div>' +
+        (modes.length ? '<div class="bar-row"><span>By setup</span><b>' + modes.map(m => esc(m.name) + ' ' + num(m.trades, 0) + 't ' + signedMoney(m.net)).join(' · ') + '</b></div>' : '') +
+        (syms.length ? '<div class="bar-row"><span>By market</span><b>' + syms.map(m => esc(m.name) + ' ' + num(m.trades, 0) + 't ' + signedMoney(m.net)).join(' · ') + '</b></div>' : '') +
+        '<h3 style="margin-top:14px">✅ What worked</h3><ul class="nova-list">' + (worked.length ? worked.map(x => '<li>' + esc(x) + '</li>').join('') : '<li>No closed trades yet today.</li>') + '</ul>' +
+        '<h3>🛠 What to improve</h3><ul class="nova-list">' + (improve.length ? improve.map(x => '<li>' + esc(x) + '</li>').join('') : '<li>Nothing flagged.</li>') + '</ul>' +
+        ((Array.isArray(t.lessons) && t.lessons.length) ? '<div class="sub">📚 Lessons: ' + t.lessons.map(x => esc(String(x))).join(' | ') + '</div>' : '');
+    } else {
+      const why = t.reason || 'Telegram account not linked yet. Open the bot in Telegram (/start) and link it.';
+      tb.innerHTML = '<div class="empty">' + esc(why) + '</div>' + (Array.isArray(t.improve) && t.improve.length ? '<ul class="nova-list">' + t.improve.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '');
+    }
+  }
+  const nl = $('#nova-news-list');
+  if (nl) {
+    const items = (NV && NV.news && Array.isArray(NV.news.items)) ? NV.news.items : [];
+    nl.innerHTML = items.length ? items.map(it => '<div class="news-item"><a href="' + esc(it.url || '#') + '" target="_blank" rel="noopener">' + esc(it.title || '') + '</a><small>' + esc(it.source || '') + '</small></div>').join('')
+      : '<div class="empty">No headlines right now. The news feeds are offline or slow; try again soon.</div>';
+  }
+  const stack = $('#nova-stack');
+  if (stack) {
+    const chips = [];
+    chips.push('<span class="pchip">Bridge: ' + (st.configured ? (st.online ? 'online' : 'configured, not answering') : 'not set') + '</span>');
+    (Array.isArray(st.providers) && st.providers.length ? st.providers : []).forEach(p => chips.push('<span class="pchip">ready: ' + esc(p) + '</span>'));
+    (Array.isArray(st.fallbacks) ? st.fallbacks : []).forEach(p => chips.push('<span class="pchip">fallback: ' + esc(p) + '</span>'));
+    chips.push('<span class="pchip">Freebuff login: ' + (st.freebuff_login ? 'saved ✓' : 'not saved') + '</span>');
+    stack.innerHTML = chips.join('');
+  }
+  drawNeuron();
+}
+
+function renderAgents(team){
+  const r = (NV && NV.roster) || {teams: [], count: 0};
+  const teams = Array.isArray(r.teams) ? r.teams : [];
+  const tabs = $('#agent-teams');
+  const active = team || '';
+  if (tabs) {
+    tabs.innerHTML = '<button class="quick team-tab' + (!active ? ' active' : '') + '" data-team="">All (' + (Number(r.count) || 0) + ')</button>' +
+      teams.map(t => '<button class="quick team-tab' + (active === t.id ? ' active' : '') + '" data-team="' + esc(t.id) + '">' + esc(t.name) + ' (' + (Number(t.count) || 0) + ')</button>').join('');
+  }
+  const list = [];
+  teams.forEach(t => { if (!active || active === t.id) (Array.isArray(t.agents) ? t.agents : []).forEach(a => list.push({a: a, t: t})); });
+  const grid = $('#agent-grid');
+  if (grid) {
+    grid.innerHTML = list.length ? list.map(x =>
+      '<div class="agent-card" style="border-left-color:' + esc(x.t.color || '#9b8cff') + '"><b>' + esc(x.a.title || x.a.id || '') + '</b><small>' + esc(x.t.name || '') + '</small><p>' + esc(x.a.focus || '') + '</p></div>'
+    ).join('') : '<div class="empty">No agents loaded yet. Refresh when the mainframe is connected.</div>';
+  }
+  const sub = $('#agents-sub');
+  if (sub) sub.textContent = (Number(r.count) || 0) + ' lightweight agents in ' + teams.length + ' teams. Nova picks the matching ones for each task and merges their work.' + (active ? (' Showing: ' + active + '.') : '');
+  const cnt = $('#agents-count');
+  if (cnt) cnt.textContent = list.length + ' shown';
 }
 
 /* ---------- background neural cloud ---------- */
@@ -1741,7 +2129,38 @@ function bind(){
     inp.value = q.dataset.q || q.textContent || '';
     sendChat();
   }));
-  window.addEventListener('resize', () => { drawEquity(); });
+  document.addEventListener('click', e => {
+    const actEl = e.target && e.target.closest ? e.target.closest('[data-nova-act]') : null;
+    if (actEl) {
+      const a = actEl.getAttribute('data-nova-act') || '';
+      const q = actEl.getAttribute('data-nova-q') || '';
+      const inp = $('#nova-input');
+      if (a === 'today' || a === 'review') novaAsk('', 'review');
+      else if (a === 'ideas') { const topic = (inp && inp.value.trim()) || ''; novaAsk(topic, 'ideas'); if (inp) inp.value = ''; }
+      else if (a === 'news') novaAsk('', 'news');
+      else if (a === 'agents') novaAsk('', 'agents');
+      else if (a === 'swarm') {
+        const task = q || (inp && inp.value.trim()) || '';
+        if (!task) { toast('Type a task for the swarm first.'); if (inp) inp.focus(); return; }
+        novaAsk(task, 'swarm');
+        if (inp) inp.value = '';
+      }
+      return;
+    }
+    const tabEl = e.target && e.target.closest ? e.target.closest('[data-team]') : null;
+    if (tabEl) { agentFilter = tabEl.getAttribute('data-team') || ''; renderAgents(agentFilter); }
+  });
+  const ni = $('#nova-input');
+  if (ni) ni.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      const v = ni.value.trim();
+      if (!v) return;
+      ni.value = '';
+      novaAsk(v, 'auto');
+    }
+  });
+  window.addEventListener('resize', () => { drawEquity(); drawNeuron(); });
   window.addEventListener('beforeunload', () => { if (pollTimer) clearInterval(pollTimer); if (deskJobTimer) clearInterval(deskJobTimer); });
 }
 
@@ -1751,7 +2170,7 @@ async function boot(){
   initNav();
   tickClock();
   setInterval(tickClock, 1000);
-  addMsg('Mainframe online. I can see your book, risk rails, brain stats, AI providers, the Quant Desk and the latest backtest research. Ask me anything.', 'a');
+  addMsg('Nova Prime online. I can see your book, risk rails, brain stats, AI providers, the Quant Desk and the latest research. Ask me anything.', 'a');
   try {
     await refreshAll();
   } catch (e) {}

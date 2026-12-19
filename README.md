@@ -12,6 +12,8 @@ Supported brokers:
 **41 tradeable instruments** across Crypto / FX / Indices / Metals / Energy / CME Futures.
 **12 strategy modes** including SMC Liquidity Sweep, Order Block, Bollinger, MACD, Donchian, VWAP, Engulfing.
 
+**Nova Prime is built in:** main AI assistant, 91-agent swarm council (`/swarm`), today's trade breakdown, world-news research ideas (`/ideas`) and the Nova Mainframe. Setup and Render variables: [NOVA_INTEGRATION.md](NOVA_INTEGRATION.md). Research only, not financial advice.
+
 ---
 
 ## 🆓 Want to run it 24/7 for free?

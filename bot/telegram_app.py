@@ -1280,13 +1280,18 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("memory", self._cmd_memory))
         self._app.add_handler(CommandHandler("fix", self._cmd_fix))
         self._app.add_handler(CallbackQueryHandler(self._on_ronin_fix_callback, pattern=r"^ronin_fix:"), group=-1)
-        self._app.add_handler(CallbackQueryHandler(self._menu_callback, pattern=r"^(?!ronin_fix:|ronin_push:|ronin_do:|mf:web)"))
+        self._app.add_handler(CallbackQueryHandler(self._menu_callback, pattern=r"^(?!ronin_fix:|ronin_push:|ronin_do:|mf:web|nova:)"))
         self._app.add_handler(CallbackQueryHandler(self._on_ronin_do, pattern=r"^ronin_do:"), group=-1)
         self._app.add_handler(MessageHandler(filters.Document.ALL, self._on_document_ask), group=6)
         file_push.register(self._app)
         diagnose.register(self._app)
         shell.register(self._app)
         ultron.register(self._app)
+        try:  # Nova Prime: /nova, /agents, /swarm, /ideas and the Nova buttons
+            from bot import nova as nova_mod
+            nova_mod.register(self._app, self._store, self._manager)
+        except Exception:
+            logging.getLogger(__name__).exception("Nova handlers not registered")
         self._app.add_handler(
             MessageHandler(
                 filters.Regex(
@@ -1457,7 +1462,7 @@ class TelegramTradingBot:
         if applied:
             reply += "\n\n*Executed commands:*\n" + "\n".join(f"• `{a}`" for a in applied)
 
-        self._append_chat_log("MUSASHI", reply)
+        self._append_chat_log("NOVA", reply)
         await self._send_ronin_reply(update, reply or "On it.")
         context.user_data["last_reply"] = reply
         if context.user_data.get("voice_mode") == "on":
@@ -1614,7 +1619,7 @@ class TelegramTradingBot:
         if any("use /stop" in r[2].lower() for r in rows):
             lines.append("\nEngine is running: /stop, then resend the block.")
         await update.message.reply_text("\n".join(lines))
-        self._append_chat_log("MUSASHI", "\n".join(lines))
+        self._append_chat_log("NOVA", "\n".join(lines))
         if allout_ok:
             await self._allout_apply(update, [])        # one final snapshot with the buttons
         if tap:
@@ -2179,6 +2184,10 @@ class TelegramTradingBot:
     def _main_menu_markup() -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
             [
+                [
+                    InlineKeyboardButton("🟣 Nova — AI, ideas & review", callback_data="nova:home"),
+                    InlineKeyboardButton("🌐 Mainframe", callback_data="mf:web"),
+                ],
                 [
                     InlineKeyboardButton("📉 Dashboard", callback_data="menu:dashboard"),
                     InlineKeyboardButton("📊 Status", callback_data="menu:status"),

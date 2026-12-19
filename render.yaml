@@ -1,0 +1,43 @@
+# Render Blueprint for tlbot + Nova Prime (Docker, 512 MB friendly).
+# Secrets use `sync: false`, so you paste them in Render's dashboard, never here.
+services:
+  - type: web
+    name: tlbot
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /mf/health
+    autoDeploy: true
+    envVars:
+      - key: STORAGE_PATH
+        value: /app/data/bot.db
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: CREDENTIAL_ENCRYPTION_KEY
+        sync: false
+      - key: MAINFRAME_PASSWORD
+        sync: false
+      - key: PUBLIC_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: NOVA_BRIDGE_URL
+        sync: false
+      - key: NOVA_BRIDGE_TOKEN
+        sync: false
+      - key: NOVA_MODEL
+        value: nova-prime
+      - key: MAINFRAME_RELAY_TOKEN
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_REPO
+        value: vmonkii/tlbot

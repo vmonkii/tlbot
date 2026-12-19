@@ -9,7 +9,7 @@ from bot import ultron, advisor, agent
 # persona
 assert ultron.persona() == "ultron" and ultron.active()
 ultron.set_persona("ronin"); assert ultron.active() and ultron.persona() == "ultron"  # merged: no switch
-assert ultron.name() == "Musashi"
+assert ultron.name() == "Nova"
 
 # model ladder
 os.environ["GEMINI_MODEL"] = "gem-x"

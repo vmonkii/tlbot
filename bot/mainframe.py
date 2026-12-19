@@ -569,9 +569,13 @@ def freebuff_payload() -> dict[str, Any]:
         except Exception:
             pass
         try:
-            out["login"] = bool(freebuff_tasks.login_files(os.path.expanduser("~")))
+            # True when logged in OR when a saved login backup exists (restored at startup).
+            out["login"] = bool(freebuff_tasks.is_logged_in(freebuff_tasks.freebuff_home()))
         except Exception:
-            pass
+            try:
+                out["login"] = bool(freebuff_tasks.login_files(os.path.expanduser("~")))
+            except Exception:
+                pass
     except Exception as exc:  # noqa: BLE001
         out["error"] = str(exc)[:160]
     return out
@@ -583,6 +587,13 @@ def state() -> dict:
            "gemini": bool(os.getenv("GEMINI_API_KEY")), "lessons": cfg()["lessons"][-6:],
            "server_time": time.time()}
     uid = out["uid"]
+    try:
+        from bot import nova
+        out["nova"] = nova.status()
+        out["today_breakdown"] = nova.today_breakdown(uid=uid, store=_ctx.get("store"))
+    except Exception as exc:  # noqa: BLE001
+        out["nova"] = {"name": "Nova", "mode": "offline", "error": str(exc)[:120]}
+        out["today_breakdown"] = {"available": False, "reason": "nova unavailable", "worked": [], "improve": []}
     if uid is None:
         out["freebuff"] = freebuff_payload()
         return out
@@ -786,6 +797,46 @@ def make_app():
     def st():
         return jsonify(state())
 
+    @app.get("/mf/api/nova")
+    @guard
+    def api_nova():
+        try:
+            from bot import nova
+            return jsonify(nova.panel_payload(uid=_uid(), store=_ctx.get("store")))
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"status": {"name": "Nova", "mode": "offline", "error": str(exc)[:160]},
+                            "roster": {"count": 0, "teams": []}, "neuron": {"nodes": [], "links": []},
+                            "today": {"available": False, "worked": [], "improve": []},
+                            "news": {"items": []}, "error": str(exc)[:160]})
+
+    @app.get("/mf/api/nova/roster")
+    @guard
+    def api_nova_roster():
+        try:
+            from bot import nova
+            return jsonify(nova.roster_payload())
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"count": 0, "teams": [], "error": str(exc)[:160]})
+
+    @app.post("/mf/api/nova/ask")
+    @guard
+    def api_nova_ask():
+        try:
+            from bot import nova
+            d = request.get_json(silent=True) or {}
+            q = str(d.get("message") or d.get("q") or "")[:4000].strip()
+            mode = str(d.get("mode") or "auto").strip().lower()[:20]
+            ctx_extra = str(d.get("context") or "")[:2500]
+            uid = _uid()
+            res = nova.ask(q, mode, uid=uid, store=_ctx.get("store"), manager=_ctx.get("manager"),
+                           context=ctx_extra)
+            if not isinstance(res, dict):
+                res = {"ok": False, "reply": "Nova returned an empty result."}
+            return jsonify(res)
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "reply": "Nova could not answer right now: " + str(exc)[:180],
+                            "agents": [], "stages": [], "count": 0, "model": ""})
+
     @app.get("/mf/api/models")
     @guard
     def api_models():
@@ -907,7 +958,7 @@ def make_app():
         q = str(d.get("message", ""))[:4000].strip()
         if not q:
             return jsonify({"reply": "", "actions": []})
-        hist = "\n".join(f"{'You' if h.get('r') == 'u' else 'Musashi'}: {str(h.get('t', ''))[:500]}"
+        hist = "\n".join(f"{'You' if h.get('r') == 'u' else 'Nova'}: {str(h.get('t', ''))[:500]}"
                          for h in (d.get("history") or [])[-10:])
         extra = ""
         try:
@@ -1006,7 +1057,7 @@ def register(tg_app) -> None:
         if not link or not link.startswith("https://"):
             await msg.reply_text("Set PUBLIC_URL (https) on the server to enable the web mainframe.")
             return
-        await msg.reply_text("🔴 Mainframe online. Link is single-use-ish and expires in 15 min.",
+        await msg.reply_text("🟣 Nova Mainframe online. Link is single-use-ish and expires in 15 min.",
                              reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🌐 Open Mainframe", url=link)]]))
 
     async def _cb(update, context):
@@ -1019,6 +1070,11 @@ def register(tg_app) -> None:
 
 def start(store, manager, tg_app=None) -> None:
     _ctx.update(store=store, manager=manager)
+    try:
+        from bot import nova
+        nova.set_context(store, manager)
+    except Exception:  # noqa: BLE001
+        pass
     if tg_app is not None:
         try:  # Telegram wiring must never stop the web server
             register(tg_app)

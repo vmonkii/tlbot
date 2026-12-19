@@ -102,7 +102,7 @@ async def offer(update, context, command: str, depth: int) -> None:
         InlineKeyboardButton("❌ Cancel", callback_data=f"ronin_do:no:{key}"),
     ]])
     # plain text: what you see is exactly what runs
-    await update.message.reply_text(f"Musashi Ronin wants to run:\n\n{command}", reply_markup=kb)
+    await update.message.reply_text(f"Nova wants to run:\n\n{command}", reply_markup=kb)
 
 
 async def offer_batch(update, context, commands: list, depth: int) -> None:
@@ -124,7 +124,7 @@ async def offer_batch(update, context, commands: list, depth: int) -> None:
         InlineKeyboardButton("❌ Cancel", callback_data=f"ronin_do:no:{key}"),
     ]])
     shown = [("/setcreds " + c.split()[1] + " •••") if c.lower().startswith("/setcreds") and len(c.split()) > 1 else c for c in cmds]
-    await update.message.reply_text("Musashi wants to run:\n\n" + "\n".join(shown), reply_markup=kb)
+    await update.message.reply_text("Nova wants to run:\n\n" + "\n".join(shown), reply_markup=kb)
 
 
 async def on_callback(bot, update, context) -> None:
