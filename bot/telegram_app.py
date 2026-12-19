@@ -34,7 +34,7 @@ from telegram.ext import (
     filters,
 )
 
-from bot.account_report import report_error_hint, trade_locker_report
+from bot.account_report import account_snapshot, report_error_hint, trade_locker_report
 from bot.trading_day import RESET_TEXT, reset_label
 from bot.allout import LiveConfirmationRequired, resolve_execution
 from bot import blocks as _blocks
@@ -3109,7 +3109,7 @@ class TelegramTradingBot:
         lines += ["", f"🕒 Updated {stamp_in(zone)} · day resets {reset_label(zone)}"]
         return "\n".join(lines)
 
-    def _main_menu_text(self, user_id: int) -> str:
+    async def _main_menu_text(self, user_id: int) -> str:
         """Home screen: live state at a glance above the menu buttons."""
         lines = ["🏠 <b>MAIN MENU</b>", DIVIDER]
         try:
@@ -3142,15 +3142,34 @@ class TelegramTradingBot:
                     f"🎯 {_esc(_strategy_mode_name(config.strategy.strategy_mode))}"
                 )
         lines.append(f"Position: {_position_badge(snapshot.position)}")
-        lines.append(
-            f"💰 Bot estimate today: {_signed_money(snapshot.total_pnl)}  ·  Bot trades: <b>{snapshot.trade_count}</b>"
-        )
+        broker_today: dict[str, Any] | None = None
+        if (
+            config is not None
+            and normalize_broker_name(config.broker) == "tradelocker"
+            and config.credentials
+            and config.account_id
+        ):
+            try:
+                broker_today = await asyncio.to_thread(account_snapshot, config)
+            except Exception:  # noqa: BLE001 - keep the menu usable if the report fails
+                broker_today = None
+        if broker_today and broker_today.get("today_gross") is not None:
+            line = f"💰 Broker today: {_signed_money(broker_today.get('today_gross'))}"
+            if broker_today.get("today_net") is not None:
+                line += f"  ·  net {_signed_money(broker_today.get('today_net'))}"
+            if broker_today.get("today_count") is not None:
+                line += f"  ·  closed <b>{int(broker_today.get('today_count') or 0)}</b>"
+            lines.append(line)
+        else:
+            lines.append(
+                f"💰 Bot estimate today: {_signed_money(snapshot.total_pnl)}  ·  Bot trades: <b>{snapshot.trade_count}</b>"
+            )
         return "\n".join(lines)
     async def _show_main_menu(self, update: Update) -> None:
         user_id = update.effective_user.id if update.effective_user else 0
         await self._send_menu_message(
             update,
-            self._main_menu_text(user_id),
+            await self._main_menu_text(user_id),
             reply_markup=self._main_menu_markup(),
             parse_mode=HTML,
         )
