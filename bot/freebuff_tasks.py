@@ -961,13 +961,10 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
                 ready = True
                 break
             _auto_confirm(st)
-            if not data:
-                if proc.poll() is not None:
-                    break
-                joined = "".join(raw[-40:]).lower()
-                busy_start = "downloading" in joined or "verifying" in joined
-                if time.time() - last_data > (12 if busy_start else ready_idle) and time.time() - start > 1.0:
-                    break
+            if not data and proc.poll() is not None:
+                break
+            # Keep waiting for the input box: Freebuff's boot logo/animation can pause for many
+            # seconds, and typing before its TUI enters raw mode gets eaten or echoed by the tty.
         if status == "pending":
             st = _state()
             if st["needs_login"]:
@@ -1063,11 +1060,14 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
                 return "⚠️ Freebuff isn't logged in. Send /freebuff login first.", "login"
             return (raw_clean[-1500:] or "(freebuff exited early)"), "exited"
 
+        if status == "pending" and not saw_login and not _state()["needs_project"] and not _state()["ready"]:
+            return ("⚠️ Freebuff did not reach its input box in time.\n\n[screen]\n" + _dump()), "no_reply"
         if status == "pending":
             # Phase 2: type the task, confirm it landed in the input box, then Enter.
             time.sleep(min(1.0, max(0.1, ready_idle)))
             if os.environ.get("FREEBUFF_DEBUG") == "1":
-                debug_info.append("READY t=%.1f screen=%r" % (time.time() - started_ns / 1e9, _dump()[:1200]))
+                debug_info.append("READY t=%.1f ready=%s screen=%r" % (
+                    time.time() - started_ns / 1e9, _state()["ready"], _dump()[:1200]))
             baseline_set = set(_clean())
             one_line = prompt.replace("\r", " ").replace("\n", " ").strip()
             probe = one_line[:20]
@@ -1111,7 +1111,6 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
             if os.environ.get("FREEBUFF_DEBUG") == "1":
                 debug_info.append("PASTE landed=%s screen=%r" % (_input_landed(), _dump()[:1200]))
             _write(b"\r")
-            _drain(0.7)
             t0 = time.time()
             if os.environ.get("FREEBUFF_DEBUG") == "1":
                 st_dbg = _state()
@@ -1144,13 +1143,15 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
                     sig = tuple(_clean())
                     if sig != last_sig:
                         last_sig, last_change = sig, now
-                if answer_lines(_rows(), prompt, baseline_set):
-                    got_reply = True
                 if st["busy"]:
                     if not seen_busy and os.environ.get("FREEBUFF_DEBUG") == "1":
                         debug_info.append("BUSY_FIRST t=%.1f" % (now - t0))
                     seen_busy = started_busy = True
                     last_busy = now
+                if seen_busy and answer_lines(_rows(), prompt, baseline_set):
+                    got_reply = True
+                if st["busy"]:
+                    pass
                 elif st["needs_login"] and not got_reply:
                     saw_login = True
                     break
