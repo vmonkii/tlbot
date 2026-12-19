@@ -795,6 +795,11 @@ def _is_crypto_symbol(symbol: str) -> bool:
     return any(flat in (coin + "USD", coin + "USDT", coin + "USDC") for coin in _CRYPTO_COINS)
 
 
+def is_crypto_market(symbol: str) -> bool:
+    """True for crypto markets (they trade 24/7)."""
+    return _is_crypto_symbol(symbol)
+
+
 def market_open_now(symbol: str, now: float | None = None) -> bool:
     """True when the symbol's market is open at `now` (epoch seconds).
 
@@ -853,5 +858,6 @@ __all__: Iterable[str] = (
     "BROKER_DEFAULT_SYMBOLS",
     "default_symbol_for_broker",
     "route_config_symbol",
+    "is_crypto_market",
     "market_open_now",
 )

@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 import requests
 
 from bot import file_push, tradingview
-from bot.instruments import market_open_now
+from bot.instruments import is_crypto_market, market_open_now
 
 log = logging.getLogger(__name__)
 BAR = 900  # 15 minute TradingView chart/signal timeframe
@@ -53,6 +53,8 @@ def active_watchlist() -> list[str]:
 
 def _broker_market_closed(name: str) -> bool:
     """True when the active broker reports this market's session closed."""
+    if is_crypto_market(name):
+        return False                      # crypto is 24/7 and needs no broker probe
     sc = _scanner()
     if sc is None:
         return False
@@ -61,7 +63,9 @@ def _broker_market_closed(name: str) -> bool:
     if not callable(checker):
         return False
     try:
-        resolved = sc.resolve_market(name) or name
+        resolved = sc.resolve_market(name)
+        if not resolved:
+            return False                  # not on the broker list: calendar check only
         paused = getattr(sc, "_closed_until", {}) or {}
         if time.time() < paused.get(resolved, 0.0):
             return True

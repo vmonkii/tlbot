@@ -59,6 +59,7 @@ from bot.instruments import (
     INSTRUMENTS_BY_KEY,
     Instrument,
     default_symbol_for_broker,
+    find_instrument,
     instruments_by_category,
     route_config_symbol,
     route_symbol_for_broker,
