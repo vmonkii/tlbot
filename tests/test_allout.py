@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from bot.allout import AllOutScanner, resolve_execution
 from bot.models import UserConfig
@@ -140,6 +142,150 @@ def test_custom_allout_timeframes_are_scanned_by_every_setup(tmp_path):
                             "symbols": ["ETHUSDT"]})
     assert forced.custom_tfs is True and forced.tfs == [60, 300, 900]
     assert forced._modes_for_tf(60) == forced.modes
+
+
+class _AdoptClient:
+    """Broker stub with open positions, quotes and a close endpoint."""
+
+    def __init__(self, rows, prices):
+        self.rows = [dict(r) for r in rows]
+        self.prices = dict(prices)
+        self.closed = []
+
+    def list_open_positions(self, account_id=None):
+        return [dict(r) for r in self.rows]
+
+    def get_open_position(self, account_id=None, symbol=None):
+        for row in self.rows:
+            if row.get("symbol") == symbol:
+                return {"qty": row["qty"], "side": row["side"], "entry_price": row["entry_price"]}
+        return None
+
+    def get_last_price(self, symbol):
+        return self.prices[symbol]
+
+    def _resolve_instrument_id(self, symbol):
+        return {"EURUSD": 11, "AUDUSD": 12}[symbol]
+
+    def close_symbol_position(self, account_id=None, symbol=None):
+        self.closed.append(symbol)
+        self.rows = [r for r in self.rows if r.get("symbol") != symbol]
+        return {"closed": True}
+
+
+def _real_allout_scanner(tmp_path, symbols=("EURUSD",), **settings_overrides):
+    from bot.allout import AllOutScanner, ExecPlan
+    from bot.brain import Brain
+
+    cfg = UserConfig(
+        broker="tradelocker",
+        credentials={"environment": "demo", "selected_environment": "demo"},
+        account_id="2284270", account_spec="HEROFX#5",
+    )
+    settings = {"scope": "all", "style": "all", "symbols": list(symbols),
+                "timeframes": [60, 300, 900]}
+    settings.update(settings_overrides)
+    plan = ExecPlan("demo", account_id="2284270", account_spec="HEROFX#5", broker="tradelocker")
+    return AllOutScanner(1, cfg, Brain(tmp_path / "adopt.db"), settings, plan=plan)
+
+
+def test_allout_scan_adopts_open_position_and_trails_it(tmp_path):
+    import time
+
+    sc = _real_allout_scanner(tmp_path)
+    client = _AdoptClient(
+        [{"symbol": "EURUSD", "instrument_id": 11, "qty": 0.5, "side": "buy",
+          "entry_price": 1.05, "opened_at": None, "stop_loss": None, "take_profit": None}],
+        {"EURUSD": 1.10},
+    )
+    sc._client = client
+    asyncio.run(sc._scan(client))
+
+    trade = sc.positions["EURUSD"]
+    assert trade.side == 1 and trade.qty == 0.5 and trade.entry == 1.05
+    assert trade.mode == "adopted" and trade.tf == 0
+    assert trade.flip is False
+    assert 0 < trade.stop < 1.10
+    assert trade.trail > 0 and trade.activate > 0
+    assert trade.sent_stop == 0.0          # protective stop is pushed to the broker
+    snap = sc.snapshot
+    assert snap.position.startswith("long")
+    assert snap.stop_loss_price == trade.stop
+    assert snap.active_mode == "adopted" and snap.active_tf == 0
+    assert "1 open" not in snap.position
+
+    # A second pass never duplicates or replaces the adopted trade.
+    sc._pos_check_at = 0.0
+    asyncio.run(sc._adopt_open_positions(client, time.time() + 10))
+    assert sc.positions["EURUSD"] is trade
+
+
+def test_allout_adopted_trade_closes_on_stop_and_books(tmp_path):
+    import time
+
+    sc = _real_allout_scanner(tmp_path)
+    client = _AdoptClient(
+        [{"symbol": "EURUSD", "instrument_id": 11, "qty": 0.5, "side": "buy",
+          "entry_price": 1.10, "opened_at": None, "stop_loss": None, "take_profit": None}],
+        {"EURUSD": 1.10},
+    )
+    sc._client = client
+    now = time.time()
+    asyncio.run(sc._adopt_open_positions(client, now))
+    trade = sc.positions["EURUSD"]
+    # Quote drops below the adopted stop: the scanner closes it on the broker.
+    client.prices["EURUSD"] = trade.stop - 0.001
+    asyncio.run(sc._tick("EURUSD", client.prices["EURUSD"], now + 1))
+    assert "EURUSD" not in sc.positions
+    assert client.closed == ["EURUSD"]
+    assert sc.last_exit == "stop"
+
+
+def test_allout_adopts_position_outside_market_list_only_while_open(tmp_path):
+    import time
+
+    sc = _real_allout_scanner(tmp_path, symbols=("EURUSD",))
+    client = _AdoptClient(
+        [{"symbol": "AUDUSD", "instrument_id": 12, "qty": 1000.0, "side": "sell",
+          "entry_price": 0.66, "stop_loss": 0.67, "take_profit": 0.64, "opened_at": None}],
+        {"AUDUSD": 0.65},
+    )
+    sc._client = client
+    now = time.time()
+    asyncio.run(sc._adopt_open_positions(client, now))
+    trade = sc.positions["AUDUSD"]
+    assert trade.side == -1 and trade.stop == 0.67 and trade.sent_stop == 0.67
+    assert trade.target == 0.64 and trade.flip is False
+    assert "AUDUSD" in sc.markets and "AUDUSD" in sc._manage_only
+
+    # The broker closed the position: the next tick books it and releases the market.
+    client.rows.clear()
+    asyncio.run(sc._tick("AUDUSD", 0.65, now + 1))
+    assert "AUDUSD" not in sc.positions
+    sc._release_manage_only()
+    assert "AUDUSD" not in sc.markets and "AUDUSD" not in sc._manage_only
+
+
+def test_allout_pushes_trailing_stop_with_tradelocker_signature(tmp_path):
+    import time
+
+    from bot.allout import PaperTrade
+
+    sc = _real_allout_scanner(tmp_path)
+    calls = []
+
+    class _ModClient:
+        def modify_position_stop_loss(self, *, account_id, symbol, side, new_stop_price):
+            calls.append((account_id, symbol, side, new_stop_price))
+            return {"modified": True, "modified_positions": 1, "new_stop_price": new_stop_price}
+
+    sc._client = _ModClient()
+    p = PaperTrade("EURUSD", "adopted", 0, 1, 1.05, 1.04, None, 0.5, 0.0, 100000.0, 0.0, 0.5,
+                   1.0, time.time(), 0.0, "test", False, trail=0.005, best=1.05, sent_stop=1.04)
+    p.stop = 1.045
+    asyncio.run(sc._push_stop(p, time.time() + 10))
+    assert calls == [("2284270", "EURUSD", 1, 1.045)]
+    assert p.sent_stop == 1.045
 
 
 def test_one_setup_one_market_option_still_works(tmp_path):

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import dataclasses
+import logging
 import math
 import time
 from dataclasses import dataclass, replace
@@ -125,6 +126,7 @@ LEVEL_MAP = {'gex_call_wall': 'call_wall', 'gex_put_wall': 'put_wall',
 QUOTE_INTERVAL = 0.75
 LEVEL_TTL = 900
 ERROR_TTL = 90.0      # an error stays visible this long (longer than a dashboard refresh), unless a position is orphaned
+log = logging.getLogger(__name__)
 
 
 class LiveConfirmationRequired(RuntimeError):
@@ -358,6 +360,9 @@ class AllOutScanner:
         self._seed_tries: dict[str, int] = {}
         self._stop_sync_ts = 0.0
         self._fee_blocked_at: dict[str, float] = {}
+        self._pos_check_at = 0.0
+        self._manage_only: set[str] = set()   # markets watched only to manage an old position
+        self._market_ids: dict[str, int] = {}
         user_tfs = {int(x) for x in (settings.get('timeframes') or DEFAULT_ALLOUT_TIMEFRAMES)}
         research_tfs = {MODE_TIMEFRAMES[m] for m in self.modes if m in MODE_TIMEFRAMES}
         # User-picked timeframes (/allout tf) win over the tested defaults.
@@ -918,6 +923,219 @@ class AllOutScanner:
             return True, 0.0, 0, 0.0
         return True, qty, side, entry if math.isfinite(entry) else 0.0
 
+    # ------------------------------------------------- open-position adoption
+    @staticmethod
+    def _finite_number(value: Any) -> float | None:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+
+    @staticmethod
+    def _open_timestamp(value: Any, now: float) -> float:
+        """Broker open time in seconds; now when it is missing or not plausible."""
+        try:
+            ts = float(value)
+        except (TypeError, ValueError):
+            return now
+        if not math.isfinite(ts) or ts <= 0:
+            return now
+        if ts > 1e11:            # milliseconds
+            ts /= 1000.0
+        if ts <= 0 or ts > now + 86400:
+            return now
+        return ts
+
+    def _adoption_market(self, client: Any, row: dict[str, Any]) -> str | None:
+        """Pick the scanner market for an open broker position.
+
+        Positions outside the AllOut list are watched only while they are open,
+        so the bot can manage them without adding a new market to scan.
+        """
+        raw_name = str(row.get('symbol') or '').strip().upper()
+        inst_id = row.get('instrument_id')
+        resolver = getattr(client, '_resolve_instrument_id', None)
+        if inst_id is not None and callable(resolver):
+            for symbol in self.markets:
+                cached = self._market_ids.get(symbol)
+                if cached is None:
+                    try:
+                        cached = int(resolver(symbol))
+                    except Exception:
+                        continue
+                    self._market_ids[symbol] = cached
+                if cached == inst_id:
+                    return symbol
+        if raw_name:
+            for symbol in self.markets:
+                if self._squash(symbol) == self._squash(raw_name):
+                    return symbol
+            mapped = self.resolve_market(raw_name)
+            if mapped:
+                return mapped
+        if raw_name and not raw_name.isdigit():
+            from bot.engine import _asset_class_for
+            self.markets[raw_name] = _asset_class_for(raw_name)
+            self._manage_only.add(raw_name)
+            return raw_name
+        return None
+
+    @staticmethod
+    def _resting_stop(side: int, price: float, dist: float, tick: float) -> float:
+        raw = price - side * dist
+        if raw <= 0:
+            raw = price * 0.5
+        if math.isfinite(tick) and tick > 0:
+            snapped = (math.floor if side > 0 else math.ceil)(raw / tick) * tick
+            if snapped > 0 and side * (price - snapped) > 0:
+                return snapped
+        return raw
+
+    async def _adopt_open_position(self, client: Any, row: dict[str, Any], now: float) -> PaperTrade | None:
+        """Turn one open broker position into a trade this scanner trails and closes."""
+        from bot.engine import _symbol_meta
+        raw_side = str(row.get('side') or '').strip().lower()
+        side = 1 if raw_side in ('buy', 'long', '1') else (-1 if raw_side in ('sell', 'short', '-1') else 0)
+        qty = self._finite_number(row.get('qty')) or 0.0
+        if side == 0 or qty <= 0:
+            return None
+        symbol = self._adoption_market(client, row)
+        if not symbol or symbol in self.positions:
+            return None
+        entry = self._finite_number(row.get('entry_price')) or 0.0
+        try:
+            price = await self._quote(client, symbol)
+        except Exception:
+            price = 0.0
+        if not (math.isfinite(price) and price > 0):
+            price = entry
+        if not (math.isfinite(entry) and entry > 0):
+            entry = price
+        if entry <= 0 or price <= 0:
+            self.last_error = f'{symbol}: an open position was found but its entry price is not readable; not managed.'
+            return None
+        tick, tick_value = _symbol_meta(symbol)
+        tick = tick if math.isfinite(tick) and tick > 0 else 0.0
+        value: float | None = None
+        if tick > 0 and math.isfinite(tick_value) and tick_value > 0:
+            try:
+                value = await self._point_value(symbol, tick, tick_value)
+            except Exception:
+                value = None
+            if value is None:
+                value = tick_value / tick
+        if value is None or not math.isfinite(value) or value <= 0:
+            value = 1.0
+        default_risk = max(price * 0.006, tick)
+        broker_stop = self._finite_number(row.get('stop_loss'))
+        valid_stop = (broker_stop if broker_stop and broker_stop > 0
+                      and side * (price - broker_stop) > 0 else None)
+        rules = (self._trail_rules(symbol, price, stop_price=valid_stop or (price - side * default_risk))
+                 if self.trail_enabled else None)
+        trail, activate, lock = rules if rules else (0.0, 0.0, 0.0)
+        if not (math.isfinite(trail) and trail > 0):
+            trail = 0.0
+        if not (math.isfinite(activate) and activate > 0):
+            activate = 0.0
+        if not (math.isfinite(lock) and lock > 0):
+            lock = 0.0
+        if valid_stop:
+            stop = valid_stop
+        else:
+            dist = activate if activate > 0 else (trail if trail > 0 else default_risk)
+            stop = self._resting_stop(side, price, dist, tick)
+        target = self._finite_number(row.get('take_profit'))
+        if target is None or target <= 0 or side * (target - price) <= 0:
+            target = None
+        base = self.config.strategy
+        risk_pct = min(float(getattr(base, 'max_risk_percent', 0.0) or 0.0),
+                       float(getattr(base, 'min_risk_percent', 0.0) or 0.0))
+        if not (math.isfinite(risk_pct) and risk_pct > 0):
+            risk_pct = 0.0
+        try:
+            overrides = self.brain._settings_cached(self.uid).get('fees') or {}
+        except Exception:
+            overrides = {}
+        cost_price = round_trip_cost_price(symbol, price, overrides)
+        per_unit_risk = (abs(entry - stop) + max(0.0, cost_price)) * value
+        trade = PaperTrade(
+            symbol, 'adopted', 0, side, entry, stop, target, qty,
+            cost_price * value * qty, value, qty * per_unit_risk, risk_pct, 1.0,
+            self._open_timestamp(row.get('opened_at'), now), 0.0,
+            'adopted open position', False,
+            trail=trail, flip=False, best=entry,
+            sent_stop=stop if (valid_stop or trail <= 0) else 0.0,
+            activate=activate, lock=lock,
+        )
+        log.info('Adopted open %s position on account %s: side=%s qty=%g entry=%g stop=%g trail=%g',
+                 symbol, self.plan.account_label, 'long' if side > 0 else 'short', qty, entry, stop, trail)
+        return trade
+
+    async def _adopt_open_positions(self, client: Any, now: float) -> None:
+        """See real positions already on the active account and manage them.
+
+        Runs at the start of a scan (throttled). Positions left open by a
+        restart, an account switch or a manual trade become normal scanner
+        trades: they take a slot, get the trailing stop and close on stop,
+        target or broker exit. Nothing is opened here.
+        """
+        if not self.plan.real or now < self._pos_check_at:
+            return
+        self._pos_check_at = now + 5.0
+        rows: list[dict[str, Any]] | None = None
+        lister = getattr(client, 'list_open_positions', None)
+        if callable(lister):
+            try:
+                rows = await asyncio.to_thread(lister, account_id=self.config.account_id)
+            except Exception as exc:
+                self.last_error = (f'Could not read open positions on account {self.plan.account_label} '
+                                   f'({self._why(exc)}); retrying.')
+                self._pos_check_at = now + 15.0
+                return
+        if rows is None:
+            rows = []
+            for symbol in list(self.markets):
+                if symbol in self.positions:
+                    continue
+                try:
+                    known, qty, side, entry = await self._broker_position(symbol)
+                except Exception:
+                    continue
+                if known and qty > 0 and side != 0:
+                    rows.append({'symbol': symbol, 'qty': qty,
+                                 'side': 'buy' if side > 0 else 'sell', 'entry_price': entry})
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                trade = await self._adopt_open_position(client, row, now)
+            except Exception as exc:
+                self.last_error = f'Could not manage an open position: {self._why(exc)}'
+                continue
+            if trade is not None and trade.symbol not in self.positions:
+                self.positions[trade.symbol] = trade
+                self.position_price = self._marks.get(trade.symbol) or trade.entry
+                self.risk_note = (f'Adopted open {trade.symbol} position from account '
+                                  f'{self.plan.account_label}: '
+                                  f'{"long" if trade.side > 0 else "short"} x{trade.qty:g} @ {trade.entry:.6g}, '
+                                  f'stop {trade.stop:.6g}.')
+
+    def _release_manage_only(self) -> None:
+        """Stop scanning a market that was added only to manage an old position."""
+        for symbol in list(self._manage_only):
+            if symbol in self.positions:
+                continue
+            self._manage_only.discard(symbol)
+            self.markets.pop(symbol, None)
+            self.dropped.pop(symbol, None)
+            for tf in self.tfs:
+                self._engines.pop((symbol, tf), None)
+            self._quote_ts.pop(symbol, None)
+            self._failed_until.pop(symbol, None)
+            self._marks.pop(symbol, None)
+            self._market_ids.pop(symbol, None)
+
     def _fetch_balance(self) -> float | None:
         from bot.engine import UserTradingEngine
         client, cfg = self._client, self.config
@@ -1256,15 +1474,31 @@ class AllOutScanner:
         if now - self._stop_sync_ts < TRAIL_SYNC_SECONDS or abs(p.stop - p.sent_stop) < 1e-12:
             return
         pusher = getattr(self._client, 'update_stop', None) or getattr(self._client, 'modify_position_stop', None)
-        if not callable(pusher):
+        if callable(pusher):
+            try:
+                await asyncio.to_thread(
+                    pusher, account_id=self.config.account_id, account_spec=self.config.account_spec,
+                    symbol=p.symbol, side='buy' if p.side > 0 else 'sell',
+                    quantity=p.qty, stop_loss_price=p.stop)
+                p.sent_stop = p.stop
+                self._stop_sync_ts = now
+            except Exception as exc:      # the local stop still protects the position
+                self._stop_sync_ts = now
+                self.last_error = f'{p.symbol}: trailing stop not pushed ({self._why(exc)}).'
+            return
+        modifier = getattr(self._client, 'modify_position_stop_loss', None)
+        if not callable(modifier):
             return          # broker cannot modify a stop: the scanner still exits on its own
+        self._stop_sync_ts = now
         try:
-            await asyncio.to_thread(
-                pusher, account_id=self.config.account_id, account_spec=self.config.account_spec,
-                symbol=p.symbol, side='buy' if p.side > 0 else 'sell',
-                quantity=p.qty, stop_loss_price=p.stop)
+            result = await asyncio.to_thread(
+                modifier, account_id=self.config.account_id, symbol=p.symbol,
+                side=int(p.side), new_stop_price=float(p.stop))
+            if isinstance(result, dict) and result.get('modified') is False:
+                if result.get('skipped_worse'):
+                    p.sent_stop = p.stop   # the broker's stop is already as tight or tighter
+                return      # e.g. the stop is already beyond the market; retry later
             p.sent_stop = p.stop
-            self._stop_sync_ts = now
         except Exception as exc:      # the local stop still protects the position
             self.last_error = f'{p.symbol}: trailing stop not pushed ({self._why(exc)}).'
 
@@ -1696,6 +1930,11 @@ class AllOutScanner:
                 self._engines[(new, tf)] = engine     # keeps the bars already built
         self._quote_ts.pop(old, None)
         self._failed_until.pop(old, None)
+        if old in self._manage_only:
+            self._manage_only.discard(old)
+            self._manage_only.add(new)
+        self._market_ids.pop(old, None)
+        self._market_ids.pop(new, None)
 
     async def _symbol_failed(self, client: Any, symbol: str, exc: Exception, now: float) -> None:
         """A quote failed: try the same instrument under another ticker, then drop it."""
@@ -1902,6 +2141,7 @@ class AllOutScanner:
         """
         await self._drain_chart_queue(client)
         now = time.time()
+        await self._adopt_open_positions(client, now)
         self.setups = 0
         held = [s for s in self.positions if now >= self._failed_until.get(s, 0.0)]
         for symbol in held:                       # open trades are never queued behind the scan
@@ -1911,6 +2151,7 @@ class AllOutScanner:
             except Exception as exc:
                 self.last_error = f'{symbol}: quote failed ({self._why(exc)}).'
                 self._failed_until[symbol] = time.time() + 2
+        self._release_manage_only()
         symbols = [s for s in list(self.markets)
                    if s not in self.positions and now >= self._failed_until.get(s, 0.0)]
         limit = asyncio.Semaphore(QUOTE_CONCURRENCY)

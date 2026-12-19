@@ -102,6 +102,70 @@ def test_place_market_order_refuses_closed_market_before_order():
     assert attempts == []
 
 
+class _PositionsTL:
+    account_id = 2284270
+    acc_num = 5
+
+    def __init__(self, rows, instruments):
+        self.rows = list(rows)
+        self.instruments = list(instruments)
+
+    def get_all_positions(self):
+        return list(self.rows)
+
+    def get_all_instruments(self):
+        return list(self.instruments)
+
+
+def _positions_client(rows):
+    tl = _PositionsTL(rows, [
+        {"tradableInstrumentId": 4613, "name": "ETHUSD.T"},
+        {"tradableInstrumentId": 4664, "name": "EURUSD.T"},
+    ])
+    client = object.__new__(TradeLockerBrokerClient)
+    client._tl = tl
+    client._account_acc_num = {"2284270": 5}
+    client._symbol_cache = {}
+    client._symbol_specs_cache = {}
+    client._instrument_map_raw = None
+    return client
+
+
+def test_list_open_positions_nets_rows_and_names_symbols():
+    client = _positions_client([
+        {"id": 1, "tradableInstrumentId": 4613, "side": "buy", "qty": 0.5,
+         "avgPrice": 2000.0, "openDate": 1766000000000},
+        {"id": 2, "tradableInstrumentId": 4613, "side": "buy", "qty": 0.25,
+         "avgPrice": 2002.0},
+        {"id": 3, "tradableInstrumentId": 4664, "side": "sell", "qty": 1.0,
+         "avgPrice": 1.07},
+    ])
+    rows = client.list_open_positions(account_id="2284270")
+    by_symbol = {row["symbol"]: row for row in rows}
+    assert set(by_symbol) == {"ETHUSD.T", "EURUSD.T"}
+    eth = by_symbol["ETHUSD.T"]
+    assert eth["side"] == "buy" and eth["qty"] == pytest.approx(0.75)
+    assert eth["entry_price"] == pytest.approx((0.5 * 2000.0 + 0.25 * 2002.0) / 0.75)
+    assert eth["instrument_id"] == 4613
+    assert eth["opened_at"] == 1766000000000
+    eur = by_symbol["EURUSD.T"]
+    assert eur["side"] == "sell" and eur["qty"] == pytest.approx(1.0)
+    assert eur["entry_price"] == pytest.approx(1.07)
+
+
+def test_get_open_position_reports_open_and_flat():
+    client = _positions_client([
+        {"id": 3, "tradableInstrumentId": 4664, "side": "sell", "qty": 1.0, "avgPrice": 1.07},
+    ])
+    pos = client.get_open_position(account_id="2284270", symbol="EURUSD")
+    assert pos is not None
+    assert pos["side"] == "sell" and pos["qty"] == pytest.approx(1.0)
+    assert pos["entry_price"] == pytest.approx(1.07)
+    assert client.get_open_position(account_id="2284270", symbol="ETHUSD") is None
+    client._tl.rows = []
+    assert client.get_open_position(account_id="2284270", symbol="EURUSD") is None
+
+
 def test_select_account_context_clears_old_account_caches():
     from functools import lru_cache
 
@@ -218,3 +282,41 @@ def test_account_switch_same_account_does_nothing(monkeypatch):
     cfg = _demo_config()
     assert asyncio.run(bot._restart_on_account_switch(7, cfg, cfg.account_id)) == ""
     assert manager.calls == []
+
+
+def test_engine_adopts_existing_broker_position_on_start():
+    from bot.engine import UserTradingEngine
+
+    class _Store:
+        def get_user_config(self, _uid):
+            return None
+
+    class _Client:
+        def get_open_position(self, account_id=None, symbol=None):
+            return {"side": "sell", "qty": 2.0, "entry_price": 6000.0}
+
+    cfg = UserConfig(broker="tradelocker", credentials={})
+    cfg.account_id = "1"
+    cfg.account_spec = "demo"
+    cfg.strategy.symbol = "MES"
+    eng = UserTradingEngine(1, cfg, _Store())
+    eng._last_price = 5980.0
+    adopted = asyncio.run(eng._adopt_broker_position(_Client()))
+    assert adopted is True
+    assert eng._state.position_side == -1
+    assert eng._state.position_qty == 2.0
+    assert eng._state.entry_price == 6000.0
+    assert eng._open_trade is not None and eng._open_trade["mode"] == "adopted"
+    assert eng.snapshot.position.startswith("short")
+    # A tracked position is never adopted twice.
+    assert asyncio.run(eng._adopt_broker_position(_Client())) is False
+
+    flat = UserTradingEngine(1, cfg, _Store())
+    flat._last_price = 5980.0
+
+    class _FlatClient:
+        def get_open_position(self, account_id=None, symbol=None):
+            return None
+
+    assert asyncio.run(flat._adopt_broker_position(_FlatClient())) is False
+    assert flat._state.position_side == 0

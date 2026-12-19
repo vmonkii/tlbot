@@ -951,6 +951,7 @@ class UserTradingEngine:
                         self._last_price,
                         event_timestamp=time.time(),
                     )
+                    await self._adopt_broker_position(client)
                     await self._handle_position(client, signal)
                     manual = getattr(self, "_manual", None)  # chart button: (side, expires)
                     if manual:
@@ -1536,6 +1537,51 @@ class UserTradingEngine:
         self._state.last_exit_reason = ""
         self._state.last_error = ""
         self._brain_note_entry(signal, side=desired_side, sl_price=sl_price_for_order, quantity=quantity)
+
+    async def _adopt_broker_position(self, client: BrokerClient) -> bool:
+        """Take over a position that is already open on the active account.
+
+        After a restart the engine has no local state. Without this an old
+        position would not get the trailing stop or the exit rules until a new
+        signal arrived. The broker entry price and size become the position and
+        the normal exit rules manage it from here.
+        """
+        if self._state.position_side != 0:
+            return False
+        now = time.time()
+        last_check = float(getattr(self, "_adopt_check_ts", 0.0) or 0.0)
+        if now - last_check < 5.0:
+            return False
+        self._adopt_check_ts = now
+        position = await self._get_broker_position(client, symbol=self._config.strategy.symbol)
+        if not position:
+            return False
+        side = self._apply_broker_position(position)
+        if side == 0:
+            return False
+        if self._last_price is not None:
+            self._state.high_water_price = float(self._last_price)
+            self._state.low_water_price = float(self._last_price)
+        self._state.trailing_stop_price = 0.0
+        self._state.broker_stop_price = 0.0
+        self._state.broker_stop_last_push_ts = 0.0
+        try:
+            strategy = self._config.strategy
+            entry = float(self._state.entry_price or self._last_price or 0.0)
+            qty = float(self._state.position_qty or 0.0)
+            risk_pct = max(0.0, float(getattr(strategy, "min_risk_percent", 0.0) or 0.0))
+            self._open_trade = {
+                "opened_at": now, "symbol": strategy.symbol, "broker": self._config.broker,
+                "is_paper": is_paper_config(self._config), "mode": "adopted",
+                "tf": int(strategy.timeframe_seconds), "side": side, "qty": qty, "entry": entry,
+                "risk_money": entry * risk_pct / 100.0 if entry > 0 else 0.0,
+                "quality": 0.0, "risk_mult": 1.0, "levels_set": False,
+                "allout": self._allout, "note": "adopted open position",
+            }
+        except Exception:  # noqa: BLE001 - bookkeeping must never stop adoption
+            self._open_trade = None
+        self._state.last_error = ""
+        return True
 
     async def _handle_position(self, client: BrokerClient, signal: StrategySignal) -> None:
         if self._state.position_side == 0:

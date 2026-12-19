@@ -1225,7 +1225,8 @@ class TradeLockerBrokerClient:
         the new account lists ETHUSD). Clear our caches and the SDK caches so
         every lookup uses the active account only.
         """
-        for name in ("_symbol_cache", "_symbol_specs_cache", "_details_cache", "_fx_usd_cache"):
+        for name in ("_symbol_cache", "_symbol_specs_cache", "_details_cache", "_fx_usd_cache",
+                     "_instrument_names_cache"):
             cache = self.__dict__.get(name)
             if isinstance(cache, dict):
                 cache.clear()
@@ -1268,6 +1269,14 @@ class TradeLockerBrokerClient:
                 return "buy"
             if float(raw_side) < 0:
                 return "sell"
+        try:
+            numeric = float(raw_side)  # numpy numbers and numeric strings
+        except (TypeError, ValueError):
+            return ""
+        if numeric > 0:
+            return "buy"
+        if numeric < 0:
+            return "sell"
         return ""
 
     def _resolve_symbol_spec(self, symbol: str) -> dict[str, Any]:
@@ -1596,6 +1605,143 @@ class TradeLockerBrokerClient:
                 if value is not None:
                     return float(value)
         return float(ask_price)
+
+    # ---- open positions (read side) --------------------------------------
+    def _open_position_records(self, account_id: str | None) -> list[dict[str, Any]] | None:
+        """Raw open position rows for the selected account; None if the SDK cannot list them."""
+        selected_account_id = str(account_id).strip() if account_id is not None else ""
+        account_context_selected, _ = self._select_account_context(account_id)
+        if selected_account_id and not account_context_selected:
+            raise BrokerApiError(
+                f"TradeLocker could not select account context for account_id={selected_account_id}."
+            )
+        getter = getattr(self._tl, "get_all_positions", None)
+        if not callable(getter):
+            return None
+        return _records_from_any(self._call_with_retry(getter))
+
+    def _instrument_id_names(self) -> dict[int, str]:
+        """Instrument id -> broker name map, cached until the account changes."""
+        cached = self.__dict__.get("_instrument_names_cache")
+        if isinstance(cached, dict) and cached:
+            return cached
+        names: dict[int, str] = {}
+        try:
+            payload = self._call_first(["get_all_instruments"])
+        except Exception:  # noqa: BLE001 - names are optional; ids still match
+            return names
+        for row in _records_from_any(payload):
+            if not isinstance(row, dict):
+                continue
+            raw_id = row.get("tradableInstrumentId") or row.get("instrumentId") or row.get("id")
+            try:
+                instrument_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            name = str(
+                row.get("symbol") or row.get("name") or row.get("tradableInstrumentName") or ""
+            ).strip()
+            if name:
+                names[instrument_id] = name
+        if names:
+            self._instrument_names_cache = names
+        return names
+
+    @classmethod
+    def _net_open_positions(
+        cls, records: list[dict[str, Any]], names: dict[int, str] | None = None
+    ) -> list[dict[str, Any]]:
+        """One net position per instrument: side, total qty, average entry price."""
+        groups: dict[int, dict[str, Any]] = {}
+        for row in records:
+            if not isinstance(row, dict):
+                continue
+            raw_id = row.get("tradableInstrumentId")
+            if raw_id is None:
+                raw_id = row.get("instrumentId", row.get("instrument"))
+            try:
+                instrument_id = int(raw_id)
+            except (TypeError, ValueError):
+                instrument_id = 0
+            side = cls._normalize_position_side(
+                row.get("side", row.get("positionSide", row.get("direction")))
+            )
+            qty = _first_float(row, ("qty", "quantity", "positionQty", "volume"))
+            if side not in {"buy", "sell"} or qty is None or qty <= 0:
+                continue
+            price = _first_float(
+                row, ("avgPrice", "avg_price", "openPrice", "entryPrice", "entry_price")
+            )
+            group = groups.setdefault(instrument_id, {
+                "instrument_id": instrument_id, "net": 0.0,
+                "price_qty": 0.0, "priced_qty": 0.0,
+                "opened_at": None, "stop_loss": None, "take_profit": None,
+            })
+            group["net"] += qty if side == "buy" else -qty
+            if price is not None and math.isfinite(price) and price > 0:
+                group["price_qty"] += price * qty
+                group["priced_qty"] += qty
+            opened = _first_float(row, ("openDate", "open_date", "openTimestamp", "createdDate"))
+            if opened is not None and opened > 0 and (
+                group["opened_at"] is None or opened < group["opened_at"]
+            ):
+                group["opened_at"] = opened
+            for key, aliases in (
+                ("stop_loss", ("stopLoss", "stop_loss", "sl", "stopLossPrice")),
+                ("take_profit", ("takeProfit", "take_profit", "tp", "takeProfitPrice")),
+            ):
+                level = _first_float(row, aliases)
+                if level is not None and level > 0 and group[key] is None:
+                    group[key] = float(level)
+        positions: list[dict[str, Any]] = []
+        for instrument_id, group in groups.items():
+            net = group["net"]
+            if abs(net) <= 1e-12:
+                continue
+            entry = (group["price_qty"] / group["priced_qty"]) if group["priced_qty"] > 0 else 0.0
+            positions.append({
+                "symbol": (names or {}).get(instrument_id, ""),
+                "instrument_id": instrument_id,
+                "qty": abs(net),
+                "side": "buy" if net > 0 else "sell",
+                "entry_price": entry,
+                "opened_at": group["opened_at"],
+                "stop_loss": group["stop_loss"],
+                "take_profit": group["take_profit"],
+            })
+        return positions
+
+    def list_open_positions(self, *, account_id: str | None = None) -> list[dict[str, Any]]:
+        """Every open position on the active account, with its broker symbol name."""
+        records = self._open_position_records(account_id)
+        if not records:
+            return []
+        return self._net_open_positions(records, self._instrument_id_names())
+
+    def get_open_position(
+        self,
+        *,
+        account_id: str | None = None,
+        symbol: str | None = None,
+    ) -> dict[str, Any] | None:
+        """The open position on `symbol` for the active account, or None when flat."""
+        if not symbol:
+            return None
+        records = self._open_position_records(account_id)
+        if not records:
+            return None
+        target_id = self._resolve_instrument_id(symbol)
+        positions = self._net_open_positions(records)
+        for pos in positions:
+            if target_id and pos.get("instrument_id") == target_id:
+                return pos
+        names = self._instrument_id_names()
+        wanted = str(symbol).strip().upper()
+        for pos in positions:
+            name = str(names.get(pos.get("instrument_id", 0), "")).strip().upper()
+            if name and name == wanted:
+                return pos
+        return None
 
     def close_symbol_position(
         self,

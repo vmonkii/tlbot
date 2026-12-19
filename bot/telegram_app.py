@@ -1202,7 +1202,9 @@ def _paper_lines(snapshot: StatusSnapshot) -> list[str]:
     if getattr(snapshot, "allout_exit_summary", ""):
         lines.append(f"Exits: {_esc(snapshot.allout_exit_summary)}")
     if snapshot.active_mode:
-        lines.append(f"Open setup: {_esc(_strategy_mode_name(snapshot.active_mode))} · {snapshot.active_tf}s · risking ${snapshot.last_risk_usd:,.2f} ({snapshot.last_risk_percent:.2f}% · {snapshot.risk_multiplier:.2f}× learned)")
+        setup = ("Adopted (was already open)" if snapshot.active_mode == "adopted"
+                 else f"{_esc(_strategy_mode_name(snapshot.active_mode))} · {snapshot.active_tf}s")
+        lines.append(f"Open setup: {setup} · risking ${snapshot.last_risk_usd:,.2f} ({snapshot.last_risk_percent:.2f}% · {snapshot.risk_multiplier:.2f}× learned)")
     if snapshot.skip_reason:
         lines.append(f"Last skip: {_esc(snapshot.skip_reason)}")
     return lines
