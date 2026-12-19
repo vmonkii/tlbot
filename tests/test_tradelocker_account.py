@@ -352,7 +352,7 @@ def test_tradelocker_rate_limit_stops_retries_and_cools_down_shared_state():
 
     client = object.__new__(TradeLockerBrokerClient)
     client._tl = TL()
-    with pytest.raises(BrokerApiError, match="rate limit"):
+    with pytest.raises(BrokerApiError, match="Cloudflare 1015"):
         client._call_with_retry(client._tl.get_quotes, 4709)
     assert calls == [4709]
     # The next call is blocked in memory; it must not touch the network.
@@ -360,6 +360,9 @@ def test_tradelocker_rate_limit_stops_retries_and_cools_down_shared_state():
         client._call_with_retry(client._tl.get_quotes, 4690)
     assert calls == [4709]
     assert brokers._TL_COOLDOWN_UNTIL > 0
+    import time
+    remaining = brokers._TL_COOLDOWN_UNTIL - time.monotonic()
+    assert remaining > 800      # Cloudflare 1015 gets a long cooldown, not 65 seconds
 
 
 def test_cloudflare_1015_html_page_is_detected_as_rate_limit():
@@ -431,6 +434,26 @@ def test_sdk_shaped_429_html_error_without_response_is_rate_limit():
         "from https://demo.tradelocker.com/backend-api/trade/quotes: '403 Client Error: Forbidden for url'"
     )
     assert brokers._tl_is_rate_limit_error(html403) is True
+
+
+def test_plain_429_cooldown_uses_retry_after():
+    import requests
+    import time
+    from bot import brokers
+
+    class TL:
+        def get_quotes(self, instrument_id):
+            raise requests.HTTPError(
+                "Received response: '{}' from https://demo.tradelocker.com/backend-api/trade/quotes: "
+                "'429 Client Error: Too Many Requests for url'"
+            )
+
+    client = object.__new__(TradeLockerBrokerClient)
+    client._tl = TL()
+    with pytest.raises(BrokerApiError, match="rate limit"):
+        client._call_with_retry(client._tl.get_quotes, 4709)
+    remaining = brokers._TL_COOLDOWN_UNTIL - time.monotonic()
+    assert 50 <= remaining <= 70
 
 
 def test_sdk_builtin_retry_is_disabled_on_client():

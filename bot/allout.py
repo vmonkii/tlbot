@@ -2207,6 +2207,22 @@ class AllOutScanner:
         got a price once every few tens of seconds and its bars - and therefore
         its signals - arrived far too slowly to ever trade.
         """
+        cooldown = getattr(client, 'rate_limit_remaining', None)
+        if callable(cooldown):
+            try:
+                remaining = float(cooldown())
+            except Exception:
+                remaining = 0.0
+            if math.isfinite(remaining) and remaining > 0:
+                kind_getter = getattr(client, 'rate_limit_kind', None)
+                try:
+                    kind = str(kind_getter() or '').strip() if callable(kind_getter) else ''
+                except Exception:
+                    kind = ''
+                label = f' ({kind})' if kind else ''
+                self.last_error = (f'TradeLocker cooling down after a rate-limit block{label}; '
+                                   f'next try in {int(math.ceil(remaining))}s.')
+                return
         await self._drain_chart_queue(client)
         now = time.time()
         await self._adopt_open_positions(client, now)

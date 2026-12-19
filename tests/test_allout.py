@@ -450,3 +450,24 @@ def test_rate_limit_cooldown_does_not_drop_market(tmp_path):
                                   time.time()))
     assert "EURUSD" in sc.markets
     assert sc._misses.get("EURUSD", 0) == 0
+
+
+def test_scan_skips_while_tradelocker_cools_down(tmp_path):
+    sc = _real_allout_scanner(tmp_path)
+    calls = []
+
+    class Client:
+        def rate_limit_remaining(self):
+            return 120.0
+
+        def get_last_price(self, symbol):
+            calls.append(("quote", symbol))
+            return 1.10
+
+        def list_open_positions(self, **kwargs):
+            calls.append(("positions",))
+            return []
+
+    asyncio.run(sc._scan(Client()))
+    assert calls == []
+    assert "cooling down" in sc.last_error.lower()

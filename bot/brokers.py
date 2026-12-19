@@ -34,6 +34,7 @@ _TL_NEXT_SLOT_AT: dict[str, float] = {}
 _TL_COOLDOWN_UNTIL = 0.0
 _TL_COOLDOWN_STRIKES = 0
 _TL_LAST_RATE_LIMIT_AT = 0.0
+_TL_LAST_LIMIT_KIND = ""
 _TL_GLOBAL_INTERVAL = 0.10
 _TL_QUOTE_INTERVAL = 0.20          # max ~5 quote calls per second
 _TL_BUCKET_INTERVAL = {
@@ -49,12 +50,13 @@ _TL_BUCKET_INTERVAL = {
 
 def _reset_tradelocker_rate_limit_state() -> None:
     """Test helper: clear the shared TradeLocker gate state."""
-    global _TL_COOLDOWN_UNTIL, _TL_COOLDOWN_STRIKES, _TL_LAST_RATE_LIMIT_AT
+    global _TL_COOLDOWN_UNTIL, _TL_COOLDOWN_STRIKES, _TL_LAST_RATE_LIMIT_AT, _TL_LAST_LIMIT_KIND
     with _TL_GATE_LOCK:
         _TL_NEXT_SLOT_AT.clear()
         _TL_COOLDOWN_UNTIL = 0.0
         _TL_COOLDOWN_STRIKES = 0
         _TL_LAST_RATE_LIMIT_AT = 0.0
+        _TL_LAST_LIMIT_KIND = ""
 
 
 def _tl_bucket_for(fn_name: str) -> str:
@@ -143,23 +145,42 @@ def _tl_retry_after_seconds(exc: Exception) -> float | None:
     return None
 
 
+def _tl_is_cloudflare_block(exc: Exception) -> bool:
+    status, low, _resp = _tl_inspect_error(exc)
+    if status == 403 or "403 client error" in low:
+        return True
+    return any(k in low for k in ("1015", "cloudflare", "attention required"))
+
+
 def _tl_start_rate_limit_cooldown(exc: Exception) -> float:
     """Block all TradeLocker calls for a while; repeat hits wait even longer."""
-    global _TL_COOLDOWN_UNTIL, _TL_COOLDOWN_STRIKES, _TL_LAST_RATE_LIMIT_AT
+    global _TL_COOLDOWN_UNTIL, _TL_COOLDOWN_STRIKES, _TL_LAST_RATE_LIMIT_AT, _TL_LAST_LIMIT_KIND
     now = time.monotonic()
+    cloudflare = _tl_is_cloudflare_block(exc)
     with _TL_GATE_LOCK:
+        _TL_LAST_LIMIT_KIND = "Cloudflare 1015" if cloudflare else "HTTP 429"
         if _TL_COOLDOWN_UNTIL > now:
             return _TL_COOLDOWN_UNTIL - now
-        if _TL_LAST_RATE_LIMIT_AT and now - _TL_LAST_RATE_LIMIT_AT < 900.0:
-            _TL_COOLDOWN_STRIKES = min(_TL_COOLDOWN_STRIKES + 1, 5)
+        if _TL_LAST_RATE_LIMIT_AT and now - _TL_LAST_RATE_LIMIT_AT < 3600.0:
+            _TL_COOLDOWN_STRIKES = min(_TL_COOLDOWN_STRIKES + 1, 4)
         else:
             _TL_COOLDOWN_STRIKES = 1
-        base = _tl_retry_after_seconds(exc) or 65.0
-        base = max(30.0, min(base, 300.0))
-        delay = min(base * (2 ** (_TL_COOLDOWN_STRIKES - 1)), 300.0)
+        if cloudflare:
+            # Cloudflare 1015 blocks the IP; probing every minute keeps it blocked.
+            base = 900.0
+            cap = 3600.0
+        else:
+            base = _tl_retry_after_seconds(exc) or 60.0
+            base = max(30.0, min(base, 300.0))
+            cap = 600.0
+        delay = min(base * (2 ** (_TL_COOLDOWN_STRIKES - 1)), cap)
         _TL_COOLDOWN_UNTIL = max(_TL_COOLDOWN_UNTIL, now + delay)
         _TL_LAST_RATE_LIMIT_AT = now
         return delay
+
+
+def _tl_rate_limit_kind(exc: Exception) -> str:
+    return "Cloudflare 1015" if _tl_is_cloudflare_block(exc) else "rate limit"
 
 
 def _tl_wait_for_slot(fn_name: str) -> None:
@@ -815,9 +836,10 @@ class TradeLockerBrokerClient:
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 if not isinstance(exc, BrokerApiError) and _tl_is_rate_limit_error(exc):
+                    kind = _tl_rate_limit_kind(exc)
                     wait = _tl_start_rate_limit_cooldown(exc)
                     raise BrokerApiError(
-                        f"TradeLocker rate limit hit; cooling down for {int(math.ceil(wait))}s."
+                        f"TradeLocker {kind} hit; cooling down for {int(math.ceil(wait))}s."
                     ) from exc
                 if attempt >= max_attempts or not self._is_transient_tl_error(exc):
                     raise
@@ -1516,6 +1538,18 @@ class TradeLockerBrokerClient:
         except Exception:  # noqa: BLE001
             return False
         return self._session_allows_trading(spec) is False
+
+    def rate_limit_remaining(self) -> float:
+        """Seconds left in the shared TradeLocker cooldown (0 when calls are allowed)."""
+        with _TL_GATE_LOCK:
+            return max(0.0, _TL_COOLDOWN_UNTIL - time.monotonic())
+
+    def rate_limit_kind(self) -> str:
+        """Which kind of rate-limit block started the current cooldown."""
+        with _TL_GATE_LOCK:
+            if _TL_COOLDOWN_UNTIL <= time.monotonic():
+                return ""
+            return _TL_LAST_LIMIT_KIND
 
     def contract_spec(self, symbol: str, price: float = 0.0) -> dict[str, float]:
         """USD value and allowed sizes of 1 lot, as the broker reports them."""
