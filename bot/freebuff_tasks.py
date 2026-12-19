@@ -678,6 +678,91 @@ def run_freebuff_login(notify=None, timeout: int = 300, env: dict | None = None)
     return tail or "(no output)"
 
 
+def _manicode_dirs(env: dict) -> List[Path]:
+    """Freebuff's config roots (where it stores projects/<name>/chats/<id>/chat-messages.json)."""
+    home = Path(env.get("HOME") or os.path.expanduser("~"))
+    roots = [home / ".config" / "manicode", home / ".config" / "freebuff", home / ".freebuff", home / ".codebuff"]
+    return [r for r in roots if r.is_dir()]
+
+
+def _chat_files(env: dict) -> List[Path]:
+    out: List[Path] = []
+    for root in _manicode_dirs(env):
+        try:
+            out.extend(root.glob("projects/*/chats/*/chat-messages.json"))
+        except OSError:
+            pass
+    return out
+
+
+def _chat_snapshot(env: dict) -> Dict[str, int]:
+    snap: Dict[str, int] = {}
+    for path in _chat_files(env):
+        try:
+            snap[str(path)] = path.stat().st_mtime_ns
+        except OSError:
+            pass
+    return snap
+
+
+def _chat_reply(path: Path) -> tuple[str, bool] | None:
+    """Return (answer_text, complete) from a Freebuff chat-messages.json file, or None."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return None
+    if not isinstance(data, list):
+        return None
+    last_user = -1
+    for i, msg in enumerate(data):
+        if isinstance(msg, dict) and str(msg.get("variant", "")).lower() == "user":
+            last_user = i
+    if last_user < 0:
+        return None
+    texts: List[str] = []
+    complete_flags: List[bool] = []
+    for msg in data[last_user + 1:]:
+        if not isinstance(msg, dict):
+            continue
+        if str(msg.get("variant", "")).lower() != "ai":
+            continue
+        if "isComplete" in msg:
+            complete_flags.append(bool(msg.get("isComplete")))
+        for block in msg.get("blocks") or []:
+            if not isinstance(block, dict):
+                continue
+            if str(block.get("type", "")).lower() != "text":
+                continue
+            btype = str(block.get("textType") or block.get("text_type") or "text").lower()
+            if btype == "reasoning":
+                continue
+            content = block.get("content")
+            if isinstance(content, str) and content.strip():
+                texts.append(content.strip())
+    if not texts:
+        return None
+    complete = all(complete_flags) if complete_flags else True
+    return "\n\n".join(texts).strip(), complete
+
+
+def _poll_chat_reply(env: dict, before: Dict[str, int], since_ns: int) -> tuple[str, bool] | None:
+    """Pick the newest chat transcript created or updated by the current Freebuff run."""
+    best: tuple[int, tuple[str, bool]] | None = None
+    for path in _chat_files(env):
+        try:
+            mtime = path.stat().st_mtime_ns
+        except OSError:
+            continue
+        if before.get(str(path)) == mtime:
+            continue
+        if str(path) not in before and mtime < since_ns - 10_000_000_000:
+            continue
+        info = _chat_reply(path)
+        if info and (best is None or mtime > best[0]):
+            best = (mtime, info)
+    return best[1] if best else None
+
+
 def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: str | None = None,
                      env: dict | None = None) -> tuple[str, str]:
     """Drive the freebuff TUI in a pty and return (reply_text, status).
@@ -701,6 +786,8 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
     env = env or freebuff_env()
     binary = find_freebuff_bin(env)
     cwd = cwd or os.getcwd()
+    started_ns = time.time_ns()
+    chat_before = _chat_snapshot(env)
 
     ready_idle = env_seconds("FREEBUFF_READY_IDLE", 6.0)
     done_quiet = env_seconds("FREEBUFF_DONE_QUIET", 15.0)
@@ -829,6 +916,9 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
     got_reply = False
     baseline_set: set = set()
     saw_login = False
+    transcript_reply = ""
+    chat_polled = 0.0
+    splash_action_at = 0.0
     try:
         # Phase 1: wait until the TUI is ready for input (or startup goes quiet / needs login/picker).
         start = time.time()
@@ -846,6 +936,23 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
             st = _state()
             if st["needs_login"] or st["needs_project"]:
                 break
+            screen_txt = " ".join(_rows())
+            if any(k in screen_txt for k in ("Freebuff is already running", "Only one freebuff instance", "Take over")):
+                return ("⚠️ Another Freebuff session is already running. Wait a moment and try again.", "no_reply")
+            if "Not enough Freebucks" in screen_txt or "Not enough hours" in screen_txt:
+                return ("⚠️ Freebuff has no hours or Freebucks left right now. Try again later.", "no_reply")
+            if ("Session ended" in screen_txt or "Press Enter to continue in a new session" in screen_txt) and time.time() - splash_action_at > 1.5:
+                # Fresh process after a hard-killed session: Esc goes to the normal start screen.
+                _write(b"\x1b")
+                splash_action_at = time.time()
+                _drain(0.4)
+                continue
+            if (("Start coding for free" in screen_txt or ("See all" in screen_txt and "models" in screen_txt))
+                    and not st["ready"] and time.time() - splash_action_at > 2.0):
+                _write(b"\r")
+                splash_action_at = time.time()
+                _drain(0.4)
+                continue
             if st["ready"] and not st["busy"]:
                 ready = True
                 break
@@ -962,10 +1069,39 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
             def _on_screen() -> bool:
                 return any(probe in l for l in _rows())
 
-            _write(one_line.encode("utf-8"))
-            _drain(0.5)
-            if not _on_screen():
-                _drain(0.5)
+            def _input_landed() -> bool:
+                if _on_screen():
+                    return True
+                st = _state()
+                if st["busy"] or st["needs_login"]:
+                    return True
+                rows = _rows()
+                joined = "\n".join(rows)
+                if re.search(r"(?i)(pasted|\[\s*\d+\s*(?:chars|lines))", joined):
+                    return True
+                if not any(("Enter a coding task" in r) or ("Type a message" in r) for r in rows) and not st["ready"]:
+                    return True
+                return False
+
+            def _paste_prompt() -> None:
+                # Bracketed paste: this is how the real TUI accepts a pasted prompt (and turns a
+                # long one into a "Pasted text" chip) without swallowing early keystrokes.
+                _write(b"\x1b[200~" + one_line.encode("utf-8") + b"\x1b[201~")
+
+            _paste_prompt()
+            end_land = time.time() + 5.0
+            while time.time() < end_land:
+                _read(0.2)
+                if _input_landed():
+                    break
+            else:
+                # One retry: Freebuff flushes early keystrokes right after its first paint.
+                _paste_prompt()
+                end_land = time.time() + 4.0
+                while time.time() < end_land:
+                    _read(0.2)
+                    if _input_landed():
+                        break
             _write(b"\r")
             t0 = time.time()
             deadline = (t0 + timeout) if timeout else float("inf")
@@ -977,6 +1113,14 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
                 if STOP.is_set():
                     status = "stopped"
                     break
+                if time.time() - chat_polled >= 1.0:
+                    chat_polled = time.time()
+                    found = _poll_chat_reply(env, chat_before, started_ns)
+                    if found and found[1]:
+                        transcript_reply = found[0]
+                        got_reply = True
+                        status = "done"
+                        break
                 data = _read(0.25)
                 if data is None:
                     break
@@ -1010,8 +1154,8 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
                             status = "no_reply"
                             break
                         retries += 1
-                        if not _on_screen():
-                            _write(one_line.encode("utf-8"))
+                        if not _input_landed():
+                            _paste_prompt()
                             _drain(0.5)
                         _write(b"\r")
                         last_data = time.time()
@@ -1040,6 +1184,12 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
                     status = "exited"
                 else:
                     status = "no_reply"
+            if not transcript_reply and status not in ("login", "stopped"):
+                found = _poll_chat_reply(env, chat_before, started_ns)
+                if found and found[1]:
+                    transcript_reply = found[0]
+                    if status != "done":
+                        status = "done"
     finally:
         try:
             os.killpg(proc.pid, 15)
@@ -1060,16 +1210,20 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
 
     if status == "login" or saw_login:
         return "⚠️ Freebuff isn't logged in. Send /freebuff login first.", "login"
-    final_clean = clean_screen_lines(_rows(), prompt)
-    ans = [l for l in final_clean if l not in baseline_set] if baseline_set else list(final_clean)
-    if not ans:
-        ans = final_clean
-    out = "\n".join(ans).strip()
-    if status == "exited" and out:
+    if transcript_reply:
+        out = transcript_reply.strip()
         status = "done"
-    if status == "exited" and not out:
-        raw_clean = strip_ansi("".join(raw)).strip()
-        out = raw_clean[-1500:] or "(freebuff exited early)"
+    else:
+        final_clean = clean_screen_lines(_rows(), prompt)
+        ans = [l for l in final_clean if l not in baseline_set] if baseline_set else list(final_clean)
+        if not ans:
+            ans = final_clean
+        out = "\n".join(ans).strip()
+        if status == "exited" and out:
+            status = "done"
+        if status == "exited" and not out:
+            raw_clean = strip_ansi("".join(raw)).strip()
+            out = raw_clean[-1500:] or "(freebuff exited early)"
     if os.environ.get("FREEBUFF_DEBUG") == "1" and screen is not None:
         dump = "\n".join(l.rstrip() for l in _rows() if l.strip())
         out = (out + "\n\n[raw screen]\n" + dump).strip()
