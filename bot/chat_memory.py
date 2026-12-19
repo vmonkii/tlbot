@@ -141,7 +141,13 @@ def history_for_prompt(question: str = "", *, uid: Any = None, recent: int = 14,
     if older and question:
         scored: list[tuple[float, int, dict[str, Any]]] = []
         q = _tokens(question)
+        seen_old: set[tuple[str, str]] = set()
         for idx, it in enumerate(older):
+            # Repeated stock replies must not crowd out the earlier messages that matter.
+            old_key = (str(it.get("role") or "").upper(), str(it.get("text") or "").strip())
+            if old_key in seen_old:
+                continue
+            seen_old.add(old_key)
             words = _tokens(str(it.get("text") or ""))
             overlap = q & words
             if overlap:

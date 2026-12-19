@@ -501,6 +501,7 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
         <h3>Neuron Map <span class="right" id="neuron-meta">Nova agent council</span></h3>
         <canvas id="neuron-canvas" height="390" aria-label="Nova neuron map"></canvas>
         <div id="neuron-legend" class="neuron-legend"></div>
+        <div id="neuron-active" class="hint" style="margin-top:8px">Ask Nova a question. The agents used for the answer light up on this map.</div>
       </div>
       <div class="card lift">
         <h3>📰 World News Watchlist <span class="right">cached 10 min</span></h3>
@@ -837,6 +838,7 @@ let S = null, M = null, B = null, BT = null, MK = null, FB = null, RK = null, DK
 let chatHistory = [];
 let novaHistoryLoaded = false;
 let novaBusy = false;
+let neuronActive = null;
 let agentFilter = '';
 let novaFetchedAt = 0;
 let voiceOn = false;
@@ -1738,7 +1740,17 @@ async function novaAsk(question, mode){
       wait.classList.remove('typing');
       wait.textContent = (res && res.reply) || '(no reply)';
       const meta = [];
-      if (res && res.count) meta.push(res.count + ' agents');
+      if (res && res.count) meta.push(res.count + ' agents used');
+      if (res && res.sources && res.sources.length) meta.push(res.sources.length + ' sources');
+      if (res && res.research && res.research.used) {
+        const c = res.research.counts || {};
+        const bits = [];
+        if (c.web) bits.push(c.web + ' web');
+        if (c.google_news) bits.push(c.google_news + ' news');
+        if (c.social) bits.push(c.social + ' social');
+        if (c.trending) bits.push(c.trending + ' trending tickers');
+        meta.push('live research: ' + (bits.join(' + ') || 'yes'));
+      }
       if (res && res.mode) meta.push('mode: ' + res.mode);
       if (res && res.model) meta.push('model: ' + res.model);
       if (res && res.fallback) meta.push('headlines fallback');
@@ -1747,6 +1759,10 @@ async function novaAsk(question, mode){
         m.className = 'meta';
         meta.forEach(x => { const s = document.createElement('span'); s.className = 'pchip'; s.textContent = x; m.appendChild(s); });
         wait.appendChild(m);
+      }
+      if (res && Array.isArray(res.agents) && res.agents.length) {
+        neuronActive = new Set(res.agents);
+        drawNeuron();
       }
     }
     refreshAll(true);
@@ -1771,6 +1787,9 @@ function drawNeuron(){
   const teams = nodes.filter(n => n.kind === 'team');
   const agents = nodes.filter(n => n.kind === 'agent');
   const models = nodes.filter(n => n.kind === 'model');
+  const activeAgents = neuronActive ? new Set(agents.filter(a => neuronActive.has(a.id)).map(a => a.id)) : null;
+  const activeTeams = new Set();
+  if (activeAgents) agents.forEach(a => { if (activeAgents.has(a.id)) activeTeams.add('team:' + (a.team || '')); });
   const cx = W / 2, cy = H / 2;
   const R = Math.min(W, H);
   const pos = { nova: {x: cx, y: cy} };
@@ -1797,8 +1816,9 @@ function drawNeuron(){
   links.forEach(l => {
     const a = pos[l.source], b = pos[l.target];
     if (!a || !b) return;
-    ctx.strokeStyle = 'rgba(155,140,255,.15)';
-    ctx.lineWidth = 1;
+    const hot = activeAgents && (activeAgents.has(l.target) || activeTeams.has(l.target) || activeTeams.has(l.source));
+    ctx.strokeStyle = hot ? 'rgba(45,226,255,.55)' : 'rgba(155,140,255,.15)';
+    ctx.lineWidth = hot ? 1.4 : 1;
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
   });
   nodes.forEach(n => {
@@ -1818,9 +1838,22 @@ function drawNeuron(){
       ctx.font = '700 8px ui-monospace,monospace';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText('NOVA', p.x, p.y + 0.5);
+      if (activeAgents && activeAgents.size) {
+        ctx.strokeStyle = 'rgba(45,226,255,.85)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(p.x, p.y, 19, 0, Math.PI * 2); ctx.stroke();
+      }
     } else if (n.kind === 'team') {
+      const onTeam = activeTeams && activeTeams.has(n.id);
+      const dimTeam = activeAgents && !onTeam;
+      ctx.globalAlpha = dimTeam ? 0.45 : 1;
       ctx.fillStyle = n.color || '#2de2ff';
-      ctx.beginPath(); ctx.arc(p.x, p.y, 6.5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x, p.y, onTeam ? 8 : 6.5, 0, Math.PI * 2); ctx.fill();
+      if (onTeam) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(p.x, p.y, 11, 0, Math.PI * 2); ctx.stroke();
+      }
       ctx.fillStyle = '#dfe6ff';
       ctx.font = '600 10px ui-sans-serif,system-ui,sans-serif';
       ctx.textAlign = 'center';
@@ -1840,18 +1873,39 @@ function drawNeuron(){
       ctx.textAlign = 'center'; ctx.textBaseline = 'top';
       ctx.fillText(String(n.label || '').replace(/_/g, ' ').slice(0, 15), p.x, p.y + 7);
     } else {
-      ctx.globalAlpha = 0.85;
+      const on = activeAgents && activeAgents.has(n.id);
+      const dim = activeAgents && !on;
+      ctx.globalAlpha = on ? 1 : (dim ? 0.2 : 0.85);
+      if (on) {
+        ctx.fillStyle = 'rgba(45,226,255,.25)';
+        ctx.beginPath(); ctx.arc(p.x, p.y, 9, 0, Math.PI * 2); ctx.fill();
+      }
       ctx.fillStyle = n.color || '#2de2ff';
-      ctx.beginPath(); ctx.arc(p.x, p.y, 2.4, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x, p.y, on ? 4.5 : 2.4, 0, Math.PI * 2); ctx.fill();
+      if (on) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(p.x, p.y, 5.8, 0, Math.PI * 2); ctx.stroke();
+      }
     }
     ctx.restore();
   });
   const meta = $('#neuron-meta');
-  if (meta) meta.textContent = agents.length + ' agents · ' + teams.length + ' teams · ' + models.length + ' providers';
+  if (meta) meta.textContent = ((activeAgents && activeAgents.size) ? activeAgents.size + ' agents used in last answer · ' : '') + agents.length + ' agents · ' + teams.length + ' teams · ' + models.length + ' providers';
   const lg = $('#neuron-legend');
   if (lg) {
     lg.innerHTML = teams.map(t => '<span class="pchip"><i class="dotc" style="background:' + esc(t.color || '#2de2ff') + '"></i>' + esc(t.label || '') + ' (' + (Number(t.count) || 0) + ')</span>').join('') +
       models.map(m => '<span class="pchip">' + esc(m.label || '') + (m.ready ? ' ✓' : ' —') + '</span>').join('');
+  }
+  const act = $('#neuron-active');
+  if (act) {
+    if (activeAgents && activeAgents.size) {
+      const picked = agents.filter(a => activeAgents.has(a.id)).map(a => a.label || a.id);
+      const extra = picked.length > 8 ? ' +' + (picked.length - 8) + ' more' : '';
+      act.textContent = 'Lighting up ' + picked.length + ' agents used for the last answer: ' + picked.slice(0, 8).join(' · ') + extra;
+    } else {
+      act.textContent = 'Ask Nova a question. The agents used for the answer light up on this map.';
+    }
   }
 }
 

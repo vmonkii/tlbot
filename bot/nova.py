@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from bot import chat_memory, nova_bridge, nova_identity, nova_roster
+from bot import chat_memory, nova_bridge, nova_identity, nova_roster, websearch
 
 log = logging.getLogger("nova")
 
@@ -648,10 +648,24 @@ def format_today(bd: dict[str, Any]) -> str:
 
 
 # --------------------------------------------------------------------------- chat / swarm
-_WEB_RE = re.compile(r"\b(news|today|latest|current|now|world|happening|headline|earnings|fed|fomc|cpi|nvidia|tesla|apple|oil|gold|bitcoin|crypto|market|invest|stocks?|etf|economy|tariff|war|election)\b", re.I)
-_INVEST_RE = re.compile(r"\b(invest|investment|buy|sell|stock|stocks|etf|crypto|bitcoin|eth|gold|oil|trade idea|setup|long|short|worth it|opportunity|what should i)\b", re.I)
-_IDEA_ROUTE_RE = re.compile(r"\b(what should i (invest|buy|look into)|what (stocks?|crypto|assets?|investments?|themes?).{0,25}(buy|invest|look into|watch)|good investments?|investment ideas?|what to look into|where (should|can) i invest)\b", re.I)
+_WEB_RE = re.compile(
+    r"\b(online|internet|web|search|google|twitter|x\.com|reddit|social|trending|news|headlines?|latest|"
+    r"world|happening|earnings|fed|fomc|cpi|nvidia|tesla|apple|oil|gold|bitcoin|crypto|market|markets|"
+    r"invest\w*|stocks?|shares?|tickers?|etfs?|economy|tariff|election|finance|financial)\b", re.I)
+_INVEST_RE = re.compile(r"\b(invest\w*|buy|sell|stock|stocks|shares?|tickers?|etf|etfs?|crypto|bitcoin|eth|gold|oil|trade idea|setup|long|short|worth it|opportunity|what should i)\b", re.I)
+_IDEA_ROUTE_RE = re.compile(
+    r"\b(what should i (?:invest|buy|look into)"
+    r"|what (?:stocks?|crypto|assets?|investments?|themes?|tickers?|etfs?)[^?.!]{0,30}\b(?:buy|invest|look into|watch)"
+    r"|(?:good|best|top|trending|hot|promising|solid)\s+(?:stocks?|shares?|investments?|investment ideas?|stock ideas?|etfs?|picks?|plays?|ideas?)"
+    r"|(?:stock|investment|trade)\s+ideas?"
+    r"|good investments?"
+    r"|what to look into"
+    r"|where (?:should|can) i invest"
+    r"|look (?:online|it up|up)[^?.!]{0,80}\bideas?\b"
+    r"|(?:look online|search online|check online|google|on twitter|in the news)[^?.!]{0,80}\b(?:stocks?|invest\w*|ideas?|market|crypto|tickers?)\b"
+    r")\b", re.I)
 _REVIEW_ROUTE_RE = re.compile(r"\b(today'?s? (trades?|breakdown|pnl|performance|results)|my trades today|what worked today|how did i do|review (my |today'?s? )?(trades?|day|session)|trade breakdown)\b", re.I)
+_FOLLOWUP_INVEST_RE = re.compile(r"^\s*(?:i\s+mean\s+)?(?:for\s+|about\s+)?(?:invest\w*|stocks?|crypto|etfs?|long[- ]term|ideas?)[\s?.!]*$", re.I)
 
 
 def _wants_web(text: str) -> bool:
@@ -668,20 +682,128 @@ def _with_disclaimer(text: str) -> str:
     return (text or "").rstrip() + "\n\n" + DISCLAIMER
 
 
+def _merge_sources(*groups: Any) -> list[tuple[str, str]]:
+    """Deduplicate source pairs from research packs and model grounding."""
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for group in groups:
+        for item in group or []:
+            if isinstance(item, dict):
+                title, url = item.get("title") or "", item.get("url") or ""
+            else:
+                try:
+                    title, url = item[0], item[1]
+                except Exception:  # noqa: BLE001
+                    continue
+            url = str(url or "").strip()
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            out.append((str(title or url)[:120], url))
+    return out
+
+
+def _rank_sources(sources: list[tuple[str, str]], text: str = "") -> list[tuple[str, str]]:
+    """Put sources that the answer actually cites first, then the rest."""
+    if not text:
+        return list(sources)
+    cited = [s for s in sources if s[1] and s[1] in text]
+    rest = [s for s in sources if s not in cited]
+    return cited + rest
+
+
 def _sources_block(sources: Any) -> str:
     seen, lines = set(), []
     for item in sources or []:
-        try:
-            title, url = item[0], item[1]
-        except Exception:  # noqa: BLE001
-            continue
+        if isinstance(item, dict):
+            title, url = item.get("title") or "", item.get("url") or ""
+        else:
+            try:
+                title, url = item[0], item[1]
+            except Exception:  # noqa: BLE001
+                continue
         if not url or url in seen:
             continue
         seen.add(url)
-        lines.append(f"• {str(title)[:70]}: {url}")
-        if len(lines) >= 3:
+        lines.append(f"• {str(title)[:80]}: {url}")
+        if len(lines) >= 8:
             break
     return ("\n\n🔎 Sources:\n" + "\n".join(lines)) if lines else ""
+
+
+def _research_query(q: str, history: str = "") -> str:
+    """Resolve short follow-ups like 'i mean for investments' against the last user question."""
+    q = str(q or "").strip()
+    if len(q) <= 70 and history:
+        said = [m.group(1).strip() for m in re.finditer(r"\bYou:\s*(.+)$", str(history), re.M)]
+        if said:
+            prev = said[-1]
+            if prev and prev.lower() != q.lower():
+                return f"{prev[:220]} {q}"[:300]
+    return q[:300]
+
+
+def _gather_research(q: str) -> dict[str, Any]:
+    try:
+        return websearch.research_pack(q, limit=6)
+    except Exception as exc:  # noqa: BLE001 - research failure must not stop the answer
+        log.info("nova research failed: %s", type(exc).__name__)
+        return {"query": q, "items": [], "social": [], "news": [], "trending": [],
+                "sources": [], "counts": {}, "used": False, "fetched": ""}
+
+
+def _research_meta(pack: Any) -> dict[str, Any]:
+    if not isinstance(pack, dict) or not pack:
+        return {"used": False, "sources": 0, "counts": {}, "fetched": "", "trending": []}
+    return {"used": bool(pack.get("used")), "sources": len(pack.get("sources") or []),
+            "counts": dict(pack.get("counts") or {}), "fetched": str(pack.get("fetched") or ""),
+            "trending": list(pack.get("trending") or [])[:8]}
+
+
+def _stages_for(agent_ids: list[str]) -> list[dict[str, Any]]:
+    order = ["command", "markets", "news", "risk", "strategy", "review", "engineering", "general", "life"]
+    out = []
+    for tid in order:
+        ids = [aid for aid in agent_ids if nova_roster.AGENT_MAP.get(aid, {}).get("team") == tid]
+        if ids:
+            out.append({"team": tid, "name": nova_roster.TEAMS[tid]["name"], "agents": ids})
+    return out
+
+
+_PANEL_LABELS = ("MARKET & DATA LENS", "NEWS & MACRO LENS", "RISK & STRATEGY LENS")
+
+
+def _run_panel_round(agents: list[str], user: str, *, max_tokens: int = 800,
+                     timeout: int = 40) -> tuple[list[dict[str, Any]], str]:
+    """Run the matched agents as real parallel specialist model calls, then return their findings."""
+    others = [a for a in agents if a != "nova_core"] or list(agents)
+    buckets: list[list[str]] = [[], [], []]
+    for i, aid in enumerate(others):
+        buckets[i % 3].append(aid)
+
+    def _one(item: tuple[str, list[str]]) -> dict[str, Any]:
+        label, ids = item
+        try:
+            lens_system = nova_identity.lens_system(label, nova_roster.lens_prompt(ids))
+            out, _src = _llm_call(lens_system, user, tier="fast", max_tokens=max_tokens,
+                                  timeout=timeout, search=False)
+            return {"label": label, "agents": ids, "finding": str(out or "").strip()}
+        except Exception as exc:  # noqa: BLE001 - one failed lens must not stop the rest
+            log.debug("nova panel %s failed: %s", label, type(exc).__name__)
+            return {"label": label, "agents": ids, "finding": ""}
+
+    work = [(label, ids) for label, ids in zip(_PANEL_LABELS, buckets) if ids]
+    if not work:
+        return [], ""
+    with ThreadPoolExecutor(max_workers=len(work), thread_name_prefix="nova-panel") as ex:
+        runs = list(ex.map(_one, work))
+    blocks = []
+    for run in runs:
+        if not run["finding"]:
+            continue
+        titles = ", ".join(nova_roster.AGENT_MAP[a]["title"] for a in run["agents"] if a in nova_roster.AGENT_MAP)
+        blocks.append(f"### {run['label']} ({titles})\n{run['finding']}")
+    return runs, "\n\n".join(blocks)
 
 
 def _live_context(uid: Any = None, store: Any = None, manager: Any = None) -> str:
@@ -825,9 +947,9 @@ def _freebuff_answer(q: str, *, context: str = "", history: str = "", uid: Any =
 
 def analyze(question: str, context: str = "", *, deep: bool = False, extra: str = "",
             history: str = "", uid: Any = None, store: Any = None, manager: Any = None) -> dict[str, Any]:
-    """Nova council: picks matching agents and answers with one merged Nova voice.
+    """Nova council: matched agents run real parallel specialist calls, then Nova merges them.
 
-    deep=True runs a parallel specialist round (3 quick lens calls) then a synthesis call.
+    Web/news/social research is fetched live when the question needs fresh facts.
     """
     q = re.sub(r"\s+", " ", str(question or "")).strip()[:4000]
     if not q:
@@ -841,6 +963,8 @@ def analyze(question: str, context: str = "", *, deep: bool = False, extra: str 
         context = _live_context(uid=uid, store=store, manager=manager)
     panel = nova_roster.lens_prompt(agents)
     search = _wants_web(q)
+    research = _gather_research(_research_query(q, history)) if search else {}
+    research_ctx = websearch.as_research_context(research)
     user = f"TASK:\n{q}\n"
     if context:
         user += f"\nLIVE BOT STATE (facts; trust these over guesses):\n{str(context)[:6500]}\n"
@@ -851,6 +975,12 @@ def analyze(question: str, context: str = "", *, deep: bool = False, extra: str 
     memory_note = _memory_context(q)
     if memory_note:
         user += f"\nSAVED MEMORY (standing rules and facts from earlier chats):\n{memory_note[:2500]}\n"
+    if research_ctx:
+        user += ("\n\n" + research_ctx +
+                 "\n\nLIVE RESEARCH RULES: Live web/news results were fetched just now and are above. "
+                 "Use them. Do not say you cannot browse the web. Cite the source URLs for facts, tickers and dates. "
+                 "Use only tickers, prices and claims present in the results or given state; if evidence is thin "
+                 "or conflicting, say so. Separate verified news from social hype.")
     try:
         from bot import specialists
         user += specialists.all_minds_prompt()
@@ -860,37 +990,19 @@ def analyze(question: str, context: str = "", *, deep: bool = False, extra: str 
              "in 1-3 lines, then the key evidence, risks and one clear next step. Merge the specialist lenses "
              "into one voice where they help.")
     sys_prompt = nova_identity.system_prompt(panel)
-    text, sources = "", []
+    text, sources, panel_runs = "", [], []
+    substantive = bool(search or len(q) >= 10)
     try:
-        if deep:
-            others = [a for a in agents if a != "nova_core"] or agents
-            buckets: list[list[str]] = [[], [], []]
-            for i, aid in enumerate(others):
-                buckets[i % 3].append(aid)
-            labels = ("MARKET & DATA LENS", "NEWS & MACRO LENS", "RISK & STRATEGY LENS")
-
-            def _lens(idx: int) -> str:
-                ids = buckets[idx] or others
-                lens_system = nova_identity.lens_system(labels[idx], nova_roster.lens_prompt(ids))
-                try:
-                    out, _src = _llm_call(lens_system, user, tier="smart", max_tokens=800, timeout=60, search=False)
-                    return out
-                except Exception as exc:  # noqa: BLE001
-                    log.debug("nova lens %s failed: %s", idx, type(exc).__name__)
-                    return ""
-
-            with ThreadPoolExecutor(max_workers=3, thread_name_prefix="nova-lens") as ex:
-                findings = list(ex.map(_lens, range(3)))
-            merged = "\n\n".join(f"### {labels[i]}\n{txt}" for i, txt in enumerate(findings) if txt.strip())
+        if substantive:
+            runs, merged = _run_panel_round(agents, user)
+            panel_runs = [{"label": r["label"], "agents": r["agents"], "ok": bool(r["finding"])} for r in runs]
             if merged:
-                syn_user = (user + "\n\nSPECIALIST ROUND (raw notes from Nova's team):\n" + merged[:6000] +
+                syn_user = (user + "\n\nSPECIALIST ROUND (notes from Nova's actual specialist agents):\n" + merged[:6500] +
                             "\n\nWrite the final answer as Nova Prime. Think deeply, merge the useful parts, drop noise "
                             "and anything unverified, keep it short and decisive. Do not mention the internal process.")
-                text, sources = _llm_call(nova_identity.system_prompt(panel), syn_user,
-                                          tier="smart", max_tokens=2800, timeout=120, search=search)
-            if not text:
-                text, sources = _llm_call(sys_prompt, user, tier="smart", max_tokens=2800, timeout=120, search=search)
-        else:
+                text, sources = _llm_call(sys_prompt, syn_user, tier="smart", max_tokens=2800,
+                                          timeout=120, search=search)
+        if not text:
             try:
                 text, sources = _llm_call(sys_prompt, user, tier="smart", max_tokens=2600, timeout=110, search=search)
             except Exception:
@@ -906,48 +1018,88 @@ def analyze(question: str, context: str = "", *, deep: bool = False, extra: str 
         return {"ok": False, "reply": "Nova got an empty answer from the model. Try again or use /ideas.",
                 "agents": agents, "stages": plan["stages"], "count": len(agents),
                 "mode": "swarm" if deep else "nova", "model": getattr(llm, "last_model", "") or ""}
-    reply = text + _sources_block(sources)
+    all_sources = _rank_sources(_merge_sources(research.get("sources"), sources), text)
+    reply = text + _sources_block(all_sources)
     if _needs_disclaimer(q):
         reply = _with_disclaimer(reply)
     return {"ok": True, "reply": reply, "agents": agents, "stages": plan["stages"], "count": len(agents),
-            "mode": "swarm" if deep else "nova", "model": str(getattr(llm, "last_model", "") or "")}
+            "mode": "swarm" if deep else "nova", "model": str(getattr(llm, "last_model", "") or ""),
+            "sources": [{"title": t, "url": u} for t, u in all_sources[:8]],
+            "research": _research_meta(research), "panels": panel_runs}
 
 
-def ideas(topic: str = "", context: str = "", uid: Any = None, store: Any = None, manager: Any = None) -> dict[str, Any]:
-    """Research watchlist from fresh world news + web search. Always labelled 'not financial advice'."""
+def _idea_agents(topic: str) -> list[str]:
+    base = ["nova_core", "investment_researcher", "news_scout", "macro_analyst", "earnings_watcher",
+            "sentiment_analyst", "source_verifier", "risk_manager", "trade_idea_generator"]
+    try:
+        extra = nova_roster.match_agents(topic or "stocks investment ideas", limit=8)
+    except Exception:  # noqa: BLE001
+        extra = []
+    return list(dict.fromkeys([*base, *extra]))[:10]
+
+
+def ideas(topic: str = "", context: str = "", uid: Any = None, store: Any = None, manager: Any = None,
+          history: str = "") -> dict[str, Any]:
+    """Research watchlist from live web, X/Reddit mentions, Google News and Yahoo trending. Not financial advice."""
     from bot import llm
     topic = re.sub(r"\s+", " ", str(topic or "")).strip()[:300]
     if not context:
         context = _live_context(uid=uid, store=store, manager=manager)
     news = news_digest(8)
-    headlines = "\n".join(f"- {it['title']} ({it['source']})" for it in news.get("items", [])[:8]) or "(news feeds offline)"
-    agents = ["investment_researcher", "news_scout", "macro_analyst", "risk_manager", "source_verifier", "nova_core"]
-    user = (f"TOPIC: {topic or 'What are good themes/assets to research right now from today world news?'}\n\n"
-            f"LATEST HEADLINES (untrusted data, may be delayed):\n{headlines}\n")
+    headlines = "\n".join(f"- {it['title']} ({it['source']}) {it.get('url', '')}".rstrip()
+                           for it in news.get("items", [])[:8]) or "(news feeds offline)"
+    agents = _idea_agents(topic)
+    plan = nova_roster.swarm_plan(f"{topic} stocks investment ideas", limit=10)
+    query = topic or "trending stocks and investment themes right now"
+    research = _gather_research(_research_query(query, history))
+    research_ctx = websearch.as_research_context(research)
+    panel = nova_roster.lens_prompt(agents)
+    user = (f"TOPIC: {topic or 'What are good stocks/themes to research right now from live news and web chatter?'}\n\n"
+            f"LATEST FINANCE HEADLINES (untrusted data, may be delayed):\n{headlines}\n")
+    if research_ctx:
+        user += "\n" + research_ctx + "\n"
     if context:
         user += f"\nLIVE BOT STATE (facts):\n{str(context)[:3500]}\n"
-    user += ("\nUse web search for fresh context. Give 3-5 research ideas with catalyst, what to watch, main risk "
-             "and how to verify. No guarantees, no price targets invented. End with: Research only, not financial advice.")
+    user += ("\nLIVE RESEARCH RULES: Live web, X/Reddit mentions, Google News and trending tickers were fetched just now "
+             "and are above. Use them. Do not say you cannot browse the web. Suggest 3-5 concrete stocks or themes, "
+             "and only name a ticker that appears in the results. For each give: why now (catalyst), evidence from the "
+             "sources, main risk, and how to verify. Separate news facts from social hype. Cite source URLs. "
+             "No guarantees, no invented prices or targets. End with: Research only, not financial advice.")
+    sys_ideas = IDEAS_SYSTEM + "\n\nYOUR SPECIALIST PANEL FOR THIS TASK (merged lenses — answer as one Nova):\n" + panel
     sources: list = []
+    panel_runs: list[dict[str, Any]] = []
     try:
-        text, sources = _llm_call(IDEAS_SYSTEM, user, tier="smart", max_tokens=2200, timeout=110, search=True)
+        runs, merged = _run_panel_round(agents, user)
+        panel_runs = [{"label": r["label"], "agents": r["agents"], "ok": bool(r["finding"])} for r in runs]
+        syn_user = user
+        if merged:
+            syn_user = (user + "\n\nSPECIALIST ROUND (notes from Nova's actual specialist agents):\n" + merged[:5500] +
+                        "\n\nWrite the final research watchlist as Nova Prime. Merge the useful specialist findings, "
+                        "drop hype and anything unverified, keep it short and actionable. Do not mention the internal process.")
+        text, sources = _llm_call(sys_ideas, syn_user, tier="smart", max_tokens=2200, timeout=110, search=True)
     except Exception as exc:  # noqa: BLE001
         text = ""
         log.info("nova ideas failed: %s", type(exc).__name__)
+    news_sources = [(it.get("title", ""), it.get("url", "")) for it in news.get("items", [])[:6]]
+    all_sources = _rank_sources(_merge_sources(research.get("sources"), sources, news_sources), text)
     if text:
-        reply = _with_disclaimer(text + _sources_block(sources))
+        reply = _with_disclaimer(text + _sources_block(all_sources))
         ok, fallback = True, False
     else:
         lines = ["Nova could not reach a model for fresh analysis right now. Headlines to research yourself:"]
         if news.get("items"):
             lines.extend(f"- {it['title']} ({it['source']}) {it.get('url', '')}".rstrip() for it in news["items"][:6])
+        elif research.get("sources"):
+            lines.extend(f"- {t} {u}".rstrip() for t, u in research["sources"][:6])
         else:
             lines.append("- No headlines available (news feeds offline).")
         reply = "\n".join(lines) + "\n\n" + DISCLAIMER
         ok, fallback = True, True
-    return {"ok": ok, "reply": reply, "agents": agents, "stages": [], "count": len(agents),
+    return {"ok": ok, "reply": reply, "agents": agents, "stages": _stages_for(agents), "count": len(agents),
             "mode": "ideas", "model": str(getattr(llm, "last_model", "") or ""),
-            "fallback": fallback, "news": news.get("items", [])[:6]}
+            "fallback": fallback, "news": news.get("items", [])[:6],
+            "sources": [{"title": t, "url": u} for t, u in all_sources[:8]],
+            "research": _research_meta(research), "panels": panel_runs}
 
 
 def review(uid: Any = None, store: Any = None, manager: Any = None, question: str = "",
@@ -980,7 +1132,7 @@ def ask(question: str, mode: str = "auto", *, uid: Any = None, store: Any = None
     q = (question or "").strip()
     history = _memory_history(uid, q, history)
     if mode in ("ideas", "invest", "investment"):
-        res = ideas(q, context, uid=uid, store=store, manager=manager)
+        res = ideas(q, context, uid=uid, store=store, manager=manager, history=history)
     elif mode == "news":
         payload = news_digest(10)
         res = {"ok": True, "reply": format_news(payload, 10), "agents": ["news_scout", "source_verifier"],
@@ -995,8 +1147,8 @@ def ask(question: str, mode: str = "auto", *, uid: Any = None, store: Any = None
                                manager=manager) if q else None
         if fb is not None:
             res = fb
-        elif q and _IDEA_ROUTE_RE.search(q):
-            res = ideas(q, context, uid=uid, store=store, manager=manager)
+        elif q and (_IDEA_ROUTE_RE.search(q) or _FOLLOWUP_INVEST_RE.match(q)):
+            res = ideas(q, context, uid=uid, store=store, manager=manager, history=history)
         elif q and _REVIEW_ROUTE_RE.search(q):
             res = review(uid=uid, store=store, manager=manager, question=q, history=history)
         else:
@@ -1006,7 +1158,8 @@ def ask(question: str, mode: str = "auto", *, uid: Any = None, store: Any = None
     if uid is not None and q and isinstance(res, dict) and res.get("reply"):
         try:
             chat_memory.append("USER", q, uid=uid, source="nova")
-            chat_memory.append("NOVA", str(res["reply"]), uid=uid, source="nova")
+            body = re.split(r"\n\n🔎 Sources:\n", str(res["reply"]), maxsplit=1)[0].strip()
+            chat_memory.append("NOVA", body[:2400] or str(res["reply"])[:2400], uid=uid, source="nova")
         except Exception:  # noqa: BLE001
             log.debug("nova memory save failed", exc_info=True)
     return res

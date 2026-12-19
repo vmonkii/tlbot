@@ -343,28 +343,65 @@ def test_today_breakdown_empty_and_unlinked(monkeypatch):
 
 
 # --------------------------------------------------------------------------- council / swarm / ideas
+def _fake_research_pack(query=""):
+    return {
+        "query": query,
+        "items": [{"title": "Gold demand rises", "url": "https://example.com/gold",
+                   "snippet": "Central banks keep buying gold.", "source": "Web search"}],
+        "social": [{"title": "X post on gold", "url": "https://x.com/test/status/1",
+                    "snippet": "Traders watch gold.", "source": "X / Reddit (web search)"}],
+        "news": [{"title": "Gold hits a high", "url": "https://news.example.com/gold",
+                  "source": "Reuters", "published": "Sat, 19 Dec 2026"}],
+        "trending": ["GC=F", "GLD"],
+        "sources": [("Gold demand rises", "https://example.com/gold"),
+                    ("X post on gold", "https://x.com/test/status/1"),
+                    ("Gold hits a high", "https://news.example.com/gold")],
+        "counts": {"web": 1, "social": 1, "google_news": 1, "trending": 2},
+        "used": True, "fetched": "2026-12-19 18:00 UTC",
+    }
+
+
 def test_analyze_normal_and_disclaimer(monkeypatch):
     from bot import llm, nova
     calls = []
 
     def fake_complete(system, contents, **kw):
-        calls.append({"system": system, "kw": kw})
+        calls.append({"system": system, "contents": contents, "kw": kw})
         return ("Gold looks bid on central-bank demand; watch DXY and real yields. Research only, not financial advice.", [])
 
     monkeypatch.setattr(llm, "complete", fake_complete)
     monkeypatch.setattr(llm, "last_model", "nova:nova-prime")
+    monkeypatch.setattr(nova.websearch, "research_pack", lambda q, limit=6: _fake_research_pack(q))
     res = nova.analyze("What should I look into with gold and world news?", context="LIVE: engine stopped")
     assert res["ok"] is True and res["mode"] == "nova"
     assert res["agents"][0] == "nova_core" and len(res["agents"]) >= 4
     assert "research only" in res["reply"].lower()
     assert "not financial advice" in res["reply"].lower()
     assert res["reply"].lower().count("not financial advice") == 1
-    assert "NOVA PRIME" in calls[0]["system"]
-    assert "DEEP THINKING PROTOCOL" in calls[0]["system"]
-    # matched specialist lenses are merged into the same single prompt
-    assert "YOUR SPECIALIST PANEL" in calls[0]["system"]
-    assert calls[0]["kw"].get("tier") == "smart"
+    # matched agents run as real parallel specialist calls, then Nova synthesizes
+    panel_calls = [c for c in calls if c["kw"].get("max_tokens", 0) <= 800]
+    synth_calls = [c for c in calls if c["kw"].get("max_tokens", 0) > 800]
+    assert len(panel_calls) == 3 and len(synth_calls) == 1
+    assert any(p.get("ok") for p in res["panels"])
+    synth = synth_calls[0]
+    assert "NOVA PRIME" in synth["system"]
+    assert "DEEP THINKING PROTOCOL" in synth["system"]
+    assert "YOUR SPECIALIST PANEL" in synth["system"]
+    assert synth["kw"].get("tier") == "smart"
+    assert "LIVE WEB RESEARCH" in synth["contents"] and "https://example.com/gold" in synth["contents"]
     assert res["model"] == "nova:nova-prime"
+    assert res["research"]["used"] is True and res["sources"]
+    assert "https://example.com/gold" in res["reply"]
+
+
+def test_web_intent_and_research_routes(monkeypatch):
+    from bot import nova
+    assert nova._wants_web("look online for trending toucscgive me some good ideas")
+    assert nova._wants_web("i mean for investments")
+    assert nova._wants_web("good stocks right now")
+    assert not nova._wants_web("Review today's trades and explain my risk")
+    assert nova._IDEA_ROUTE_RE.search("look online for trending toucscgive me some good ideas")
+    assert nova._IDEA_ROUTE_RE.search("give me good stocks and why")
 
 
 def test_one_identity_prompt_for_every_ai_path():
@@ -481,6 +518,7 @@ def test_ideas_uses_news_and_falls_back(monkeypatch):
     monkeypatch.setattr(nova, "news_digest", lambda limit=8, force=False: {
         "items": [{"title": "Oil jumps on supply cut", "source": "CNBC", "url": "https://x/1"}],
         "ts": time.time(), "cached": False, "stale": False, "error": ""})
+    monkeypatch.setattr(nova.websearch, "research_pack", lambda q, limit=6: _fake_research_pack(q))
     seen = {}
 
     def fake_complete(system, contents, **kw):
@@ -491,8 +529,11 @@ def test_ideas_uses_news_and_falls_back(monkeypatch):
     res = nova.ideas("energy")
     assert res["ok"] is True and res["fallback"] is False and res["mode"] == "ideas"
     assert "Oil jumps" in seen["contents"] and seen["kw"].get("search") is True
+    assert "LIVE WEB RESEARCH" in seen["contents"] and "https://example.com/gold" in seen["contents"]
     assert "not financial advice" in res["reply"].lower()
     assert res["news"][0]["title"].startswith("Oil jumps")
+    assert res["sources"] and res["research"]["used"] is True and res["panels"]
+    assert "https://example.com/gold" in res["reply"]
 
     def boom(*a, **k):
         raise RuntimeError("down")
@@ -530,6 +571,8 @@ def test_ask_routes_modes(monkeypatch):
     monkeypatch.setattr(nova, "analyze", lambda q, context="", **kw: {"ok": True, "reply": "ok", "agents": [], "mode": "swarm" if kw.get("deep") else "nova"})
     monkeypatch.setattr(nova, "ideas", lambda q, ctx="", **kw: {"ok": True, "reply": "auto-ideas", "mode": "ideas"})
     assert nova.ask("What should I invest in from world news?", "auto")["mode"] == "ideas"
+    assert nova.ask("look online for trending toucscgive me some good ideas", "auto")["mode"] == "ideas"
+    assert nova.ask("i mean for investments", "auto")["mode"] == "ideas"
     assert nova.ask("Explain my risk", "auto")["mode"] == "nova"
     assert nova.ask("Explain my risk", "swarm")["mode"] == "swarm"
 
@@ -751,6 +794,7 @@ def test_chat_memory_persists_and_recalls_earlier_chats(tmp_path, monkeypatch):
 
     monkeypatch.setattr(llm, "complete", fake_complete)
     monkeypatch.setattr(llm, "last_model", "test-model")
+    monkeypatch.setattr(nova.websearch, "research_pack", lambda q, limit=6: _fake_research_pack(q))
     first = nova.ask("Remember my plan: I like BTCUSD swing setups and hate ETH fees.", "auto", uid=11)
     assert first["ok"] is True
     assert chat_memory.history_for_prompt("What was my BTCUSD plan?", uid=11)
