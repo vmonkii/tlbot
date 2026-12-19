@@ -788,6 +788,10 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
     cwd = cwd or os.getcwd()
     started_ns = time.time_ns()
     chat_before = _chat_snapshot(env)
+    debug_info: List[str] = []
+    if os.environ.get("FREEBUFF_DEBUG") == "1":
+        debug_info.append("CFG HOME=%r dirs=%s cwd=%r binary=%r before_files=%d" % (
+            env.get("HOME"), [str(r) for r in _manicode_dirs(env)], cwd, binary, len(chat_before)))
 
     ready_idle = env_seconds("FREEBUFF_READY_IDLE", 6.0)
     done_quiet = env_seconds("FREEBUFF_DONE_QUIET", 15.0)
@@ -1062,6 +1066,8 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
         if status == "pending":
             # Phase 2: type the task, confirm it landed in the input box, then Enter.
             time.sleep(min(1.0, max(0.1, ready_idle)))
+            if os.environ.get("FREEBUFF_DEBUG") == "1":
+                debug_info.append("READY t=%.1f screen=%r" % (time.time() - started_ns / 1e9, _dump()[:1200]))
             baseline_set = set(_clean())
             one_line = prompt.replace("\r", " ").replace("\n", " ").strip()
             probe = one_line[:20]
@@ -1102,8 +1108,15 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
                     _read(0.2)
                     if _input_landed():
                         break
+            if os.environ.get("FREEBUFF_DEBUG") == "1":
+                debug_info.append("PASTE landed=%s screen=%r" % (_input_landed(), _dump()[:1200]))
             _write(b"\r")
+            _drain(0.7)
             t0 = time.time()
+            if os.environ.get("FREEBUFF_DEBUG") == "1":
+                st_dbg = _state()
+                debug_info.append("AFTER_ENTER busy=%s ready=%s screen=%r" % (
+                    st_dbg["busy"], st_dbg["ready"], _dump()[:1200]))
             deadline = (t0 + timeout) if timeout else float("inf")
             last_data = last_ping = last_change = last_busy = t0
             started_busy = seen_busy = False
@@ -1134,6 +1147,8 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
                 if answer_lines(_rows(), prompt, baseline_set):
                     got_reply = True
                 if st["busy"]:
+                    if not seen_busy and os.environ.get("FREEBUFF_DEBUG") == "1":
+                        debug_info.append("BUSY_FIRST t=%.1f" % (now - t0))
                     seen_busy = started_busy = True
                     last_busy = now
                 elif st["needs_login"] and not got_reply:
@@ -1190,6 +1205,15 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
                     transcript_reply = found[0]
                     if status != "done":
                         status = "done"
+            if os.environ.get("FREEBUFF_DEBUG") == "1":
+                try:
+                    after_files = {str(p): p.stat().st_mtime_ns for p in _chat_files(env)}
+                    changed = [k for k, v in after_files.items() if chat_before.get(k) != v]
+                    debug_info.append("FILES before=%d after=%d changed=%s" % (len(chat_before), len(after_files), changed[:6]))
+                except Exception as exc:
+                    debug_info.append("FILES error=%r" % (exc,))
+                debug_info.append("STATUS=%s got_reply=%s transcript_len=%d elapsed=%.1f" % (
+                    status, got_reply, len(transcript_reply), time.time() - started_ns / 1e9))
     finally:
         try:
             os.killpg(proc.pid, 15)
@@ -1226,7 +1250,7 @@ def run_freebuff_pty(prompt: str, timeout: int | None = None, notify=None, cwd: 
             out = raw_clean[-1500:] or "(freebuff exited early)"
     if os.environ.get("FREEBUFF_DEBUG") == "1" and screen is not None:
         dump = "\n".join(l.rstrip() for l in _rows() if l.strip())
-        out = (out + "\n\n[raw screen]\n" + dump).strip()
+        out = (out + "\n\n[debug]\n" + "\n".join(debug_info) + "\n[raw screen]\n" + dump).strip()
     if pyte is None:
         out = "(pyte missing - install it for clean output)\n" + out
     if status == "stopped" and not out:
