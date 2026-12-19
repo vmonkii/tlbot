@@ -835,6 +835,7 @@ const HONOR_RULES = [
 
 let S = null, M = null, B = null, BT = null, MK = null, FB = null, RK = null, DK = null, NV = null;
 let chatHistory = [];
+let novaHistoryLoaded = false;
 let novaBusy = false;
 let agentFilter = '';
 let novaFetchedAt = 0;
@@ -974,13 +975,16 @@ function renderKpis(){
     posCls = side.includes('long') || side.includes('buy') ? 'pos' : 'neg';
   }
   const streakRaw = (s.loss_streak !== undefined && s.loss_streak !== null) ? s.loss_streak : (RK && RK.loss_streak);
+  const brokerView = !!(S && S.broker_view);
+  const em = $('#equity-meta');
+  if (em) em.textContent = brokerView ? 'broker cumulative P&L, before fees' : 'closed trades, net';
   const kpis = [
-    {label:'Equity', val: money(s.account_balance), cls: signCls((s.total_pnl || 0)), icon:'wallet', badge:'gd', sub: s.symbol ? ('Account · ' + esc(s.symbol)) : 'Account balance'},
-    {label:'Daily P&L', val: signedMoney(s.daily_realized_pnl), cls: signCls(s.daily_realized_pnl), icon:'trend', badge:'', sub:'Realized today (net)'},
-    {label:'Total P&L', val: signedMoney(s.total_pnl), cls: signCls(s.total_pnl), icon:'activity', badge:'cy', sub:'All closed trades'},
+    {label:'Equity', val: money(s.account_balance), cls: signCls((s.total_pnl || 0)), icon:'wallet', badge:'gd', sub: s.symbol ? ((brokerView ? 'Broker balance · ' : 'Account · ') + esc(s.symbol)) : 'Account balance'},
+    {label:'Daily P&L', val: signedMoney(s.daily_realized_pnl), cls: signCls(s.daily_realized_pnl), icon:'trend', badge:'', sub: brokerView ? 'Broker today (net, after fees)' : 'Realized today (net)'},
+    {label:'Total P&L', val: signedMoney(s.total_pnl), cls: signCls(s.total_pnl), icon:'activity', badge:'cy', sub: brokerView ? 'Broker all-time (before fees)' : 'All closed trades'},
     {label:'Unrealized', val: signedMoney(s.unrealized_pnl), cls: signCls(s.unrealized_pnl), icon:'bolt', badge:'', sub: posLabel === 'FLAT' ? 'No open position' : 'Open position P&L'},
-    {label:'Win Rate', val: winRate === null ? '—' : pct(winRate), cls: winRate === null ? '' : (winRate >= 50 ? 'pos' : 'neg'), icon:'percent', badge:'gr', sub: num(wins, 0) + ' wins / ' + num(trades, 0) + ' trades'},
-    {label:'Trades', val: num(trades, 0), cls: '', icon:'layers', badge:'cy', sub:'Closed trades logged'},
+    {label:'Win Rate', val: winRate === null ? '—' : pct(winRate), cls: winRate === null ? '' : (winRate >= 50 ? 'pos' : 'neg'), icon:'percent', badge:'gr', sub: num(wins, 0) + ' wins / ' + num(trades, 0) + (brokerView ? ' closed today' : ' trades')},
+    {label:'Trades', val: num(trades, 0), cls: '', icon:'layers', badge:'cy', sub: brokerView ? 'Broker closed positions today' : 'Closed trades logged'},
     {label:'Open Position', val: posLabel, cls: posCls, icon:'target', badge:'', sub: posLabel === 'FLAT' ? 'Waiting for a setup' : ('Entry ' + priceFmt(s.entry_price))},
     {label:'Loss Streak', val: (streakRaw === undefined || streakRaw === null) ? '—' : num(streakRaw, 0), cls: Number(streakRaw) >= 2 ? 'neg' : '', icon:'flame', badge:'', sub:'Consecutive losses'}
   ];
@@ -1481,14 +1485,14 @@ function renderRisk(){
     ['Risk per trade', riskText, r.risk_mode === 'auto' ? 'Halves after a heavy loss day' : 'Fixed by command'],
     ['Daily loss limit', lossText, r.daily_loss_mode ? ('Mode ' + r.daily_loss_mode.toUpperCase()) : ''],
     ['Daily target', tgtText, r.daily_target_mode && r.daily_target_mode !== 'off' ? ('Mode ' + r.daily_target_mode.toUpperCase()) : 'Stops new entries when hit'],
-    ['Trade cap', tradesText, 'Resets at 00:00 UTC'],
+    ['Trade cap', tradesText, 'Resets at 3:00 PM MST'],
     ['Cooldown', (r.cooldown_seconds || 0) + 's', 'Between entries'],
     ['Trailing', r.trailing_stop_points > 0 ? (num(r.trailing_stop_points, 1) + ' pts') : 'Off', r.trailing_activation_points > 0 ? ('Activates at ' + num(r.trailing_activation_points, 1) + ' pts') : 'Fixed SL/TP']
   ];
   body.innerHTML = cards.map(c => '<div class="rstat"><small>' + esc(c[0]) + '</small><b>' + esc(String(c[1])) + '</b><div class="hint">' + esc(c[2]) + '</div></div>').join('');
   if (banner) {
-    if (r.target_hit) { banner.className = 'status-banner ok'; banner.innerHTML = icon('target') + '<span>Daily profit target reached — new entries are paused until 00:00 UTC.</span>'; }
-    else if (r.loss_hit) { banner.className = 'status-banner bad'; banner.innerHTML = icon('shield') + '<span>Daily loss limit reached — new entries are paused until 00:00 UTC.</span>'; }
+    if (r.target_hit) { banner.className = 'status-banner ok'; banner.innerHTML = icon('target') + '<span>Daily profit target reached — new entries are paused until 3:00 PM MST.</span>'; }
+    else if (r.loss_hit) { banner.className = 'status-banner bad'; banner.innerHTML = icon('shield') + '<span>Daily loss limit reached — new entries are paused until 3:00 PM MST.</span>'; }
     else { banner.className = 'status-banner ok'; banner.innerHTML = icon('shield') + '<span>Risk rails armed · daily P&amp;L ' + signedMoney(r.daily_pnl) + ' · limits active.</span>'; }
   }
   if (bars) {
@@ -1596,7 +1600,7 @@ async function refreshAll(force){
     }
     if (MK) renderMarkets();
     if (DK && !(S)) renderDesk();
-    if (any) { setUpdated(true); if (authShown && S) hideLogin(); }
+    if (any) { setUpdated(true); if (authShown && S) hideLogin(); if (!novaHistoryLoaded) loadNovaHistory(); }
     else setUpdated(false);
   } catch (e) {
     setUpdated(false);
@@ -1698,6 +1702,24 @@ function addNovaMsg(text, role, meta){
   log.appendChild(d);
   log.scrollTop = log.scrollHeight;
   return d;
+}
+
+async function loadNovaHistory(){
+  if (novaHistoryLoaded) return;
+  novaHistoryLoaded = true;
+  try {
+    const res = await api('/mf/api/nova/history', {timeout: 8000});
+    const msgs = (res && Array.isArray(res.messages)) ? res.messages : [];
+    if (!msgs.length) return;
+    const log = $('#nova-log');
+    if (!log) return;
+    if (log.dataset.started === '1') return;  // a new message already arrived
+    log.innerHTML = '';
+    log.dataset.started = '1';
+    msgs.forEach(m => addNovaMsg(m.text || '', m.role === 'user' ? 'u' : 'a'));
+  } catch (e) {
+    novaHistoryLoaded = false;
+  }
 }
 
 async function novaAsk(question, mode){
@@ -1856,7 +1878,7 @@ function renderNova(){
   if (fEl) fEl.textContent = st.freebuff_login ? 'saved ✓' : 'not saved';
   const t = (NV && NV.today) || (S && S.today_breakdown) || {};
   const tDate = $('#nova-today-date');
-  if (tDate) tDate.textContent = t.date ? (t.date + ' UTC') : '';
+  if (tDate) tDate.textContent = t.date ? (t.date + (t.source === 'broker' ? ' · broker day since 3:00 PM MST' : ' UTC')) : '';
   const tb = $('#nova-today-body');
   if (tb) {
     if (t.available) {

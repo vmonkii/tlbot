@@ -219,3 +219,41 @@ def test_equity_uses_projected_balance_and_figures_feed_the_mainframe(monkeypatc
     figures = account_report.overlay_status(cfg(), status, ttl=0)
     assert figures['view'] == 'app' and figures['today_gross'] == pytest.approx(-3.02)
     assert status['account_balance'] == 474.32 and status['daily_realized_pnl'] is None
+
+
+def test_snapshot_has_broker_stats_and_period_figures(monkeypatch):
+    b = screenshot_book()
+    b.trade(2, 'buy', 0.5, 100.0, 102.0, -2 * 1440 + 30)   # 2 broker days ago: +1.00
+    b.trade(2, 'buy', 1.0, 100.0, 103.0, -12 * 1440 + 30)  # 12 broker days ago: +3.00
+    b.trade(2, 'buy', 1.0, 100.0, 90.0, -60 * 1440 + 30)   # 60 broker days ago: -10.00
+    monkeypatch.setattr(account_report, 'create_broker_client',
+                        lambda *_: b.client(todayGross='-3.02', todayFees='0.50', todayNet='-3.52'))
+    snap = account_report.account_snapshot(cfg(), ttl=0)
+    assert snap['account_mode'] == 'demo'
+    assert snap['today_net'] == pytest.approx(-3.52) and snap['today_fees'] == pytest.approx(0.50)
+    assert snap['today_count'] == 6 and snap['today_wins'] == 2 and snap['today_losses'] == 4
+    assert snap['today_win_rate'] == pytest.approx(33.3)
+    assert snap['today_profit_factor'] == pytest.approx(0.35)
+    assert snap['today_best']['symbol'] == 'BTCUSD' and snap['today_best']['net'] == pytest.approx(1.63)
+    assert snap['today_worst']['net'] == pytest.approx(-4.10)
+    syms = {x['name']: x for x in snap['today_by_symbol']}
+    assert syms['BTCUSD']['net'] == pytest.approx(1.63)
+    assert syms['GBPUSD']['trades'] == 3 and syms['GBPUSD']['wins'] == 1
+    assert snap['all_time_gross'] == pytest.approx(-9.02) and snap['all_time_count'] == 9
+    assert snap['week_count'] == 7 and snap['month_count'] == 8
+    assert snap['equity_curve'][-1] == pytest.approx(snap['all_time_gross'])
+
+
+def test_overlay_status_pushes_broker_figures_to_mainframe(monkeypatch):
+    b = screenshot_book()
+    monkeypatch.setattr(account_report, 'create_broker_client',
+                        lambda *_: b.client(todayGross='-3.02', todayFees='0.50', todayNet='-3.52'))
+    status = {'account_balance': 500.0, 'total_pnl': -99.0, 'trade_count': 28,
+              'daily_realized_pnl': -274.11, 'daily_fees': 271.18, 'unrealized_pnl': -9.0}
+    figures = account_report.overlay_status(cfg(), status, ttl=0)
+    assert figures['view'] == 'app'
+    assert status['account_balance'] == pytest.approx(474.32)
+    assert status['daily_realized_pnl'] == pytest.approx(-3.52)
+    assert status['daily_fees'] == pytest.approx(0.50)
+    assert status['total_pnl'] == pytest.approx(-3.02)
+    assert status['trade_count'] == 6

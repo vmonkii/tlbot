@@ -607,18 +607,60 @@ def state() -> dict:
         out["status"] = status_dict
     except Exception as exc:  # noqa: BLE001
         out["status_err"] = str(exc)[:120]
+    snap: dict[str, Any] = {}
+    ucfg_broker = _user_cfg(uid)
+    is_tl = (ucfg_broker is not None and str(getattr(ucfg_broker, "broker", "") or "").lower() == "tradelocker")
+    if is_tl:
+        out["broker_view"] = True
+        if getattr(ucfg_broker, "credentials", None) and getattr(ucfg_broker, "account_id", None):
+            try:
+                from bot import account_report
+                snap = account_report.account_snapshot(ucfg_broker, ttl=12)
+            except Exception as exc:  # noqa: BLE001
+                out["broker_err"] = str(exc)[:160]
+                snap = {}
+        if snap:
+            try:
+                from bot import account_report
+                if status_dict is not None:
+                    account_report.apply_snapshot(status_dict, snap)
+                    out["status"] = status_dict
+            except Exception:  # noqa: BLE001
+                pass
+            out["broker"] = {k: snap.get(k) for k in (
+                "account", "account_mode", "balance", "equity", "open_net_pnl", "today_gross", "today_fees",
+                "today_net", "today_count", "today_wins", "today_losses", "week_gross", "week_count",
+                "month_gross", "month_count", "all_time_gross", "all_time_count")}
+        elif status_dict is not None:
+            # Never show the bot paper ledger as the broker account view.
+            for key in ("daily_realized_pnl", "total_pnl", "unrealized_pnl", "daily_fees"):
+                status_dict[key] = None
+            status_dict["trade_count"] = 0
+            out["status"] = status_dict
+        from bot import nova
+        bd = out.get("today_breakdown") or {}
+        out["equity"] = (snap.get("equity_curve") or []) if snap else []
+        out["trades"] = int(snap.get("today_count") or 0) if snap else 0
+        out["wins"] = int(snap.get("today_wins") or 0) if snap else 0
+        if snap and bd.get("available"):
+            out["today"] = nova.format_today(bd)
+        elif snap:
+            out["today"] = "Broker closed-position history is unavailable right now. Tap refresh."
+        else:
+            out["today"] = "Broker data is unavailable right now. Tap refresh."
     try:
         from bot.brain import Brain
         b = Brain.for_store(_ctx["store"])
         rows = b.trades(uid)
-        eq, run = [], 0.0
-        for r in rows[-160:]:
-            run += float(r.get("net") or 0)
-            eq.append(round(run, 2))
-        out["equity"] = eq
-        out["trades"] = len(rows)
-        out["wins"] = sum(1 for r in rows if (r.get("net") or 0) > 0)
-        out["today"] = b.today_summary(uid)
+        if not is_tl:
+            eq, run = [], 0.0
+            for r in rows[-160:]:
+                run += float(r.get("net") or 0)
+                eq.append(round(run, 2))
+            out["equity"] = eq
+            out["trades"] = len(rows)
+            out["wins"] = sum(1 for r in rows if (r.get("net") or 0) > 0)
+            out["today"] = b.today_summary(uid)
         out["leaders"] = [{k: x.get(k) for k in ("mode", "symbol", "tf", "n", "score", "exp_r")} for x in b.leaderboard(uid, limit=6)]
         out["sessions"] = [{k: x.get(k) for k in ("label", "verdict", "n", "exp_r")} for x in b.session_report(uid)]
         out["decisions"] = [{"kind": d.get("kind"), "detail": d.get("detail")} for d in b.decisions(uid, 8)]
@@ -811,6 +853,15 @@ def make_app():
                             "roster": {"count": 0, "teams": []}, "neuron": {"nodes": [], "links": []},
                             "today": {"available": False, "worked": [], "improve": []},
                             "news": {"items": []}, "error": str(exc)[:160]})
+
+    @app.get("/mf/api/nova/history")
+    @guard
+    def api_nova_history():
+        try:
+            from bot import nova
+            return jsonify(nova.chat_history_payload(20))
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"messages": [], "error": str(exc)[:160]})
 
     @app.get("/mf/api/nova/roster")
     @guard

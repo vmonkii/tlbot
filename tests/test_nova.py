@@ -636,3 +636,134 @@ def test_mainframe_nova_api_requires_auth_and_responds(client, monkeypatch):
     assert "RECENT WEB CHAT" not in chat_seen["kw"]["context"]
     st = client.get("/mf/api/state").get_json()
     assert "nova" in st and st["nova"]["name"] == "Nova" and "today_breakdown" in st
+
+
+def _broker_snap():
+    return {
+        "available": True, "view": "app", "account": "#2284270", "account_mode": "demo",
+        "balance": 609.26, "equity": 604.64, "open_net_pnl": -4.62,
+        "today_gross": -24.92, "today_fees": 69.41, "today_net": -94.33, "today_count": 32,
+        "today_wins": 9, "today_losses": 23, "today_scratch": 0, "today_win_rate": 28.1,
+        "today_gross_wins": 40.0, "today_gross_losses": 64.92, "today_avg_win": 4.44,
+        "today_avg_loss": -2.82, "today_profit_factor": 0.62,
+        "today_best": {"symbol": "BTCUSD", "side": "buy", "mode": "", "net": 16.28},
+        "today_worst": {"symbol": "ETHUSD", "side": "sell", "mode": "", "net": -22.34},
+        "today_by_symbol": [
+            {"name": "BTCUSD", "trades": 13, "wins": 5, "net": 12.5},
+            {"name": "ETHUSD", "trades": 19, "wins": 4, "net": -37.42},
+        ],
+        "equity_curve": [639.11], "week_gross": -207.23, "week_count": 1387,
+        "month_gross": 1107.81, "month_count": 2566, "all_time_gross": 639.11, "all_time_count": 2747,
+    }
+
+
+def _tl_store():
+    from types import SimpleNamespace
+
+    cfg = SimpleNamespace(broker="tradelocker", account_id="200", credentials={"environment": "demo"},
+                          strategy=SimpleNamespace(strategy_mode="allout", symbol="BTCUSD"))
+    return SimpleNamespace(get_user_config=lambda uid: cfg)
+
+
+def test_today_breakdown_uses_broker_snapshot_for_tradelocker(monkeypatch):
+    from bot import account_report, nova
+    snap = _broker_snap()
+    monkeypatch.setattr(account_report, "account_snapshot", lambda *a, **k: snap)
+    bd = nova.today_breakdown(uid=7, store=_tl_store())
+    assert bd["source"] == "broker" and bd["available"] is True
+    assert bd["trades"] == 32 and bd["wins"] == 9 and bd["losses"] == 23
+    assert bd["net"] == pytest.approx(-94.33) and bd["fees"] == pytest.approx(69.41)
+    assert bd["by_mode"] == [] and bd["by_symbol"][0]["name"] == "BTCUSD"
+    assert "(paper)" not in bd["verdict"] and "(broker)" in bd["verdict"]
+    assert "-94.33" in bd["verdict"]
+    assert any("BTCUSD" in x for x in bd["worked"])
+    assert any("ETHUSD" in x for x in bd["improve"])
+    txt = nova.format_today(bd)
+    assert "Today's broker trades" in txt and "Net $-94.33" in txt and "Fees $69.41" in txt
+
+
+def test_today_breakdown_never_falls_back_to_paper_for_tradelocker(monkeypatch):
+    from bot import account_report, nova
+
+    def boom(*a, **k):
+        raise RuntimeError("broker down")
+
+    monkeypatch.setattr(account_report, "account_snapshot", boom)
+    bd = nova.today_breakdown(uid=7, store=_tl_store())
+    assert bd["source"] == "broker" and bd["available"] is False
+    assert "(paper)" not in bd["verdict"] and "unavailable" in bd["reason"].lower()
+
+
+def test_chat_memory_persists_and_recalls_earlier_chats(tmp_path, monkeypatch):
+    from bot import chat_memory, llm, nova
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
+    seen = []
+
+    def fake_complete(system, contents, **kw):
+        seen.append(contents)
+        return ("Noted. BTCUSD swing plan stays active.", [])
+
+    monkeypatch.setattr(llm, "complete", fake_complete)
+    monkeypatch.setattr(llm, "last_model", "test-model")
+    first = nova.ask("Remember my plan: I like BTCUSD swing setups and hate ETH fees.", "auto", uid=11)
+    assert first["ok"] is True
+    assert chat_memory.history_for_prompt("What was my BTCUSD plan?", uid=11)
+    for i in range(12):
+        nova.ask(f"Random check number {i} about gold news", "auto", uid=11)
+    remembered = chat_memory.history_for_prompt("What was my BTCUSD swing plan?", uid=11, recent=4)
+    assert "BTCUSD swing setups" in remembered
+    nova.ask("What did I say about my BTCUSD plan?", "auto", uid=11)
+    assert "CHAT MEMORY" in seen[-1] and "BTCUSD swing setups" in seen[-1]
+    msgs = chat_memory.recent_messages(60)
+    assert any(m["role"] == "user" and "BTCUSD swing" in m["text"] for m in msgs)
+    assert any(m["role"] == "nova" and "swing plan stays active" in m["text"] for m in msgs)
+
+
+def test_mainframe_state_uses_broker_numbers_for_tradelocker(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from bot import account_report, mainframe, nova
+    from bot.engine import StatusSnapshot
+    from bot.models import UserConfig
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
+    cfg = UserConfig(broker="tradelocker", account_id="200", credentials={"environment": "demo"})
+    snap = _broker_snap()
+
+    class Store:
+        _db_path = str(tmp_path / "store.db")
+
+        def get_user_config(self, uid):
+            return cfg
+
+    status = StatusSnapshot(running=True, symbol="BTCUSD", account_balance=500.0, equity=490.0,
+                            unrealized_pnl=-9.39, daily_realized_pnl=-274.11, total_pnl=-283.5,
+                            trade_count=28, daily_fees=271.18)
+    mgr = SimpleNamespace(status=lambda uid: status)
+    monkeypatch.setattr(mainframe, "_uid", lambda: 7)
+    monkeypatch.setattr(mainframe, "_ctx", {"store": Store(), "manager": mgr})
+    monkeypatch.setattr(account_report, "account_snapshot", lambda *a, **k: snap)
+    monkeypatch.setattr(nova, "status", lambda **k: {"name": "Nova", "mode": "fallback"})
+    monkeypatch.setattr(mainframe, "freebuff_payload", lambda: {"status": "idle"})
+    out = mainframe.state()
+    assert out["broker_view"] is True
+    assert out["status"]["daily_realized_pnl"] == pytest.approx(-94.33)
+    assert out["status"]["daily_fees"] == pytest.approx(69.41)
+    assert out["status"]["total_pnl"] == pytest.approx(639.11)
+    assert out["status"]["account_balance"] == pytest.approx(609.26)
+    assert out["trades"] == 32 and out["wins"] == 9
+    assert out["equity"][-1] == pytest.approx(639.11)
+    bd = out["today_breakdown"]
+    assert bd["source"] == "broker" and bd["net"] == pytest.approx(-94.33) and bd["trades"] == 32
+    assert "Today's broker trades" in out["today"]
+
+
+def test_mainframe_nova_history_endpoint(client, monkeypatch):
+    from bot import chat_memory
+    assert client.get("/mf/api/nova/history").status_code == 401
+    chat_memory.append("USER", "Remember my BTCUSD plan", uid=1, source="test")
+    chat_memory.append("NOVA", "Saved your plan.", uid=1, source="test")
+    assert client.post("/mf/api/login", json={"password": "test-pass"}).status_code == 200
+    r = client.get("/mf/api/nova/history")
+    assert r.status_code == 200
+    msgs = r.get_json()["messages"]
+    assert any(m["role"] == "user" and "BTCUSD plan" in m["text"] for m in msgs)
+    assert any(m["role"] == "nova" and "Saved your plan" in m["text"] for m in msgs)

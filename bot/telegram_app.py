@@ -1347,36 +1347,22 @@ class TelegramTradingBot:
         else:
             await update.message.reply_text(f"{quote}\n\n_(Tip: upload bot/samurai.gif to see the animation)_", parse_mode="Markdown")
     def _chat_log_path(self) -> Path:
-        raw = os.getenv("STORAGE_PATH", "").strip()
-        base = Path(raw).parent if (raw and Path(raw).suffix) else (Path(raw) if raw else Path("data"))
-        base.mkdir(parents=True, exist_ok=True)
-        return base / "ronin_chat_log.json"
+        from bot import chat_memory
+        return chat_memory.chat_log_path()
 
     def _append_chat_log(self, role: str, text: str) -> None:
-        clean = re.sub(r"(/setcreds\s+\w+\s+\S+\s+)\S+", r"\1•••", (text or "").strip())
-        clean = re.sub(r"(/tvlogin\s+\S+\s+).*", r"\1•••", clean)
-        clean = re.sub(r"(/tvcookie\s+).*", r"\1•••", clean)
-        if not clean:
-            return
         try:
-            p = self._chat_log_path()
-            items = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
-            if not isinstance(items, list):
-                items = []
-            ts = datetime.now(timezone.utc).strftime("%H:%M UTC")
-            items.append({"ts": ts, "role": role, "text": clean[:2500]})
-            items = items[-60:]
-            p.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+            from bot import chat_memory
+            chat_memory.append(role, text, source="telegram")
         except Exception:
             pass
 
-    def _get_chat_history_text(self) -> str:
+    def _get_chat_history_text(self, question: str = "") -> str:
         try:
-            p = self._chat_log_path()
-            if not p.exists():
-                return ""
-            items = json.loads(p.read_text(encoding="utf-8"))
-            return "\n".join(f"[{x.get('ts','')}] {x.get('role','')}: {x.get('text','')}" for x in items[-30:])
+            from bot import chat_memory
+            if question:
+                return chat_memory.history_for_prompt(question)
+            return chat_memory.history_text()
         except Exception:
             return ""
 
@@ -1424,7 +1410,8 @@ class TelegramTradingBot:
 
         cmd_map = self._command_map()
         avail_cmds = ", ".join(f"/{k}" for k in sorted(cmd_map))
-        history_txt = self._get_chat_history_text()
+        history_txt = self._get_chat_history_text(question)
+        self._append_chat_log("USER", question)
 
         doc = agent.doc_context(context.user_data)
         # anything that may carry outside text means every action needs a tap

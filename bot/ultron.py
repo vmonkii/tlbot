@@ -301,7 +301,7 @@ def ask(question: str, extra_context: str = "", chat_history: str = "", availabl
         f"LOCKED CORE PROFILE:\n{core_str}\n\n"
         f"RELEVANT MEMORY (recalled for this message):\n{relevant}\n\n"
         f"AVAILABLE BOT COMMANDS:\n{available_cmds or '(all standard bot commands)'}\n\n"
-        f"RECENT TELEGRAM CHAT LOG:\n{chat_history or '(none yet)'}\n\n"
+        f"CHAT MEMORY (Telegram + web; recent and relevant older):\n{chat_history or '(none yet)'}\n\n"
         f"EXTRA CONTEXT:\n{extra_context}\n\n"
         f"USER MESSAGE:\n{question}"
     )

@@ -557,6 +557,29 @@ def trade_locker_pnl_report(config: UserConfig, period: str = 'today', *, tz: An
 
 
 # ---------------------------------------------------------------- mainframe overlay
+def _trade_ref(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not row or row.get('pnl') is None:
+        return None
+    return {'symbol': str(row.get('symbol') or ''), 'side': str(row.get('side') or ''),
+            'mode': '', 'net': float(_cents(row['pnl']))}
+
+
+def _symbol_groups(rows: list[dict[str, Any]], limit: int = 8) -> list[dict[str, Any]]:
+    groups: dict[str, dict[str, Any]] = {}
+    for r in rows or []:
+        name = str(r.get('symbol') or 'unknown')
+        slot = groups.setdefault(name, {'name': name, 'trades': 0, 'wins': 0, 'net': Decimal('0.00')})
+        slot['trades'] += 1
+        pnl = r.get('pnl')
+        if pnl is not None:
+            slot['net'] += pnl
+            if pnl > 0:
+                slot['wins'] += 1
+    out = [{**g, 'net': float(_cents(g['net']))} for g in groups.values()]
+    out.sort(key=lambda x: (-x['net'], -x['trades'], x['name']))
+    return out[:limit]
+
+
 def account_snapshot(config: UserConfig, ttl: float = 15.0, zone: Any = None) -> dict[str, Any]:
     """Cached broker-app figures for the Mainframe (empty dict when unavailable)."""
     if not config.credentials or not str(config.account_id or '').strip():
@@ -573,6 +596,7 @@ def account_snapshot(config: UserConfig, ttl: float = 15.0, zone: Any = None) ->
         if cached:
             return cached[1]  # keep the last good broker figures if a read fails
         raise
+    orders_error = info.get('orders_error')
     summary = closed_summary(rows, zone)
     balance = _number(state, 'balance', 'accountBalance', 'cashBalance')
     equity = _number(state, 'projectedBalance', 'equity', 'accountEquity', 'netLiquidation', 'netLiq')
@@ -587,25 +611,110 @@ def account_snapshot(config: UserConfig, ttl: float = 15.0, zone: Any = None) ->
     today_net = broker_net
     if today_net is None and today_gross is not None and today_fee is not None:
         today_net = _cents(today_gross - today_fee)
+    mode = ''
+    try:
+        creds = config.credentials if isinstance(config.credentials, dict) else {}
+        mode = str(creds.get('selected_environment') or creds.get('environment') or '').strip().lower()
+    except Exception:  # noqa: BLE001
+        mode = ''
     snap: dict[str, Any] = {
         'available': True,
         'view': 'app',
         'account': account,
+        'account_mode': mode,
         'balance': float(balance) if balance is not None else None,
         'equity': float(equity) if equity is not None else None,
         'open_net_pnl': float(open_pnl) if open_pnl is not None else None,
         'today_gross': float(today_gross) if today_gross is not None else None,
         'today_fees': float(today_fee) if today_fee is not None else None,
         'today_net': float(today_net) if today_net is not None else None,
-        'today_count': None if info.get('orders_error') else int(summary['count']),
+        'today_count': None,
         'lots': float(summary['lots']),
         'unpriced': int(summary['unpriced']),
-        'orders_error': info.get('orders_error'),
+        'orders_error': orders_error,
         'fetched': time.time(),
     }
+    if orders_error:
+        snap.update({
+            'today_count': None, 'today_wins': None, 'today_losses': None, 'today_scratch': None,
+            'today_win_rate': None, 'today_avg_win': None, 'today_avg_loss': None,
+            'today_profit_factor': None, 'today_gross_wins': None, 'today_gross_losses': None,
+            'today_best': None, 'today_worst': None, 'today_by_symbol': [],
+            'all_time_gross': None, 'all_time_count': None, 'all_time_lots': None, 'all_time_unpriced': None,
+            'week_gross': None, 'week_count': None, 'month_gross': None, 'month_count': None,
+            'equity_curve': [],
+        })
+    else:
+        day_rows = summary['rows']
+        priced = [r for r in day_rows if r.get('pnl') is not None]
+        win_rows = [r for r in priced if r['pnl'] > 0]
+        loss_rows = [r for r in priced if r['pnl'] < 0]
+        gross_win = sum((r['pnl'] for r in win_rows), Decimal('0.00'))
+        gross_loss = abs(sum((r['pnl'] for r in loss_rows), Decimal('0.00')))
+        best_row = max(priced, key=lambda r: r['pnl']) if priced else None
+        worst_row = min(priced, key=lambda r: r['pnl']) if priced else None
+        ordered = sorted(rows or [], key=lambda r: int(r.get('ts') or 0))
+        all_priced = [r for r in ordered if r.get('pnl') is not None]
+        all_gross = _cents(sum((r['pnl'] for r in all_priced), Decimal('0.00')))
+        all_lots = sum((Decimal(r.get('qty') or 0) for r in ordered), Decimal('0.00'))
+        week = period_summary(rows, 'week')
+        month = period_summary(rows, 'month')
+        curve: list[float] = []
+        run = Decimal('0.00')
+        for r in ordered:
+            if r.get('pnl') is not None:
+                run += r['pnl']
+            curve.append(float(_cents(run)))
+        snap.update({
+            'today_count': int(summary['count']),
+            'today_wins': len(win_rows),
+            'today_losses': len(loss_rows),
+            'today_scratch': len(priced) - len(win_rows) - len(loss_rows),
+            'today_win_rate': round(100.0 * len(win_rows) / len(priced), 1) if priced else 0.0,
+            'today_avg_win': round(float(gross_win / len(win_rows)), 2) if win_rows else 0.0,
+            'today_avg_loss': round(-float(gross_loss / len(loss_rows)), 2) if loss_rows else 0.0,
+            'today_profit_factor': round(float(gross_win / gross_loss), 2) if gross_loss > Decimal('0.00') else None,
+            'today_gross_wins': float(_cents(gross_win)),
+            'today_gross_losses': float(_cents(gross_loss)),
+            'today_best': _trade_ref(best_row),
+            'today_worst': _trade_ref(worst_row),
+            'today_by_symbol': _symbol_groups(day_rows),
+            'all_time_gross': float(all_gross),
+            'all_time_count': len(ordered),
+            'all_time_lots': float(all_lots),
+            'all_time_unpriced': sum(1 for r in ordered if r.get('pnl') is None),
+            'week_gross': float(week['gross']),
+            'week_count': int(week['count']),
+            'month_gross': float(month['gross']),
+            'month_count': int(month['count']),
+            'equity_curve': curve[-160:],
+        })
     with _GUARD:
         _SNAPSHOT_CACHE[key] = (now, snap)
     return snap
+
+
+def apply_snapshot(status: dict[str, Any], snap: dict[str, Any]) -> dict[str, Any]:
+    """Put broker-app figures into an engine status dict (in place)."""
+    if not isinstance(status, dict) or not snap:
+        return status
+    if snap.get('balance') is not None:
+        status['account_balance'] = snap['balance']
+    if snap.get('equity') is not None:
+        status['equity'] = snap['equity']
+    if snap.get('open_net_pnl') is not None:
+        status['unrealized_pnl'] = snap['open_net_pnl']
+    status['daily_realized_pnl'] = snap.get('today_net')
+    if snap.get('today_fees') is not None:
+        status['daily_fees'] = snap['today_fees']
+    if snap.get('today_gross') is not None:
+        status['today_gross_pnl'] = snap['today_gross']
+    if snap.get('all_time_gross') is not None:
+        status['total_pnl'] = snap['all_time_gross']
+    if snap.get('today_count') is not None:
+        status['trade_count'] = snap['today_count']
+    status['account_view'] = 'app'
+    return status
 
 
 def overlay_status(config: UserConfig, status: dict[str, Any], ttl: float = 15.0,
@@ -618,17 +727,8 @@ def overlay_status(config: UserConfig, status: dict[str, Any], ttl: float = 15.0
     if not snap:
         return {'view': 'engine'}
     figures = {k: snap.get(k) for k in (
-        'view', 'account', 'balance', 'equity', 'open_net_pnl', 'today_gross',
-        'today_fees', 'today_net', 'today_count', 'lots', 'unpriced', 'orders_error')}
-    if isinstance(status, dict):
-        if snap.get('balance') is not None:
-            status['account_balance'] = snap['balance']
-        if snap.get('equity') is not None:
-            status['equity'] = snap['equity']
-        if snap.get('open_net_pnl') is not None:
-            status['unrealized_pnl'] = snap['open_net_pnl']
-        status['daily_realized_pnl'] = snap.get('today_net')
-        if snap.get('today_gross') is not None:
-            status['today_gross_pnl'] = snap['today_gross']
-        status['account_view'] = 'app'
+        'view', 'account', 'account_mode', 'balance', 'equity', 'open_net_pnl', 'today_gross',
+        'today_fees', 'today_net', 'today_count', 'lots', 'unpriced', 'orders_error',
+        'week_gross', 'week_count', 'month_gross', 'month_count', 'all_time_gross', 'all_time_count')}
+    apply_snapshot(status, snap)
     return figures

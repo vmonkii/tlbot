@@ -35,8 +35,25 @@ def _money(v: Any) -> str:
         return "n/a"
 
 
-def _engine(manager: Any, uid: int) -> str:
+def _engine(manager: Any, uid: int, snap: dict[str, Any] | None = None) -> str:
     s = manager.status(uid)
+    snap = snap or {}
+
+    def val(name: str, default: Any = None) -> Any:
+        if name == 'account_balance' and snap.get('balance') is not None:
+            return snap['balance']
+        if name == 'equity' and snap.get('equity') is not None:
+            return snap['equity']
+        if name == 'unrealized_pnl' and snap.get('open_net_pnl') is not None:
+            return snap['open_net_pnl']
+        if name == 'daily_realized_pnl' and snap.get('today_net') is not None:
+            return snap['today_net']
+        if name == 'daily_fees' and snap.get('today_fees') is not None:
+            return snap['today_fees']
+        if name == 'trade_count' and snap.get('today_count') is not None:
+            return snap['today_count']
+        return _g(s, name, default)
+
     lines = [f"Engine: {'RUNNING' if _g(s, 'running', False) else 'stopped'}"
              + (f" · mode {s.active_mode} {s.active_tf}s" if _g(s, "active_mode", "") else "")]
     sym = _g(s, "symbol", "")
@@ -46,9 +63,9 @@ def _engine(manager: Any, uid: int) -> str:
     if _g(s, "stop_loss_price") or _g(s, "take_profit_price") or _g(s, "trailing_sl_price"):
         lines.append(f"SL {_g(s, 'stop_loss_price', '-')} · TP {_g(s, 'take_profit_price', '-')} · "
                      f"trail {_g(s, 'trailing_sl_price', '-')} · broker stop {_g(s, 'broker_stop_price', '-')}")
-    lines.append(f"Balance {_money(_g(s, 'account_balance'))} · equity {_money(_g(s, 'equity'))} · "
-                 f"unrealized {_money(_g(s, 'unrealized_pnl', 0))} · today realized {_money(_g(s, 'daily_realized_pnl', 0))} · "
-                 f"fees today {_money(_g(s, 'daily_fees', 0))} · trades {_g(s, 'trade_count', 0)}")
+    lines.append(f"Balance {_money(val('account_balance'))} · equity {_money(val('equity'))} · "
+                 f"unrealized {_money(val('unrealized_pnl', 0))} · today realized {_money(val('daily_realized_pnl', 0))} · "
+                 f"fees today {_money(val('daily_fees', 0))} · trades {val('trade_count', 0)}")
     if _g(s, "last_exit_reason", ""):
         lines.append(f"Last exit: {s.last_exit_reason}")
     if _g(s, "skip_reason", ""):
@@ -97,8 +114,8 @@ def _settings(store: Any, brain: Any, uid: int) -> str:
     return "\n".join(out)
 
 
-def _brain(brain: Any, uid: int) -> str:
-    out = [brain.today_summary(uid)]
+def _brain(brain: Any, uid: int, snap: dict[str, Any] | None = None) -> str:
+    out = [] if snap else [brain.today_summary(uid)]
     lb = brain.leaderboard(uid, limit=12)
     if lb:
         top = [f"{r['symbol']} {r['mode']} {r['tf']}s {r['exp_r']:+.2f}R n={r['n']}" for r in lb[:4]]
@@ -134,14 +151,53 @@ def _desk() -> str:
         return ""
 
 
+def _broker_facts(snap: dict[str, Any]) -> str:
+    if not snap:
+        return ""
+    acct = snap.get('account') or '?'
+    mode = str(snap.get('account_mode') or '').strip().lower()
+    suffix = f" ({mode})" if mode and mode not in str(acct).lower() else ""
+    count = snap.get('today_count')
+    wins = snap.get('today_wins')
+    losses = snap.get('today_losses')
+    lines = [
+        "BROKER ACCOUNT — TradeLocker app view (authoritative; trust these over the bot's paper ledger):",
+        f"Account {acct}{suffix}",
+        f"Balance {_money(snap.get('balance'))} · equity {_money(snap.get('equity'))} · open net P&L {_money(snap.get('open_net_pnl'))}",
+        f"Today (broker day resets 3:00 PM MST): net {_money(snap.get('today_net'))} · gross {_money(snap.get('today_gross'))} · "
+        f"fees {_money(snap.get('today_fees'))} · closed positions {count if count is not None else 'n/a'} · "
+        f"wins/losses {wins if wins is not None else 'n/a'}/{losses if losses is not None else 'n/a'}",
+    ]
+    if snap.get('all_time_gross') is not None:
+        lines.append(f"All time broker closed P&L: {_money(snap.get('all_time_gross'))} before fees over {snap.get('all_time_count')} positions")
+    if snap.get('week_gross') is not None:
+        lines.append(f"Last 7 broker days: {_money(snap.get('week_gross'))} before fees over {snap.get('week_count')} positions")
+    if snap.get('month_gross') is not None:
+        lines.append(f"Last 30 broker days: {_money(snap.get('month_gross'))} before fees over {snap.get('month_count')} positions")
+    lines.append("Broker history P&L is before fees; only today's fees and net come from the broker state. "
+                 "Use these broker numbers, not the bot paper ledger, for any P&L, trade-count or fee answer.")
+    return "\n".join(lines)
+
+
 def live_state(store: Any, manager: Any, uid: int) -> str:
     """Compact, factual snapshot injected into every advisor call."""
     from bot.brain import Brain
     brain = Brain.for_store(store)
+    snap: dict[str, Any] = {}
+    try:
+        cfg = store.get_user_config(int(uid)) if hasattr(store, "get_user_config") else None
+        if (cfg is not None and str(getattr(cfg, "broker", "") or "").lower() == "tradelocker"
+                and getattr(cfg, "credentials", None) and getattr(cfg, "account_id", None)):
+            from bot import account_report
+            snap = account_report.account_snapshot(cfg, ttl=12)
+    except Exception:  # noqa: BLE001
+        log.debug("partner broker snapshot failed", exc_info=True)
+        snap = {}
     parts = [
-        ("ENGINE & ACCOUNT", _safe(lambda: _engine(manager, uid))),
+        ("BROKER ACCOUNT (broker app view)", _safe(lambda: _broker_facts(snap))),
+        ("ENGINE & ACCOUNT", _safe(lambda: _engine(manager, uid, snap))),
         ("CURRENT SETTINGS", _safe(lambda: _settings(store, brain, uid))),
-        ("BRAIN / PERFORMANCE", _safe(lambda: _brain(brain, uid))),
+        ("BRAIN / PERFORMANCE" if not snap else "BOT LEARNING (not broker P&L)", _safe(lambda: _brain(brain, uid, snap))),
         ("QUANT DESK", _safe(_desk)),
     ]
     body = "\n\n".join(f"[{t}]\n{b}" for t, b in parts if b)
