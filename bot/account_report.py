@@ -494,7 +494,7 @@ def account_snapshot(config: UserConfig, ttl: float = 15.0, zone: Any = None) ->
         'today_gross': float(today_gross) if today_gross is not None else None,
         'today_fees': float(today_fee) if today_fee is not None else None,
         'today_net': float(today_net) if today_net is not None else None,
-        'today_count': int(summary['count']),
+        'today_count': None if info.get('orders_error') else int(summary['count']),
         'lots': float(summary['lots']),
         'unpriced': int(summary['unpriced']),
         'orders_error': info.get('orders_error'),

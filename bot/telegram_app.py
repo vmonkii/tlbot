@@ -3157,8 +3157,8 @@ class TelegramTradingBot:
             line = f"💰 Broker today: {_signed_money(broker_today.get('today_gross'))}"
             if broker_today.get("today_net") is not None:
                 line += f"  ·  net {_signed_money(broker_today.get('today_net'))}"
-            if broker_today.get("today_count") is not None:
-                line += f"  ·  closed <b>{int(broker_today.get('today_count') or 0)}</b>"
+            if (broker_today.get("today_count") or 0) > 0:
+                line += f"  ·  closed <b>{int(broker_today['today_count'])}</b>"
             lines.append(line)
         else:
             lines.append(
