@@ -1059,7 +1059,7 @@ class AllOutScanner:
             self.last_error = f'{symbol}: order rejected ({reason}).'
             low = reason.lower()
             hint = (' Market is probably closed or the symbol is not tradable now; retry in 5 minutes.'
-                    if any(w in low for w in ('market closed', 'outside', 'session', 'not tradable', 'trading hours', 'closed')) else '')
+                    if any(w in low for w in ('market closed', 'outside', 'session', 'not tradable', 'trading hours', 'closed', 'not allowed')) else '')
             self.skip = f'{symbol} {trade.mode}: order rejected by the broker ({reason}).{hint}'
             self._failed_until[symbol] = time.time() + 300
             return None

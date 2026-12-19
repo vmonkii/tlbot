@@ -552,12 +552,31 @@ class TradeLockerBrokerClient:
         )
 
         self._report_environment = "live" if environment == "live" else "demo"
-        self._tl = TLAPI(
-            environment=base_url,
-            username=email,
-            password=password,
-            server=server,
-        )
+        tl_kwargs: dict[str, Any] = {}
+        try:
+            selected_acc_num = int(str(credentials.get("selected_acc_num") or "").strip())
+            if selected_acc_num > 0:
+                tl_kwargs["acc_num"] = selected_acc_num
+        except (TypeError, ValueError):
+            pass
+        try:
+            self._tl = TLAPI(
+                environment=base_url,
+                username=email,
+                password=password,
+                server=server,
+                **tl_kwargs,
+            )
+        except ValueError:
+            if not tl_kwargs:
+                raise
+            # A saved account number that no longer exists must not block login.
+            self._tl = TLAPI(
+                environment=base_url,
+                username=email,
+                password=password,
+                server=server,
+            )
         self._account_acc_num: dict[str, int] = {}
         self._symbol_cache: dict[str, int] = {}
         self._symbol_specs_cache: dict[str, dict[str, Any]] = {}
@@ -884,6 +903,60 @@ class TradeLockerBrokerClient:
     def _spec_float(spec: dict[str, Any], keys: tuple[str, ...]) -> float | None:
         return _first_float(spec, keys)
 
+    @staticmethod
+    def _margin_leverage(spec: dict[str, Any], fallback: float) -> float:
+        """Instrument leverage from the broker first, then the account leverage."""
+        reported = _first_float(spec, ("leverage", "maxLeverage", "marginLeverage"))
+        if reported is not None and reported > 0:
+            return reported
+        return max(float(fallback or 0.0), 1.0)
+
+    def _quote_to_usd(self, currency: str) -> float | None:
+        """USD value of 1 unit of `currency` from the broker's FX quotes (cached 10 min)."""
+        currency = str(currency or "").strip().upper()
+        if not currency:
+            return None
+        if currency in {"USD", "USDT"}:
+            return 1.0
+        cache = self.__dict__.setdefault("_fx_usd_cache", {})
+        hit = cache.get(currency)
+        if hit and time.time() - hit[1] < 600.0:
+            return hit[0]
+        rate: float | None = None
+        for pair, invert in ((currency + "USD", False), ("USD" + currency, True)):
+            try:
+                px = float(self.get_last_price(pair))
+            except Exception:  # noqa: BLE001 - conversion is best effort
+                continue
+            if math.isfinite(px) and px > 0:
+                rate = (1.0 / px) if invert else px
+                break
+        if rate is not None:
+            cache[currency] = (rate, time.time())
+        return rate
+
+    def _usd_notional_per_lot(self, spec: dict[str, Any], price: float, contract_size: float) -> float:
+        """USD value of 1 lot at `price`; the lot size is in the base currency."""
+        price = max(float(price), 0.0)
+        lot = max(float(contract_size), 0.0)
+        if price <= 0 or lot <= 0:
+            return 0.0
+        base = str(spec.get("baseCurrency") or "").strip().upper()
+        quote = str(
+            spec.get("quotingCurrency") or spec.get("quoteCurrency")
+            or spec.get("profitCurrency") or ""
+        ).strip().upper()
+        if quote in {"USD", "USDT"}:
+            return price * lot
+        if base == "USD":
+            return lot          # 1 lot of USDJPY is 100,000 USD, not 100,000 JPY
+        if not quote:
+            return price * lot
+        rate = self._quote_to_usd(quote)
+        if rate is not None and rate > 0:
+            return price * lot * rate
+        return price * lot      # no FX rate yet: keep the old estimate
+
     def _required_margin_per_unit(
         self,
         *,
@@ -934,7 +1007,7 @@ class TradeLockerBrokerClient:
         if contract_size is None or contract_size <= 0:
             contract_size = 1.0
 
-        notional_per_unit = max(float(price), 0.0) * contract_size
+        notional_per_unit = self._usd_notional_per_lot(spec, float(price), contract_size)
         if notional_per_unit <= 0:
             return 0.01
 
@@ -947,8 +1020,8 @@ class TradeLockerBrokerClient:
                 margin_rate = margin_rate / 100.0
             return max(notional_per_unit * margin_rate, 0.01)
 
-        # --- (c) Leverage fallback ---
-        effective_leverage = max(float(leverage), 1.0)
+        # --- (c) Leverage: broker instrument leverage first, then account fallback ---
+        effective_leverage = self._margin_leverage(spec, leverage)
         return max(notional_per_unit / effective_leverage, 0.01)
 
     def _normalize_price(self, symbol: str, price: float | None) -> float | None:
@@ -987,6 +1060,7 @@ class TradeLockerBrokerClient:
                 "qtyMin",
                 "orderMinQuantity",
                 "volumeMin",
+                "minLot",
             ),
         )
         step_qty = self._spec_float(
@@ -1047,10 +1121,11 @@ class TradeLockerBrokerClient:
         margin_per_unit = self._required_margin_per_unit(
             symbol=symbol, price=price, leverage=leverage
         )
+        effective_leverage = self._margin_leverage(self._resolve_symbol_spec(symbol), leverage)
         if margin_per_unit <= 0:
             return 0.01, {
                 "free_margin": free_margin,
-                "leverage": leverage,
+                "leverage": effective_leverage,
                 "margin_per_unit": margin_per_unit,
             }
         # Take the MORE conservative of the two caps so we never blow past
@@ -1062,7 +1137,7 @@ class TradeLockerBrokerClient:
         affordable = budget / margin_per_unit
         return affordable, {
             "free_margin": free_margin,
-            "leverage": leverage,
+            "leverage": effective_leverage,
             "margin_per_unit": margin_per_unit,
             "budget": budget,
         }
@@ -1113,6 +1188,7 @@ class TradeLockerBrokerClient:
                     continue
                 try:
                     selector(selected_account_id_int, mapped_acc_num)
+                    self._after_account_switch(selected_account_id_int)
                     return True, mapped_acc_num
                 except Exception:  # noqa: BLE001
                     continue
@@ -1123,6 +1199,7 @@ class TradeLockerBrokerClient:
                 continue
             try:
                 selector(selected_account_id)
+                self._after_account_switch(selected_account_id_int)
                 return True, mapped_acc_num
             except Exception:  # noqa: BLE001
                 continue
@@ -1133,10 +1210,50 @@ class TradeLockerBrokerClient:
                 self._tl.account_id = selected_account_id_int
                 if mapped_acc_num is not None:
                     self._tl.acc_num = mapped_acc_num
+                self._after_account_switch(selected_account_id_int)
                 return True, mapped_acc_num
             except Exception:  # noqa: BLE001
                 pass
         return False, mapped_acc_num
+
+    def _after_account_switch(self, account_id: int | None) -> None:
+        """Drop caches that belong to the previous TradeLocker account.
+
+        The SDK caches instruments, instrument details and route ids per client,
+        and its cache key keeps the account it logged in with. After a switch it
+        can still serve the old account's symbols (for example ETHUSD.T where
+        the new account lists ETHUSD). Clear our caches and the SDK caches so
+        every lookup uses the active account only.
+        """
+        for name in ("_symbol_cache", "_symbol_specs_cache", "_details_cache", "_fx_usd_cache"):
+            cache = self.__dict__.get(name)
+            if isinstance(cache, dict):
+                cache.clear()
+        tl = self._tl
+        key = str(getattr(tl, "_cache_key", "") or "")
+        if account_id is not None and "|" in key:
+            try:
+                tl._cache_key = f"{key.rsplit('|', 1)[0]}|{int(account_id)}"
+            except (TypeError, ValueError):
+                pass
+        try:
+            attrs = list(vars(tl))
+        except TypeError:
+            attrs = []
+        for attr in attrs:
+            if attr.startswith("__cached_"):
+                try:
+                    delattr(tl, attr)
+                except Exception:  # noqa: BLE001
+                    pass
+        for klass in type(tl).__mro__:
+            for member in vars(klass).values():
+                clear = getattr(member, "cache_clear", None)
+                if callable(clear):
+                    try:
+                        clear()
+                    except Exception:  # noqa: BLE001
+                        pass
 
     @staticmethod
     def _normalize_position_side(raw_side: Any) -> str:
@@ -1172,6 +1289,26 @@ class TradeLockerBrokerClient:
         if isinstance(bands, list) and bands:
             row["tickSize"] = bands[0].get("tickSize")
         return row
+
+    def _session_allows_trading(self, spec: dict[str, Any]) -> bool | None:
+        """True/False when the broker's session status is known, else None."""
+        status_id = spec.get("tradeSessionStatusId")
+        fetch = getattr(self._tl, "get_session_status_details", None)
+        if status_id is None or not callable(fetch):
+            return None
+        try:
+            payload = self._call_with_retry(fetch, int(status_id))
+        except Exception:  # noqa: BLE001 - session lookup must never block an order
+            return None
+        if not isinstance(payload, dict):
+            return None
+        operations = payload.get("allowedOperations")
+        if isinstance(operations, (list, tuple)) and operations:
+            try:
+                return any(bool(int(value)) for value in operations)
+            except (TypeError, ValueError):
+                return any(bool(value) for value in operations)
+        return None
 
     def contract_spec(self, symbol: str, price: float = 0.0) -> dict[str, float]:
         """USD value and allowed sizes of 1 lot, as the broker reports them."""
@@ -1647,6 +1784,19 @@ class TradeLockerBrokerClient:
         take_profit_price: float | None = None,
     ) -> dict[str, Any]:
         instrument_id = self._resolve_instrument_id(symbol)
+
+        # ---------------------------------------------------------------- market session
+        # A closed market (weekend FX, holiday) answers "Trading is not allowed."
+        # Read the broker's session status first so the user gets the real reason.
+        try:
+            session_spec = self._resolve_symbol_spec(symbol)
+        except Exception:  # noqa: BLE001 - let the normal path raise its own error
+            session_spec = {}
+        if self._session_allows_trading(session_spec) is False:
+            raise BrokerApiError(
+                f"{symbol}: market is closed; trading is not allowed now. "
+                f"Try again when the market opens."
+            )
 
         # ----------------------------------------------------------------
         # MARGIN GUARD

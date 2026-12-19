@@ -2606,6 +2606,41 @@ class TelegramTradingBot:
             if selected_environment in {"live", "demo"}:
                 config.credentials["selected_environment"] = selected_environment
 
+    async def _restart_on_account_switch(
+        self, user_id: int, config: UserConfig, old_account_id: str | None
+    ) -> str:
+        """Restart a running bot on the newly selected account. Returns a note."""
+        if str(old_account_id or "").strip() == str(config.account_id or "").strip():
+            return ""
+        try:
+            if not self._manager.status(user_id).running:
+                return ""
+        except Exception:  # noqa: BLE001
+            return ""
+        old_mode = self._manager.running_mode(user_id)
+        new_mode = ""
+        try:
+            scan = Brain.for_store(self._store).settings(user_id).get("allout") or {}
+            if scan.get("on"):
+                new_mode = resolve_execution(config, scan).mode
+        except Exception:  # noqa: BLE001
+            new_mode = ""
+        if new_mode == "live" and old_mode != "live":
+            await self._manager.stop(user_id)
+            return ("\n\n⏹ Bot stopped: the new account is LIVE. Press ▶️ Run to confirm "
+                    "live trading on it.")
+        try:
+            state, old_open = await self._manager.restart(user_id)
+        except Exception as exc:  # noqa: BLE001
+            return (f"\n\n⚠️ Bot stopped: could not restart on the new account ({exc}). "
+                    "Press ▶️ Run to start it again.")
+        if state in {"started", "demo_started", "live_started", "paper_started"}:
+            note = "\n\n♻️ Bot restarted on the selected account."
+            if old_open:
+                note += "\n⚠️ A position from the old account may still be OPEN. Check it manually."
+            return note
+        return ""
+
     def _accounts_menu_markup(
         self,
         accounts: list[dict[str, Any]],
@@ -3637,6 +3672,7 @@ class TelegramTradingBot:
                 return
 
         match = candidates[0]
+        old_account_id = config.account_id
         self._apply_account_selection(config, broker, match)
         self._store.save_user_config(user_id, config)
         environment_suffix = ""
@@ -3649,8 +3685,9 @@ class TelegramTradingBot:
             environment_suffix = (
                 f", environment={str(config.credentials['selected_environment']).strip().lower()}"
             )
+        switch_note = await self._restart_on_account_switch(user_id, config, old_account_id)
         await update.message.reply_text(
-            f"Selected account id={config.account_id}, accountSpec={config.account_spec}{environment_suffix}."
+            f"Selected account id={config.account_id}, accountSpec={config.account_spec}{environment_suffix}.{switch_note}"
         )
     async def _refresh_dashboard(self, query: Any, user_id: int, key: tuple[int, int]) -> None:
         try:
@@ -5110,6 +5147,7 @@ class TelegramTradingBot:
                 )
                 return
 
+            old_account_id = config.account_id
             self._apply_account_selection(config, broker, match)
             self._store.save_user_config(user_id, config)
             environment_suffix = ""
@@ -5122,9 +5160,10 @@ class TelegramTradingBot:
                 environment_suffix = (
                     f" ({str(config.credentials['selected_environment']).strip().lower()})"
                 )
+            switch_note = await self._restart_on_account_switch(user_id, config, old_account_id)
             await self._send_menu_message(
                 update,
-                f"Account selected: id={config.account_id}{environment_suffix}",
+                f"Account selected: id={config.account_id}{environment_suffix}{switch_note}",
                 reply_markup=self._main_menu_markup(),
             )
             return

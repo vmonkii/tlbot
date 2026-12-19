@@ -243,6 +243,143 @@ def test_resume_running_keeps_flag_when_all_attempts_fail(monkeypatch) -> None:
     assert calls == [5, 5, 5]
 
 
+def test_restart_switches_running_engine_to_saved_config(monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from bot.engine import EngineManager
+
+    class Store:
+        def __init__(self):
+            self.cfg = SimpleNamespace(enabled=True)
+            self.saved = []
+
+        def get_user_config(self, uid):
+            return self.cfg
+
+        def save_user_config(self, uid, cfg):
+            self.saved.append(cfg.enabled)
+
+    class _Task:
+        def done(self):
+            return False
+
+        def __await__(self):
+            if False:
+                yield
+            return None
+
+    class _Engine:
+        def __init__(self):
+            self.snapshot = SimpleNamespace(allout=True)
+            self.orphan = None
+            self.stopped = False
+
+        def request_stop(self):
+            self.stopped = True
+
+    manager = EngineManager(Store())
+    engine = _Engine()
+    manager._engines[7] = (engine, _Task())
+    calls = []
+
+    async def fake_start(user_id, *, confirm_live=False):
+        calls.append((user_id, confirm_live))
+        return "demo_started"
+
+    monkeypatch.setattr(manager, "start", fake_start)
+    assert asyncio.run(manager.restart(7)) == ("demo_started", False)
+    assert engine.stopped is True
+    assert calls == [(7, True)]
+    assert 7 not in manager._engines
+
+
+def test_restart_reports_unverified_old_position(monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from bot.engine import EngineManager
+
+    class Store:
+        def get_user_config(self, uid):
+            return SimpleNamespace(enabled=True)
+
+    class _Task:
+        def done(self):
+            return False
+
+        def __await__(self):
+            if False:
+                yield
+            return None
+
+    class _Engine:
+        snapshot = SimpleNamespace(allout=True)
+        orphan = object()
+
+        def request_stop(self):
+            pass
+
+    manager = EngineManager(Store())
+    manager._engines[7] = (_Engine(), _Task())
+
+    async def fake_start(user_id, *, confirm_live=False):
+        return "demo_started"
+
+    monkeypatch.setattr(manager, "start", fake_start)
+    assert asyncio.run(manager.restart(7)) == ("demo_started", True)
+
+
+def test_restart_failure_clears_enabled_flag(monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from bot.engine import EngineManager
+
+    class Store:
+        def __init__(self):
+            self.cfg = SimpleNamespace(enabled=True)
+            self.saved = []
+
+        def get_user_config(self, uid):
+            return self.cfg
+
+        def save_user_config(self, uid, cfg):
+            self.saved.append(cfg.enabled)
+
+    class _Task:
+        def done(self):
+            return False
+
+        def __await__(self):
+            if False:
+                yield
+            return None
+
+    class _Engine:
+        snapshot = SimpleNamespace(allout=False)
+        orphan = None
+
+        def request_stop(self):
+            pass
+
+    manager = EngineManager(Store())
+    manager._engines[7] = (_Engine(), _Task())
+
+    async def fake_start(user_id, *, confirm_live=False):
+        raise RuntimeError("broker down")
+
+    monkeypatch.setattr(manager, "start", fake_start)
+    try:
+        asyncio.run(manager.restart(7))
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("restart should fail when start fails")
+    assert manager._store.cfg.enabled is False
+    assert manager._store.saved[-1] is False
+
+
 def test_credentials_and_settings_writers_request_backup(monkeypatch, tmp_path) -> None:
     from bot import advisor, mainframe, tradingview
 

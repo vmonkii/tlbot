@@ -1845,6 +1845,45 @@ class EngineManager:
                             user_id, last_err)
         return resumed
 
+    def running_mode(self, user_id: int) -> str:
+        """Execution mode of the running engine: 'sim', 'demo', 'live' or ''."""
+        active = self._engines.get(user_id)
+        if not active or active[1].done():
+            return ""
+        return str(getattr(getattr(active[0], "plan", None), "mode", "") or "")
+
+    async def restart(self, user_id: int) -> tuple[str, bool]:
+        """Restart a running engine so it uses the saved config.
+
+        Used after the user picks another account (or fresh credentials) while
+        trading is on. The saved 'trading is on' flag stays set so a later
+        restart resumes on the newly selected account. Returns (state, old_open):
+        `old_open` is True when a position from the old engine could not be
+        verified closed.
+        """
+        active = self._engines.get(user_id)
+        if not active or active[1].done():
+            self._engines.pop(user_id, None)
+            return "not_running", False
+        engine, task = active
+        engine.request_stop()
+        try:
+            await task
+        finally:
+            if engine.snapshot.allout:
+                self._last_paper[user_id] = engine.snapshot
+            self._engines.pop(user_id, None)
+        old_open = getattr(engine, "orphan", None) is not None
+        try:
+            state = await self.start(user_id, confirm_live=True)
+        except Exception:
+            config = self._store.get_user_config(user_id)
+            if config:
+                config.enabled = False
+                self._store.save_user_config(user_id, config)
+            raise
+        return state, old_open
+
     async def stop(self, user_id: int) -> str:
         active = self._engines.get(user_id)
         config = self._store.get_user_config(user_id)

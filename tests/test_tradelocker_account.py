@@ -1,0 +1,220 @@
+"""TradeLocker account switching, margin sizing and market-session tests."""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from bot.brokers import BrokerApiError, TradeLockerBrokerClient
+from bot.models import UserConfig
+
+
+def _client_with_spec(spec: dict) -> TradeLockerBrokerClient:
+    client = object.__new__(TradeLockerBrokerClient)
+    client._resolve_symbol_spec = lambda symbol: dict(spec)
+    client._symbol_cache = {}
+    client._symbol_specs_cache = {}
+    return client
+
+
+USDJPY = {
+    "name": "USDJPY", "lotSize": 100000, "lotStep": 0.01, "minLot": 0.01,
+    "maxLot": 50, "leverage": "100.00", "baseCurrency": "USD", "quotingCurrency": "JPY",
+    "tradeSessionStatusId": 21,
+}
+EURUSD = {
+    "name": "EURUSD", "lotSize": 100000, "lotStep": 0.01, "minLot": 0.01,
+    "maxLot": 50, "leverage": "100.00", "baseCurrency": "EUR", "quotingCurrency": "USD",
+    "tradeSessionStatusId": 21,
+}
+
+
+def test_usdjpy_margin_uses_usd_notional_not_quote_currency():
+    client = _client_with_spec(USDJPY)
+    # 1 lot of USDJPY is 100,000 USD; at 1:100 that is $1,000 margin, not $785,000.
+    margin = client._required_margin_per_unit(symbol="USDJPY", price=157.0, leverage=20.0)
+    assert margin == pytest.approx(1000.0)
+
+
+def test_eurusd_margin_uses_usd_notional_and_broker_leverage():
+    client = _client_with_spec(EURUSD)
+    # 100,000 EUR x 1.067 USD per EUR = $106,700; broker leverage 1:100 -> $1,067.
+    margin = client._required_margin_per_unit(symbol="EURUSD", price=1.067, leverage=20.0)
+    assert margin == pytest.approx(1067.0)
+
+
+def test_margin_falls_back_to_account_leverage_without_spec_leverage():
+    spec = {k: v for k, v in EURUSD.items() if k != "leverage"}
+    client = _client_with_spec(spec)
+    margin = client._required_margin_per_unit(symbol="EURUSD", price=1.067, leverage=20.0)
+    assert margin == pytest.approx(5335.0)
+
+
+def test_usdjpy_quantity_for_risk_is_positive_with_small_balance():
+    client = _client_with_spec(USDJPY)
+    client._free_margin = lambda **kwargs: 728.85
+    client._account_leverage = lambda **kwargs: 20.0
+    qty = client.quantity_for_risk(
+        "USDJPY", 157.0, 156.5, 20.0, 1.0, account_id="2284270", account_spec="demo"
+    )
+    assert qty == pytest.approx(0.06)
+
+
+def test_session_status_detects_closed_and_open_market():
+    class TL:
+        def __init__(self, ops):
+            self.ops = ops
+
+        def get_session_status_details(self, status_id):
+            return {"allowedOperations": self.ops, "allowedOrderTypes": [1, 0, 0, 0, 0, 0]}
+
+    client = object.__new__(TradeLockerBrokerClient)
+    client._call_with_retry = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+    client._tl = TL([0, 0, 0])
+    assert client._session_allows_trading({"tradeSessionStatusId": 21}) is False
+    client._tl = TL([1, 1, 1])
+    assert client._session_allows_trading({"tradeSessionStatusId": 20}) is True
+    assert client._session_allows_trading({}) is None
+
+
+def test_place_market_order_refuses_closed_market_before_order():
+    attempts = []
+
+    class TL:
+        def get_session_status_details(self, status_id):
+            return {"allowedOperations": [0, 0, 0]}
+
+        def create_order(self, *args, **kwargs):
+            attempts.append(1)
+            return 99
+
+    client = object.__new__(TradeLockerBrokerClient)
+    client._tl = TL()
+    client._resolve_instrument_id = lambda symbol: 4664
+    client._resolve_symbol_spec = lambda symbol: {"name": "GBPUSD", "tradeSessionStatusId": 21}
+    client._call_with_retry = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+    with pytest.raises(BrokerApiError, match="market is closed"):
+        client.place_market_order(
+            account_id="2284270", account_spec="demo", symbol="GBPUSD",
+            side="buy", quantity=0.01,
+        )
+    assert attempts == []
+
+
+def test_select_account_context_clears_old_account_caches():
+    from functools import lru_cache
+
+    class TL:
+        account_id = 2106144
+        acc_num = 2
+        _cache_key = "user|Herofx|https://demo.tradelocker.com|1.0|2106144"
+
+        def __init__(self):
+            self.finder_calls = 0
+
+        @lru_cache
+        def get_instrument_id_from_symbol_name(self, symbol_name):
+            self.finder_calls += 1
+            return 15861
+
+    tl = TL()
+    setattr(tl, "__cached_get_all_instruments", object())
+    assert tl.get_instrument_id_from_symbol_name("ETHUSD") == 15861
+    assert tl.finder_calls == 1
+    client = object.__new__(TradeLockerBrokerClient)
+    client._tl = tl
+    client._account_acc_num = {"2284270": 5}
+    client._symbol_cache = {"ETHUSDT": 15861}
+    client._symbol_specs_cache = {"ETHUSDT": {"name": "ETHUSD.T"}}
+    client._details_cache = {15861: {"lotSize": 1}}
+
+    ok, num = client._select_account_context("2284270")
+
+    assert ok is True and num == 5
+    assert tl.account_id == 2284270 and tl.acc_num == 5
+    assert tl._cache_key == "user|Herofx|https://demo.tradelocker.com|1.0|2284270"
+    assert client._symbol_cache == {}
+    assert client._symbol_specs_cache == {}
+    assert client._details_cache == {}
+    assert not hasattr(tl, "__cached_get_all_instruments")
+    assert tl.get_instrument_id_from_symbol_name("ETHUSD") == 15861
+    assert tl.finder_calls == 2
+
+
+# ---------------------------------------------------------------- Telegram glue
+
+class _Manager:
+    def __init__(self, mode: str = "demo"):
+        self.mode = mode
+        self.calls: list[str] = []
+
+    def status(self, user_id):
+        return SimpleNamespace(running=True)
+
+    def running_mode(self, user_id):
+        return self.mode
+
+    async def stop(self, user_id):
+        self.calls.append("stop")
+        return "stopped"
+
+    async def restart(self, user_id):
+        self.calls.append("restart")
+        return "demo_started", False
+
+
+def _telegram_bot(manager):
+    from bot.telegram_app import TelegramTradingBot
+
+    bot = TelegramTradingBot.__new__(TelegramTradingBot)
+    bot._store = object()
+    bot._manager = manager
+    return bot
+
+
+def _demo_config():
+    return UserConfig(
+        broker="tradelocker",
+        credentials={"environment": "demo", "selected_environment": "demo"},
+        account_id="2284270", account_spec="HEROFX#5",
+    )
+
+
+def _fake_brain(monkeypatch):
+    brain = SimpleNamespace(settings=lambda uid: {"allout": {"on": True, "exec": "account"}})
+    monkeypatch.setattr(
+        "bot.telegram_app.Brain", SimpleNamespace(for_store=lambda store: brain)
+    )
+
+
+def test_account_switch_restarts_running_bot(monkeypatch):
+    _fake_brain(monkeypatch)
+    manager = _Manager("demo")
+    bot = _telegram_bot(manager)
+    note = asyncio.run(bot._restart_on_account_switch(7, _demo_config(), "2106144"))
+    assert "restarted" in note
+    assert manager.calls == ["restart"]
+
+
+def test_account_switch_to_live_stops_and_asks_confirmation(monkeypatch):
+    _fake_brain(monkeypatch)
+    manager = _Manager("demo")
+    bot = _telegram_bot(manager)
+    live = UserConfig(
+        broker="tradelocker",
+        credentials={"environment": "live", "selected_environment": "live"},
+        account_id="999", account_spec="LIVE#1",
+    )
+    note = asyncio.run(bot._restart_on_account_switch(7, live, "2106144"))
+    assert "LIVE" in note
+    assert manager.calls == ["stop"]
+
+
+def test_account_switch_same_account_does_nothing(monkeypatch):
+    _fake_brain(monkeypatch)
+    manager = _Manager("demo")
+    bot = _telegram_bot(manager)
+    cfg = _demo_config()
+    assert asyncio.run(bot._restart_on_account_switch(7, cfg, cfg.account_id)) == ""
+    assert manager.calls == []
