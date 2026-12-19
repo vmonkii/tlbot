@@ -377,6 +377,22 @@ def ask(question: str, extra_context: str = "", chat_history: str = "", availabl
     return clean + _fmt_sources(sources), actions
 
 
+def split_actions(raw: str) -> Tuple[str, List[Any]]:
+    """Remove one <BOT_ACTIONS> JSON list from text; return (clean_text, actions)."""
+    clean = str(raw or "")
+    actions: List[Any] = []
+    m = _ACT_RE.search(clean)
+    if not m:
+        return clean.strip(), actions
+    try:
+        parsed = json.loads(m.group(1).strip())
+        if isinstance(parsed, list):
+            actions = parsed
+    except Exception:  # noqa: BLE001
+        pass
+    return _ACT_RE.sub("", clean).strip(), actions
+
+
 def _fmt_sources(sources: List[Tuple[str, str]]) -> str:
     seen, out = set(), []
     for title, url in sources:
@@ -851,7 +867,7 @@ async def cmd_ultron(update, context) -> None:
         f"AI providers ready: {providers_line}\n"
         f"Chat models: {' → '.join(models('fast')[:3])}\n"
         f"Deep models: {' → '.join(models('smart')[:3])}\n\n"
-        "Chat: just type. Live-fact questions auto-use web search.\n"
+        "Chat: just type. Freebuff is the mind inside Nova; Nova answers if Freebuff is offline.\n"
         "/think <q>  deep reasoning (draft → critique → final)\n"
         "/debate <idea>  bull vs bear vs verdict\n"
         "/code <task>  write + test + stage code (you tap Push)\n"

@@ -92,10 +92,12 @@ def status(include_health: bool = False) -> dict[str, Any]:
     if configured and health is not None and not reachable:
         mode = "fallback" if providers else "offline"
     freebuff_login = False
+    freebuff_ready = False
     try:
         from bot import freebuff_tasks
         home = freebuff_tasks.freebuff_home()
         freebuff_login = bool(freebuff_tasks.is_logged_in(home))
+        freebuff_ready = bool(freebuff_tasks.chat_available())
     except Exception:  # noqa: BLE001
         try:
             freebuff_login = bool(freebuff_tasks.is_logged_in())
@@ -106,7 +108,6 @@ def status(include_health: bool = False) -> dict[str, Any]:
         fallbacks.append("Nova bridge (PC)")
     fallbacks.append("Free Claude Code (FCC)")
     fallbacks.append("Cloud model keys")
-    fallbacks.append("Freebuff coding agent (saved login)")
     return {
         "name": "Nova",
         "title": NOVA_NAME,
@@ -120,6 +121,8 @@ def status(include_health: bool = False) -> dict[str, Any]:
         "model_count": model_count,
         "fallbacks": fallbacks,
         "freebuff_login": freebuff_login,
+        "freebuff_ready": freebuff_ready,
+        "primary": "Freebuff" if freebuff_ready else "Nova",
         "agents": len(nova_roster.AGENTS),
         "teams": len(nova_roster.TEAMS),
         "bridge": health or {"configured": configured, "url": nova_bridge.base_url()},
@@ -748,6 +751,78 @@ def _memory_history(uid: Any, question: str, given: str = "") -> str:
     return "\n".join(lines)
 
 
+def freebuff_context(question: str, *, context: str = "", uid: Any = None, store: Any = None,
+                     manager: Any = None) -> str:
+    """Nova's identity, matched agents, team and models for Freebuff (the mind inside Nova)."""
+    parts: list[str] = [
+        "NOVA PRIME IDENTITY: You are Nova Prime, V's sharp, calm trading partner. "
+        "Use live facts and memory. Risk first. Short, clear English. Stay honest about gaps.",
+    ]
+    try:
+        panel = swarm_panel(question, limit=10)
+        if panel:
+            parts.append("NOVA AGENT LENSES (matched experts; apply them and answer as one Nova Prime):\n" + panel[:1700])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        parts.append("NOVA TEAM (experts available; full swarm runs only when requested):\n" + format_agents(limit_per_team=2)[:1300])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from bot import llm
+        rows = [p for p in (llm.provider_status() or []) if isinstance(p, dict) and p.get("configured")]
+        if rows:
+            names = []
+            for p in rows[:8]:
+                mods = ", ".join(str(m) for m in (p.get("models") or [])[:3])
+                names.append(f"{p.get('name')}: {mods or 'configured'}")
+            parts.append("NOVA MODELS READY (use only when needed or asked):\n" + "; ".join(names)[:600])
+    except Exception:  # noqa: BLE001
+        pass
+    base = str(context or "").strip() or _live_context(uid=uid, store=store, manager=manager)
+    if base:
+        parts.append("LIVE BOT STATE (facts; trust these over guesses):\n" + base[:3000])
+    return "\n\n".join(parts)
+
+
+def _freebuff_answer(q: str, *, context: str = "", history: str = "", uid: Any = None,
+                     store: Any = None, manager: Any = None) -> dict[str, Any] | None:
+    """Freebuff is the mind inside Nova: try it first for free text. None -> Nova fallback."""
+    try:
+        from bot import freebuff_tasks
+        if not freebuff_tasks.chat_available():
+            return None
+        extra = freebuff_context(q, context=context, uid=uid, store=store, manager=manager)
+        task = freebuff_tasks.build_chat_task(q, edit_mode=False, extra=extra, history=history, source="web")
+        root_path = Path(__file__).resolve().parents[1]
+        root = str(root_path)
+        if not (root_path / ".git").exists():
+            try:
+                import shutil
+                import subprocess
+                if shutil.which("git"):
+                    subprocess.run(["git", "init", "-q"], cwd=root, capture_output=True, timeout=20)
+            except Exception:  # noqa: BLE001
+                pass
+        out, status = freebuff_tasks.ask_chat(task, timeout=freebuff_tasks.chat_timeout(), cwd=root)
+        if status != "done":
+            log.info("freebuff chat fell back: status=%s", status)
+            return None
+        clean = str(out or "").strip()
+        try:
+            from bot import ultron
+            clean, _actions = ultron.split_actions(clean)
+        except Exception:  # noqa: BLE001
+            clean = re.sub(r"<BOT_ACTIONS>.*?</BOT_ACTIONS>", "", clean, flags=re.S | re.I).strip()
+        if not clean or "isn't logged in" in clean.lower():
+            return None
+        return {"ok": True, "reply": clean, "agents": [], "stages": [], "count": 0,
+                "mode": "freebuff", "model": "freebuff"}
+    except Exception as exc:  # noqa: BLE001 - fallback must never break chat
+        log.info("freebuff chat failed: %s", type(exc).__name__)
+        return None
+
+
 def analyze(question: str, context: str = "", *, deep: bool = False, extra: str = "",
             history: str = "", uid: Any = None, store: Any = None, manager: Any = None) -> dict[str, Any]:
     """Nova council: picks matching agents and answers with one merged Nova voice.
@@ -915,10 +990,17 @@ def ask(question: str, mode: str = "auto", *, uid: Any = None, store: Any = None
     elif mode == "agents":
         res = {"ok": True, "reply": format_agents(), "agents": [], "stages": [], "count": 0,
                "mode": "agents", "model": ""}
-    elif mode in ("auto", "", "nova") and q and _IDEA_ROUTE_RE.search(q):
-        res = ideas(q, context, uid=uid, store=store, manager=manager)
-    elif mode in ("auto", "", "nova") and q and _REVIEW_ROUTE_RE.search(q):
-        res = review(uid=uid, store=store, manager=manager, question=q, history=history)
+    elif mode in ("auto", "", "nova"):
+        fb = _freebuff_answer(q, context=context, history=history, uid=uid, store=store,
+                               manager=manager) if q else None
+        if fb is not None:
+            res = fb
+        elif q and _IDEA_ROUTE_RE.search(q):
+            res = ideas(q, context, uid=uid, store=store, manager=manager)
+        elif q and _REVIEW_ROUTE_RE.search(q):
+            res = review(uid=uid, store=store, manager=manager, question=q, history=history)
+        else:
+            res = analyze(q, context, deep=False, history=history, uid=uid, store=store, manager=manager)
     else:
         res = analyze(q, context, deep=(mode == "swarm"), history=history, uid=uid, store=store, manager=manager)
     if uid is not None and q and isinstance(res, dict) and res.get("reply"):
@@ -1004,6 +1086,8 @@ def _status_text() -> str:
     marker = ("🟢 ONLINE" if s.get("online") else ("🟡 READY" if mode == "nova" else
               ("🔴 OFFLINE" if mode == "offline" else "🔵 FALLBACK MODE")))
     lines = [f"🟣 {NOVA_NAME} — {marker}",
+             "Mind inside Nova: " + ("Freebuff ✓" if s.get("freebuff_ready")
+                                     else "Nova fallback (Freebuff login not saved — /freebuff login)"),
              f"Agents: {s['agents']} in {s['teams']} teams · Models known: {s['model_count']}",
              "Provider: " + ("Nova bridge (PC)" if s.get("configured") else "cloud model keys / FCC"),
              "Nova AI URL: " + (str(s.get("bridge_url") or "") or "off")]
@@ -1012,8 +1096,9 @@ def _status_text() -> str:
     if not s.get("configured"):
         lines.append("Nova bridge is off (NOVA_BRIDGE_URL=off); cloud/FCC models answer. Remove the off value to use the Nova AI URL again.")
     lines.append("Active AI providers: " + (", ".join(s.get("providers") or []) or "none yet — add a key"))
-    lines.append("Freebuff coding fallback login: " + ("saved ✓" if s.get("freebuff_login") else "not saved (/freebuff login)"))
-    lines.append("Fallback chain: " + " → ".join(s.get("fallbacks") or []))
+    lines.append("Freebuff login: " + ("saved ✓" if s.get("freebuff_login") else "not saved (/freebuff login)"))
+    lines.append("Nova fallback chain: " + " → ".join(s.get("fallbacks") or []))
+    lines.append("Other models/swarm run only when needed or directly asked (/swarm, /ideas, /think, /debate).")
     lines.append("\nCommands: /nova today · /ideas [topic] · /swarm <task> · /agents · /nova news · /web")
     return "\n".join(lines)
 

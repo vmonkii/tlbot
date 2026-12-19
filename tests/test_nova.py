@@ -14,6 +14,7 @@ def _clean_nova(monkeypatch):
     for k in ("NOVA_BRIDGE_URL", "NOVA_AI_URL", "NOVA_URL", "NOVA_BASE_URL", "NOVA_API_KEY", "NOVA_AI_KEY",
               "NOVA_BRIDGE_TOKEN", "NOVA_MODEL", "NOVA_MODELS"):
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("FREEBUFF_CHAT", "0")  # tests use the deterministic Nova fallback
     monkeypatch.setattr(nova, "_NEWS_CACHE", {"ts": 0.0, "items": [], "error": ""})
     monkeypatch.setattr(nova, "_NEWS_WARM", {"busy": False})
     monkeypatch.setattr(nova, "_HEALTH_CACHE", {"ts": 0.0, "data": None})
@@ -158,7 +159,8 @@ def test_status_reports_nova_and_fallbacks(monkeypatch):
     assert st["mode"] == "nova" and st["online"] is True and st["configured"] is True
     assert st["bridge_url"] == "http://127.0.0.1:8790"
     assert st["agents"] == len(nova.nova_roster.AGENTS)
-    assert any("Freebuff" in x for x in st["fallbacks"])
+    assert st["primary"] == "Nova" and st["freebuff_ready"] is False
+    assert any("Nova bridge" in x for x in st["fallbacks"])
     assert "nova" in st["providers"]
 
 
@@ -530,6 +532,50 @@ def test_ask_routes_modes(monkeypatch):
     assert nova.ask("What should I invest in from world news?", "auto")["mode"] == "ideas"
     assert nova.ask("Explain my risk", "auto")["mode"] == "nova"
     assert nova.ask("Explain my risk", "swarm")["mode"] == "swarm"
+
+
+def test_freebuff_is_the_mind_for_free_text_and_swarm_stays_explicit(monkeypatch):
+    from bot import nova
+    seen = {}
+    monkeypatch.setattr(nova, "_freebuff_answer", lambda q, **kw: {
+        "ok": True, "reply": "Nova via Freebuff", "agents": [], "stages": [], "count": 0,
+        "mode": "freebuff", "model": "freebuff"})
+    monkeypatch.setattr(nova, "analyze", lambda q, context="", **kw: (
+        seen.update(q=q, deep=kw.get("deep")) or {"ok": True, "reply": "nova", "agents": [], "mode": "swarm" if kw.get("deep") else "nova"}))
+    r = nova.ask("Explain my risk", "auto")
+    assert r["mode"] == "freebuff" and r["reply"] == "Nova via Freebuff"
+    assert nova.ask("Explain my risk", "nova")["mode"] == "freebuff"
+    assert nova.ask("Explain my risk", "swarm")["mode"] == "swarm" and seen.get("deep") is True
+    r2 = nova.ask("Review my risk and strategy", "swarm")
+    assert r2["mode"] == "swarm"
+
+
+def test_freebuff_context_carries_nova_identity_agents_and_models():
+    from bot import nova
+    ctx = nova.freebuff_context("Review my risk and today's trades")
+    assert "NOVA PRIME IDENTITY" in ctx
+    assert "NOVA TEAM" in ctx and "risk" in ctx.lower()
+    assert "NOVA AGENT LENSES" in ctx or "NOVA TEAM" in ctx
+
+
+def test_freebuff_answer_builds_nova_mind_task_and_strips_actions(monkeypatch):
+    from bot import freebuff_tasks, nova
+    captured = {}
+    monkeypatch.setattr(freebuff_tasks, "chat_available", lambda: True)
+
+    def fake_ask(task, **kw):
+        captured["task"] = task
+        captured["kw"] = kw
+        return "Answer as Nova Prime\n<BOT_ACTIONS>[\"/risk\"]</BOT_ACTIONS>", "done"
+
+    monkeypatch.setattr(freebuff_tasks, "ask_chat", fake_ask)
+    res = nova._freebuff_answer("Explain my risk")
+    assert res["ok"] is True and res["mode"] == "freebuff" and res["model"] == "freebuff"
+    assert res["reply"] == "Answer as Nova Prime"
+    task = captured["task"]
+    assert "mind inside Nova Prime" in task and "NOVA AGENT LENSES" in task
+    assert "User message: Explain my risk" in task
+    assert captured["kw"]["cwd"].endswith("tlbot")
 
 
 def test_panel_payload_shape(monkeypatch):

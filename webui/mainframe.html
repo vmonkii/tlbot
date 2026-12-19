@@ -462,7 +462,7 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
       <div>
         <div class="eyebrow">Nova Prime</div>
         <h2>Nova Command Deck</h2>
-        <div class="sub" id="nova-sub">Main AI assistant · Nova agent council · today's trade breakdown, world-news ideas and neuron map.</div>
+        <div class="sub" id="nova-sub">Freebuff is the mind inside Nova · Nova's models, agents and memory · live broker breakdown, news ideas and neuron map.</div>
       </div>
       <div class="sec-side">
         <span class="pill" id="nova-status-pill"><i class="dot"></i><b id="nova-status-text">NOVA —</b></span>
@@ -473,11 +473,11 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
       <div class="card nova-kpi"><small>Nova agents</small><b id="nova-kpi-agents">—</b><span class="hint">9 teams, picked per task</span></div>
       <div class="card nova-kpi"><small>Active AI provider</small><b id="nova-kpi-provider">—</b><span class="hint" id="nova-kpi-provider-sub">Nova → FCC → cloud keys</span></div>
       <div class="card nova-kpi"><small>Models known</small><b id="nova-kpi-models">—</b><span class="hint">bridges, providers and fallbacks</span></div>
-      <div class="card nova-kpi"><small>Freebuff login</small><b id="nova-kpi-freebuff">—</b><span class="hint">coding fallback without re-login</span></div>
+      <div class="card nova-kpi"><small>Freebuff mind</small><b id="nova-kpi-freebuff">—</b><span class="hint">the mind inside Nova (login saved)</span></div>
     </div>
     <div class="cols">
       <div class="card lift">
-        <h3>🧠 Ask Nova — Swarm Council <span class="right" id="nova-ask-meta">agents merge into one answer</span></h3>
+        <h3>🧠 Ask Nova — Freebuff Mind <span class="right" id="nova-ask-meta">Nova's agents merge into one answer</span></h3>
         <div class="quick-chips" id="nova-actions">
           <button class="quick" data-nova-act="today">📊 Today's breakdown</button>
           <button class="quick" data-nova-act="ideas">💡 Ideas from world news</button>
@@ -485,10 +485,10 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
           <button class="quick" data-nova-act="swarm" data-nova-q="Review today's trades, my risk rails, strategy edge and the bot setup. What worked, what failed and what are the top fixes?">⚡ Full swarm review</button>
           <button class="quick" data-nova-act="agents">🧠 Show agents</button>
         </div>
-        <div id="nova-log" class="nova-log"><div class="empty">Ask Nova anything, or tap a quick action. Swarm mode picks the matching agents, runs three lenses in parallel, then merges one answer. Research only, not financial advice.</div></div>
+        <div id="nova-log" class="nova-log"><div class="empty">Ask anything. Free text goes to Freebuff, the mind inside Nova, with Nova's models, agents and memory. The full swarm runs only when you tap SWARM or Full swarm review. Research only, not financial advice.</div></div>
         <div class="chat-input-row">
-          <input class="t" id="nova-input" placeholder="Ask Nova… e.g. what should I research from today's news?" autocomplete="off">
-          <button class="btn" id="nova-send" data-nova-act="swarm">SWARM</button>
+          <input class="t" id="nova-input" placeholder="Ask Nova (Freebuff mind)… e.g. check my risk and today's trades" autocomplete="off">
+          <button class="btn" id="nova-send" data-nova-act="ask">ASK</button>
         </div>
       </div>
       <div class="card lift">
@@ -509,7 +509,7 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
       </div>
     </div>
     <div class="card" style="margin-top:16px">
-      <h3>Nova Stack &amp; Fallbacks <span class="right">Nova → FCC → cloud → Freebuff</span></h3>
+      <h3>Nova Stack &amp; Fallbacks <span class="right">Freebuff mind → Nova → FCC → cloud</span></h3>
       <div id="nova-stack" class="chips"><span class="pchip">loading…</span></div>
     </div>
   </section>
@@ -1728,7 +1728,8 @@ async function novaAsk(question, mode){
   mode = String(mode || 'auto').toLowerCase();
   const label = mode === 'news' ? 'Latest market headlines' : (mode === 'ideas' ? ('Research: ' + (question || 'world news watchlist')) : (mode === 'review' ? 'Today\'s trade review' : (mode === 'agents' ? 'Show Nova\'s agents' : (question || 'Run swarm'))));
   addNovaMsg(label, 'u');
-  const wait = addNovaMsg('Nova is thinking deeply' + (mode === 'swarm' ? ' with the full swarm' : '') + '…', 'a');
+  const waitMsg = mode === 'swarm' ? 'Nova is running the full swarm…' : (mode === 'auto' ? 'Freebuff is thinking as Nova…' : 'Nova is thinking deeply…');
+  const wait = addNovaMsg(waitMsg, 'a');
   if (wait) wait.classList.add('typing');
   novaBusy = true;
   try {
@@ -1875,7 +1876,7 @@ function renderNova(){
   const mEl = $('#nova-kpi-models');
   if (mEl) mEl.textContent = st.model_count !== undefined ? String(st.model_count) : '—';
   const fEl = $('#nova-kpi-freebuff');
-  if (fEl) fEl.textContent = st.freebuff_login ? 'saved ✓' : 'not saved';
+  if (fEl) fEl.textContent = st.freebuff_ready ? 'ready ✓' : (st.freebuff_login ? 'login saved' : 'login needed');
   const t = (NV && NV.today) || (S && S.today_breakdown) || {};
   const tDate = $('#nova-today-date');
   if (tDate) tDate.textContent = t.date ? (t.date + (t.source === 'broker' ? ' · broker day since 3:00 PM MST' : ' UTC')) : '';
@@ -1920,7 +1921,7 @@ function renderNova(){
     chips.push('<span class="pchip">Bridge: ' + (st.configured ? (st.online ? 'online' : 'configured, not answering') : 'not set') + (novaUrl ? ' · ' + esc(novaUrl) : '') + '</span>');
     (Array.isArray(st.providers) && st.providers.length ? st.providers : []).forEach(p => chips.push('<span class="pchip">ready: ' + esc(p) + '</span>'));
     (Array.isArray(st.fallbacks) ? st.fallbacks : []).forEach(p => chips.push('<span class="pchip">fallback: ' + esc(p) + '</span>'));
-    chips.push('<span class="pchip">Freebuff login: ' + (st.freebuff_login ? 'saved ✓' : 'not saved') + '</span>');
+    chips.push('<span class="pchip">Freebuff mind: ' + (st.freebuff_ready ? 'ready ✓' : (st.freebuff_login ? 'login saved' : 'login needed')) + '</span>');
     stack.innerHTML = chips.join('');
   }
   drawNeuron();
@@ -2170,6 +2171,12 @@ function bind(){
       else if (a === 'ideas') { const topic = (inp && inp.value.trim()) || ''; novaAsk(topic, 'ideas'); if (inp) inp.value = ''; }
       else if (a === 'news') novaAsk('', 'news');
       else if (a === 'agents') novaAsk('', 'agents');
+      else if (a === 'ask') {
+        const task = (inp && inp.value.trim()) || '';
+        if (!task) { toast('Type a question first.'); if (inp) inp.focus(); return; }
+        novaAsk(task, 'auto');
+        if (inp) inp.value = '';
+      }
       else if (a === 'swarm') {
         const task = q || (inp && inp.value.trim()) || '';
         if (!task) { toast('Type a task for the swarm first.'); if (inp) inp.focus(); return; }

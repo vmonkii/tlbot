@@ -296,3 +296,197 @@ def test_cmd_freebuff_logout_and_reset(tmp_path, monkeypatch):
     freebuff_tasks.begin("old task")
     asyncio.run(bot._cmd_freebuff(update, SimpleNamespace(args=["reset"], user_data={})))
     assert freebuff_tasks.load_state()["status"] == "idle"
+
+
+def test_chat_available_needs_binary_and_saved_login(tmp_path, monkeypatch):
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "data" / "bot.db"))
+    monkeypatch.setenv("FREEBUFF_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("FREEBUFF_CHAT", "1")
+    home = tmp_path / "home"
+    cfg = home / ".config" / "manicode"
+    cfg.mkdir(parents=True)
+    assert freebuff_tasks.chat_available() is False  # no binary yet
+    d = _fake_bin(tmp_path, FAKE_TASK)
+    monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ.get('PATH', '')}")
+    assert freebuff_tasks.chat_available() is False  # binary, but not logged in
+    (cfg / "credentials.json").write_text('{"token":"x"}', encoding="utf-8")
+    assert freebuff_tasks.chat_available() is True
+    monkeypatch.setenv("FREEBUFF_CHAT", "0")
+    assert freebuff_tasks.chat_available() is False
+    freebuff_tasks.CHAT_BUSY.set()
+    try:
+        monkeypatch.setenv("FREEBUFF_CHAT", "1")
+        assert freebuff_tasks.ask_chat("hi") == ("", "busy")
+    finally:
+        freebuff_tasks.CHAT_BUSY.clear()
+
+
+def test_chat_task_and_context_carry_nova_mind(tmp_path):
+    ws = tmp_path / "ws"
+    ctx_path = freebuff_tasks.write_chat_context(
+        ws, extra="LIVE BOT STATE: balance 609", history="You: remember my plan",
+        commands="/risk, /pnl")
+    text = ctx_path.read_text(encoding="utf-8")
+    assert ctx_path.parent.name == ".freebuff" and ctx_path.name == "CHAT_CONTEXT.md"
+    assert "mind inside Nova Prime" in text and "balance 609" in text
+    assert "remember my plan" in text and "/risk, /pnl" in text and "BOT_ACTIONS" in text
+    task = freebuff_tasks.build_chat_task("fix the bug", edit_mode=True)
+    assert "mind inside Nova Prime" in task and "CHAT_CONTEXT.md" in task and "Push" in task
+    ro = freebuff_tasks.build_chat_task("why did today lose money?", edit_mode=False,
+                                        extra="NOVA TEAM: risk manager", history="You: hi")
+    assert "mind inside Nova Prime" in ro and "read-only" in ro and "NOVA TEAM" in ro
+
+
+def test_telegram_text_and_ask_route_to_freebuff_first(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from bot import file_push, ultron
+
+    bot = object.__new__(TelegramTradingBot)
+    sent = []
+
+    class Msg:
+        async def reply_text(self, text="", **kwargs):
+            sent.append(text)
+
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=111),
+                             effective_chat=SimpleNamespace(id=111),
+                             message=Msg())
+    context = SimpleNamespace(args=[], user_data={})
+    calls = []
+
+    async def fake_start(update, context, prompt, **kw):
+        calls.append((prompt, kw))
+
+    bot._start_freebuff_job = fake_start
+    bot._fallback_text = lambda *a, **kw: calls.append(("fallback", kw))
+    bot._command_map = lambda: {}
+    monkeypatch.setattr(file_push, "is_authorized", lambda update: True)
+    monkeypatch.setattr(freebuff_tasks, "chat_available", lambda: True)
+    asyncio.run(bot._process_ronin_text(update, context, "check my risk"))
+    assert calls and calls[0][0] == "check my risk" and calls[0][1].get("chat_mode") is True
+    calls.clear()
+    context.args = ["explain my risk"]
+    asyncio.run(bot._cmd_ask(update, context))
+    assert calls and calls[0][0] == "explain my risk" and calls[0][1].get("chat_mode") is True
+
+
+def test_telegram_text_falls_back_to_nova_only_when_freebuff_unavailable(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from bot import file_push
+
+    bot = object.__new__(TelegramTradingBot)
+    sent = []
+
+    class Msg:
+        async def reply_text(self, text="", **kwargs):
+            sent.append(text)
+
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=111),
+                             effective_chat=SimpleNamespace(id=111), message=Msg())
+    context = SimpleNamespace(args=[], user_data={})
+    fallback = []
+
+    async def fake_ronin(update, context, question, depth=0, untrusted=False):
+        fallback.append(question)
+
+    bot._run_ronin_question = fake_ronin
+    bot._command_map = lambda: {}
+    monkeypatch.setattr(file_push, "is_authorized", lambda update: True)
+    monkeypatch.setattr(freebuff_tasks, "chat_available", lambda: False)
+    monkeypatch.setattr("bot.ultron.route", lambda q: "chat")
+    asyncio.run(bot._process_ronin_text(update, context, "hello"))
+    assert fallback == ["hello"]
+
+
+def test_freebuff_chat_job_replies_as_nova_and_applies_actions(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from bot import shell
+
+    monkeypatch.setenv("STORAGE_PATH", str(freebuff_tasks.store_dir().parent / "jobtest" / "bot.db"))
+    monkeypatch.setattr(shell, "enabled", lambda: False)
+    bot = object.__new__(TelegramTradingBot)
+    sent, logged = [], []
+
+    class Msg:
+        async def reply_text(self, text="", **kwargs):
+            sent.append(text)
+
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=111),
+                             effective_chat=SimpleNamespace(id=111), message=Msg())
+    context = SimpleNamespace(args=[], user_data={})
+    bot._command_map = lambda: {}
+    bot._get_chat_history_text = lambda q="": ""
+    bot._append_chat_log = lambda role, text: logged.append((role, text))
+    seen_actions = []
+
+    async def fake_apply(update, context, actions, untrusted=False):
+        seen_actions.extend(actions)
+        return (["/risk"], [])
+
+    bot._apply_bot_actions = fake_apply
+
+    def fake_pty(task, timeout=None, notify=None, cwd=None):
+        TelegramTradingBot._fb_status = "done"
+        return "Answer as Nova Prime.\n<BOT_ACTIONS>[\"/risk\"]</BOT_ACTIONS>"
+
+    bot._run_freebuff_pty = fake_pty
+
+    async def run():
+        await bot._start_freebuff_job(update, context, "check my risk", chat_mode=True, fallback_text="check my risk")
+        for t in list(getattr(bot, "_bg_tasks", set())):
+            await t
+
+    asyncio.run(run())
+    assert any("Freebuff is thinking as Nova" in s for s in sent)
+    assert any("Answer as Nova Prime." in s and "/risk" in s for s in sent)
+    assert seen_actions == ["/risk"] and "/risk" in context.user_data.get("last_reply", "")
+    assert any(r == "NOVA" and "Answer as Nova Prime." in t for r, t in logged)
+
+
+def test_freebuff_chat_job_falls_back_on_login_or_no_reply(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from bot import shell
+
+    monkeypatch.setattr(shell, "enabled", lambda: False)
+    bot = object.__new__(TelegramTradingBot)
+    sent, fallback = [], []
+
+    class Msg:
+        async def reply_text(self, text="", **kwargs):
+            sent.append(text)
+
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=111),
+                             effective_chat=SimpleNamespace(id=111), message=Msg())
+    context = SimpleNamespace(args=[], user_data={})
+    bot._command_map = lambda: {}
+    bot._get_chat_history_text = lambda q="": ""
+    bot._append_chat_log = lambda *a, **k: None
+
+    async def fake_fallback(update, context, txt, allow_code=True):
+        fallback.append((txt, allow_code))
+
+    bot._fallback_text = fake_fallback
+
+    def fake_pty(task, timeout=None, notify=None, cwd=None):
+        TelegramTradingBot._fb_status = "login"
+        return "⚠️ Freebuff isn't logged in."
+
+    bot._run_freebuff_pty = fake_pty
+
+    async def run():
+        await bot._start_freebuff_job(update, context, "hello", chat_mode=True, fallback_text="hello")
+        for t in list(getattr(bot, "_bg_tasks", set())):
+            await t
+
+    asyncio.run(run())
+    assert fallback == [("hello", True)]
+    assert any("Using Nova fallback" in s for s in sent)
+    assert freebuff_tasks.CHAT_BUSY.is_set() is False

@@ -1428,10 +1428,32 @@ class TelegramTradingBot:
         else:
             reply, actions = str(res), []
 
+        applied, to_approve = await self._apply_bot_actions(update, context, actions, untrusted=untrusted)
+        if applied:
+            reply += "\n\n*Executed commands:*\n" + "\n".join(f"• `{a}`" for a in applied)
+
+        self._append_chat_log("NOVA", reply)
+        await self._send_ronin_reply(update, reply or "On it.")
+        context.user_data["last_reply"] = reply
+        if context.user_data.get("voice_mode") == "on":
+            await media.speak(update.message, reply)
+        if len(to_approve) == 1:
+            await agent.offer(update, context, to_approve[0], depth)
+        elif to_approve:
+            await agent.offer_batch(update, context, to_approve, depth)
+
+        report = context.user_data.pop("last_diagnosis", None)
+        if report and depth < agent.MAX_STEPS:
+            await self._run_ronin_question(update, context, agent.diagnosis_followup(report), depth=depth + 1)
+
+    async def _apply_bot_actions(self, update, context, actions, *, untrusted: bool = False):
+        """Run bot commands requested by the AI (same approval rules as before)."""
+        cmd_map = self._command_map()
         applied = []
         to_approve = []
         tainted = untrusted or llm.needs_tap()  # fixed before any action can change it
         for act in actions or []:
+            raw_cmd = ""
             try:
                 raw_cmd = act if isinstance(act, str) else str(act.get("command") or act.get("cmd") or "")
                 parts = raw_cmd.strip().split()
@@ -1452,23 +1474,7 @@ class TelegramTradingBot:
                         context.args = old_args
             except Exception as exc:
                 applied.append(f"{raw_cmd} (err: {exc})")
-
-        if applied:
-            reply += "\n\n*Executed commands:*\n" + "\n".join(f"• `{a}`" for a in applied)
-
-        self._append_chat_log("NOVA", reply)
-        await self._send_ronin_reply(update, reply or "On it.")
-        context.user_data["last_reply"] = reply
-        if context.user_data.get("voice_mode") == "on":
-            await media.speak(update.message, reply)
-        if len(to_approve) == 1:
-            await agent.offer(update, context, to_approve[0], depth)
-        elif to_approve:
-            await agent.offer_batch(update, context, to_approve, depth)
-
-        report = context.user_data.pop("last_diagnosis", None)
-        if report and depth < agent.MAX_STEPS:
-            await self._run_ronin_question(update, context, agent.diagnosis_followup(report), depth=depth + 1)
+        return applied, to_approve
 
     async def _send_ronin_reply(self, update, reply: str) -> None:
 
@@ -1558,12 +1564,24 @@ class TelegramTradingBot:
             await self._queue_ronin_text(update, context, msg.text)
             raise ApplicationHandlerStop
 
-    async def _process_ronin_text(self, update, context, txt: str) -> None:
-        blk = _blocks.parse(txt, available=set(self._command_map()))
-        if blk.cmds and (txt.lstrip().startswith("/") or len(blk.cmds) >= 2) and file_push.is_authorized(update):
-            await self._run_block(update, context, blk)
+    async def _run_text_brain(self, update, context, question: str, *, allow_code_fallback: bool = True) -> None:
+        """All free text goes through Freebuff first. Nova/other models only when it cannot answer."""
+        if not file_push.is_authorized(update):
+            await update.message.reply_text("🚫 Not authorized.")
             return
-        if ultron.route(txt) == "code":
+        if freebuff_tasks.chat_available():
+            if getattr(self, "_freebuff_busy", False):
+                await update.message.reply_text("⏳ Freebuff is still working on the last task. Wait, or send /freebuff stop.")
+                return
+            self._append_chat_log("USER", question)
+            await self._start_freebuff_job(update, context, question, chat_mode=True,
+                                           fallback_text=question, fallback_allow_code=allow_code_fallback)
+            return
+        await self._fallback_text(update, context, question, allow_code=allow_code_fallback)
+
+    async def _fallback_text(self, update, context, txt: str, *, allow_code: bool = True) -> None:
+        """Nova / old code route. Runs only when Freebuff is missing, logged out or gave no reply."""
+        if allow_code and ultron.route(txt) == "code":
             from bot import shell
             if shell.enabled():  # sandboxed write -> compile -> test -> stage (never pushes; you tap Push)
                 context.args = txt.split()
@@ -1572,6 +1590,13 @@ class TelegramTradingBot:
                 await self._route_fix(update, context, txt)
             return
         await self._run_ronin_question(update, context, txt)
+
+    async def _process_ronin_text(self, update, context, txt: str) -> None:
+        blk = _blocks.parse(txt, available=set(self._command_map()))
+        if blk.cmds and (txt.lstrip().startswith("/") or len(blk.cmds) >= 2) and file_push.is_authorized(update):
+            await self._run_block(update, context, blk)
+            return
+        await self._run_text_brain(update, context, txt)
 
     async def _run_block(self, update, context, blk) -> None:
         """Run every parsed command in order, no AI in the loop, one summary back."""
@@ -1620,9 +1645,10 @@ class TelegramTradingBot:
             await agent.offer_batch(update, context, tap, 0)
         if _blocks.wants_ai(blk.rest):
             done = ", ".join(_blocks.redact(c) for c in blk.cmds)
-            await self._run_ronin_question(
+            await self._run_text_brain(
                 update, context,
-                f"{blk.rest}\n\n[ALREADY EXECUTED, do not repeat: {done}]")
+                f"{blk.rest}\n\n[ALREADY EXECUTED, do not repeat: {done}]",
+                allow_code_fallback=False)
 
     async def _propose_fix_ui(self, update, context, instruction: str) -> None:
         if not file_push.is_authorized(update):
@@ -1701,7 +1727,7 @@ class TelegramTradingBot:
         if not question:
             await update.message.reply_text(f"Ask {ultron.name()} anything — or just type without `/ask`!", parse_mode="Markdown")
             return
-        await self._run_ronin_question(update, context, question)
+        await self._run_text_brain(update, context, question)
 
     @staticmethod
     def _freebuff_env() -> dict:
@@ -1784,8 +1810,14 @@ class TelegramTradingBot:
             return
         if sub == "resume":
             prompt = "Continue the unfinished plan in .freebuff/TASKS.md from the first unticked item. The previous run was interrupted."
+        await self._start_freebuff_job(update, context, prompt, chat_mode=False)
+
+    async def _start_freebuff_job(self, update, context, prompt: str, *, chat_mode: bool = False,
+                                  fallback_text: str | None = None, fallback_allow_code: bool = True) -> None:
         if getattr(self, "_freebuff_busy", False):
-            await update.message.reply_text("⏳ Freebuff is already running a task. /freebuff stop to cancel it.")
+            await update.message.reply_text(
+                "⏳ Freebuff is still working on the last task. Wait, or send /freebuff stop." if chat_mode
+                else "⏳ Freebuff is already running a task. /freebuff stop to cancel it.")
             return
         # Edit mode: run inside the /sh workspace (fresh copy of the GitHub repo) so changes can be staged + pushed.
         edit_mode = shell.enabled()
@@ -1813,18 +1845,60 @@ class TelegramTradingBot:
             except Exception:
                 pass
         was_cut = freebuff_tasks.begin(prompt)
-        if was_cut:
+        if was_cut and not chat_mode:
             await update.message.reply_text("♻️ Last run was cut off (redeploy/crash). Its plan and progress are in the task log.")
-        task = prompt
+        extra = history = commands = ""
+        if chat_mode:
+            uid_ = update.effective_user.id if update.effective_user else 0
+            try:
+                from bot import nova, partner
+                st_ = getattr(self, "_store", None)
+                mgr_ = getattr(self, "_manager", None)
+                raw_state = ""
+                if st_ is not None and mgr_ is not None:
+                    raw_state = await asyncio.to_thread(partner.live_state, st_, mgr_, uid_)
+                if st_ is not None:
+                    try:
+                        cfg_ = st_.get_user_config(uid_)
+                        if cfg_:
+                            raw_state += f"\nConfigured symbol: {cfg_.strategy.symbol}"
+                    except Exception:
+                        pass
+                extra = await asyncio.to_thread(nova.freebuff_context, prompt, context=raw_state,
+                                                 uid=uid_, store=st_, manager=mgr_)
+            except Exception:
+                log.debug("freebuff chat context unavailable", exc_info=True)
+            try:
+                history = self._get_chat_history_text(prompt)
+            except Exception:
+                history = ""
+            try:
+                commands = ", ".join(f"/{k}" for k in sorted(self._command_map()))
+            except Exception:
+                commands = ""
         if edit_mode:
             try:
                 freebuff_tasks.put_in_workspace(ws)
             except OSError:
                 pass
-            task = ("First read .freebuff/TASKS.md: follow and keep updating its Plan checklist (tick done items). "
-                    "Edit the files in this repo directly to complete the task. Do not run git push or git commit. "
-                    "Do not delete working features, only improve them. Task: " + prompt)
-        await update.message.reply_text("⚡ Asking Freebuff..." + (" (edit mode: changes get staged for Push)" if edit_mode else " (read-only)"))
+            if chat_mode:
+                try:
+                    freebuff_tasks.write_chat_context(ws, extra=extra, history=history, commands=commands)
+                except OSError:
+                    pass
+                task = freebuff_tasks.build_chat_task(prompt, edit_mode=True)
+            else:
+                task = ("First read .freebuff/TASKS.md: follow and keep updating its Plan checklist (tick done items). "
+                        "Edit the files in this repo directly to complete the task. Do not run git push or git commit. "
+                        "Do not delete working features, only improve them. Task: " + prompt)
+        else:
+            task = (freebuff_tasks.build_chat_task(prompt, edit_mode=False, extra=extra, history=history,
+                                                   commands=commands) if chat_mode else prompt)
+        if chat_mode:
+            await update.message.reply_text("⚡ Freebuff is thinking as Nova..." +
+                                            (" — changes get staged for Push" if edit_mode else " (read-only)"))
+        else:
+            await update.message.reply_text("⚡ Asking Freebuff..." + (" (edit mode: changes get staged for Push)" if edit_mode else " (read-only)"))
         loop = asyncio.get_running_loop()
 
         def _snap() -> None:
@@ -1850,23 +1924,18 @@ class TelegramTradingBot:
             asyncio.run_coroutine_threadsafe(update.message.reply_text(msg), loop)
 
         async def _job() -> None:
+            fallback_reason = ""
             try:
                 out = await asyncio.to_thread(
                     self._run_freebuff_pty, task, None, _ping, str(ws) if edit_mode else None)
-                chunks = [out[i:i + 3800] for i in range(0, len(out), 3800)] or ["(No output from freebuff)"]
-                for chunk in chunks[-3:]:
-                    await update.message.reply_text(f"<pre>{_html.escape(chunk)}</pre>", parse_mode="HTML")
                 status = getattr(TelegramTradingBot, "_fb_status", "done")
+                clean_out, actions = (ultron.split_actions(out) if chat_mode else (out, []))
                 if edit_mode:
                     await asyncio.to_thread(freebuff_tasks.collect_from_workspace, ws)
                     await asyncio.to_thread(_snap)
                 freebuff_tasks.finish(status, "\n".join(out.splitlines()[-25:]))
-                if status in ("timeout", "stopped", "no_reply", "exited"):
-                    await update.message.reply_text(
-                        {"timeout": "⏱ Timed out", "stopped": "🛑 Stopped",
-                         "no_reply": "⚠️ No reply from freebuff",
-                         "exited": "⚠️ Freebuff exited before finishing"}[status]
-                        + " - plan, progress and edits are saved. Send /freebuff resume to continue (survives redeploys).")
+                st = None
+                has_changes = False
                 if edit_mode:
                     fb_dir = ws / ".freebuff"
                     if fb_dir.exists() and not any(k.startswith(".freebuff/") for k in sh_state["base"]):
@@ -1880,16 +1949,55 @@ class TelegramTradingBot:
                         st["deletes"].discard(k)
                     st["report"][:] = [r for r in st["report"] if ".freebuff/" not in r]
                     st["msg"] = keep_msg
-                    if st["files"] or st["deletes"]:
+                    has_changes = bool(st["files"] or st["deletes"])
+                if chat_mode and status in ("login", "no_reply") and not has_changes and fallback_text is not None:
+                    fallback_reason = status
+                elif chat_mode and status == "done":
+                    applied, to_approve = await self._apply_bot_actions(update, context, actions)
+                    reply = clean_out.strip() or "(No reply from Freebuff)"
+                    if applied:
+                        reply += "\n\nExecuted commands:\n" + "\n".join(f"• {a}" for a in applied)
+                    chunks = [reply[i:i + 3800] for i in range(0, len(reply), 3800)] or ["(No reply from Freebuff)"]
+                    for chunk in chunks[-3:]:
+                        await update.message.reply_text(chunk)
+                    self._append_chat_log("NOVA", reply)
+                    context.user_data["last_reply"] = reply
+                    if context.user_data.get("voice_mode") == "on":
+                        try:
+                            await media.speak(update.message, reply)
+                        except Exception:
+                            pass
+                    if len(to_approve) == 1:
+                        await agent.offer(update, context, to_approve[0], 0)
+                    elif to_approve:
+                        await agent.offer_batch(update, context, to_approve, 0)
+                else:
+                    chunks = [clean_out[i:i + 3800] for i in range(0, len(clean_out), 3800)] or ["(No output from freebuff)"]
+                    for chunk in chunks[-3:]:
+                        if chat_mode:
+                            await update.message.reply_text(chunk)
+                        else:
+                            await update.message.reply_text(f"<pre>{_html.escape(chunk)}</pre>", parse_mode="HTML")
+                    if status in ("timeout", "stopped", "no_reply", "exited"):
+                        await update.message.reply_text(
+                            {"timeout": "⏱ Timed out", "stopped": "🛑 Stopped",
+                             "no_reply": "⚠️ No reply from freebuff",
+                             "exited": "⚠️ Freebuff exited before finishing"}[status]
+                            + " - plan, progress and edits are saved. Send /freebuff resume to continue (survives redeploys).")
+                if edit_mode:
+                    if has_changes:
                         await update.message.reply_text(
                             file_push.build_summary(st), parse_mode="HTML",
                             reply_markup=file_push._kb(len(st["files"]) + len(st["deletes"])))
-                    else:
+                    elif not chat_mode:
                         await update.message.reply_text("ℹ️ Freebuff didn't change any files.")
             except FileNotFoundError:
                 freebuff_tasks.finish("error", "freebuff not found")
-                await update.message.reply_text(
-                    "⚠️ freebuff not found. Rebuild/redeploy (Dockerfile installs it) or install via /sh.")
+                if chat_mode and fallback_text is not None:
+                    fallback_reason = "missing"
+                else:
+                    await update.message.reply_text(
+                        "⚠️ freebuff not found. Rebuild/redeploy (Dockerfile installs it) or install via /sh.")
             except Exception as exc:
                 try:
                     freebuff_tasks.finish("error", str(exc))
@@ -1898,13 +2006,21 @@ class TelegramTradingBot:
                 await update.message.reply_text(f"❌ Freebuff error: {_html.escape(str(exc))}", parse_mode="HTML")
             finally:
                 self._freebuff_busy = False
+                freebuff_tasks.CHAT_BUSY.clear()
                 try:
                     freebuff_tasks.backup_login(freebuff_tasks.freebuff_home())
                 except Exception:
                     pass
+            if fallback_reason:
+                note = {"login": "⚠️ Freebuff isn't logged in. Using Nova fallback. Send /freebuff login to restore Freebuff.",
+                        "no_reply": "⚠️ Freebuff gave no reply. Using Nova fallback.",
+                        "missing": "⚠️ Freebuff is not installed. Using Nova fallback."}.get(fallback_reason, "⚠️ Using Nova fallback.")
+                await update.message.reply_text(note)
+                await self._fallback_text(update, context, fallback_text, allow_code=fallback_allow_code)
 
         # run in the background so the bot keeps taking other commands meanwhile
         self._freebuff_busy = True
+        freebuff_tasks.CHAT_BUSY.set()
         task_ref = asyncio.create_task(_job())
         self._bg_tasks = getattr(self, "_bg_tasks", set())
         self._bg_tasks.add(task_ref)
@@ -3246,10 +3362,11 @@ class TelegramTradingBot:
             "<code>/fix</code> - upload mode: drop .py/.zip/.pdf/.txt/.patch → pushes to GitHub (<code>/fix error</code> = AI error fixer)\n"
             "<code>/sh &lt;cmd&gt;</code> - run a command in a repo workspace (curl, unzip, pytest…); changes auto-stage for Push; <code>/sh off</code> disables\n"
             "<code>/diagnose [what broke]</code> - find why it stopped working + stage the fix\n"
-            "🔴 <b>Ultron (AI advisor)</b> - just type to chat; live-fact questions auto-search the web\n"
-            "<code>/think &lt;q&gt;</code> - deep reasoning (draft → critique → final)\n"
+            "🧠 <b>Nova (mind: Freebuff)</b> - type to chat. All free text and <code>/ask</code> go to Freebuff, the mind inside Nova, with Nova's models, agents and memory. Nova is the fallback.\n"
+            "<code>/freebuff login | status | stop | resume | reset</code> - Freebuff login and tasks. Free text can edit files and stage them for Push.\n"
+            "<code>/swarm &lt;task&gt;</code> - full Nova swarm (only when you ask)  ·  <code>/think &lt;q&gt;</code> - deep reasoning\n"
             "<code>/debate &lt;trade idea&gt;</code> - bull vs bear vs verdict\n"
-            "<code>/code &lt;task&gt;</code> - writes, compiles + tests code, stages it for Push\n"
+            "<code>/code &lt;task&gt;</code> - Nova code fallback; writes, compiles + tests code, stages it for Push\n"
             "<code>/ultron</code> status  ·  \n"
             "<code>/setsymbol &lt;SYMBOL&gt; [qty]</code> - set the symbol manually\n\n"
             "⚡ <b>AllOut</b> (every strategy × market × timeframe)\n"
