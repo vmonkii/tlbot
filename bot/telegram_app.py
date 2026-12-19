@@ -1883,7 +1883,8 @@ class TelegramTradingBot:
                 pass
             if chat_mode:
                 try:
-                    freebuff_tasks.write_chat_context(ws, extra=extra, history=history, commands=commands)
+                    freebuff_tasks.write_chat_context(ws, extra=extra, history=history, commands=commands,
+                                                      prompt=prompt)
                 except OSError:
                     pass
                 task = freebuff_tasks.build_chat_task(prompt, edit_mode=True)

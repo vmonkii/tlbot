@@ -793,7 +793,6 @@ def _freebuff_answer(q: str, *, context: str = "", history: str = "", uid: Any =
         if not freebuff_tasks.chat_available():
             return None
         extra = freebuff_context(q, context=context, uid=uid, store=store, manager=manager)
-        task = freebuff_tasks.build_chat_task(q, edit_mode=False, extra=extra, history=history, source="web")
         root_path = Path(__file__).resolve().parents[1]
         root = str(root_path)
         if not (root_path / ".git").exists():
@@ -804,7 +803,8 @@ def _freebuff_answer(q: str, *, context: str = "", history: str = "", uid: Any =
                     subprocess.run(["git", "init", "-q"], cwd=root, capture_output=True, timeout=20)
             except Exception:  # noqa: BLE001
                 pass
-        out, status = freebuff_tasks.ask_chat(task, timeout=freebuff_tasks.chat_timeout(), cwd=root)
+        out, status = freebuff_tasks.ask_readonly(q, extra=extra, history=history, root=root,
+                                                timeout=freebuff_tasks.chat_timeout())
         if status != "done":
             log.info("freebuff chat fell back: status=%s", status)
             return None

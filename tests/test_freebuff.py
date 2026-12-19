@@ -325,16 +325,46 @@ def test_chat_task_and_context_carry_nova_mind(tmp_path):
     ws = tmp_path / "ws"
     ctx_path = freebuff_tasks.write_chat_context(
         ws, extra="LIVE BOT STATE: balance 609", history="You: remember my plan",
-        commands="/risk, /pnl")
+        commands="/risk, /pnl", prompt="check my risk")
     text = ctx_path.read_text(encoding="utf-8")
     assert ctx_path.parent.name == ".freebuff" and ctx_path.name == "CHAT_CONTEXT.md"
     assert "mind inside Nova Prime" in text and "balance 609" in text
     assert "remember my plan" in text and "/risk, /pnl" in text and "BOT_ACTIONS" in text
+    assert "check my risk" in text
     task = freebuff_tasks.build_chat_task("fix the bug", edit_mode=True)
     assert "mind inside Nova Prime" in task and "CHAT_CONTEXT.md" in task and "Push" in task
     ro = freebuff_tasks.build_chat_task("why did today lose money?", edit_mode=False,
-                                        extra="NOVA TEAM: risk manager", history="You: hi")
-    assert "mind inside Nova Prime" in ro and "read-only" in ro and "NOVA TEAM" in ro
+                                        context_file=".freebuff/CHAT_CONTEXT.md")
+    assert "mind inside Nova Prime" in ro and "read-only" in ro and ".freebuff/CHAT_CONTEXT.md" in ro
+    assert len(ro) < 700  # short prompt; long facts stay in the context file
+    inline = freebuff_tasks.build_chat_task("why did today lose money?", edit_mode=False,
+                                            extra="NOVA TEAM: risk manager", history="You: hi")
+    assert "mind inside Nova Prime" in inline and "read-only" in inline and "NOVA TEAM" in inline
+    assert freebuff_tasks.is_chrome_line("Reply to Freebuff on the go                                      Ad")
+    assert freebuff_tasks.is_chrome_line("Answer its questions from your phone so work keeps moving.")
+
+
+def test_ask_readonly_uses_short_task_and_cleans_context(tmp_path, monkeypatch):
+    monkeypatch.setenv("FREEBUFF_CHAT", "1")
+    seen = {}
+
+    def fake_run(task, timeout=None, notify=None, cwd=None):
+        seen["task"] = task
+        seen["cwd"] = cwd
+        ctx = Path(cwd) / ".freebuff" / "CHAT_CONTEXT.md"
+        seen["ctx_exists"] = ctx.exists()
+        seen["ctx_text"] = ctx.read_text(encoding="utf-8") if ctx.exists() else ""
+        return "Nova answer", "done"
+
+    monkeypatch.setattr(freebuff_tasks, "run_freebuff_pty", fake_run)
+    out, status = freebuff_tasks.ask_readonly("who are you?", extra="NOVA TEAM: risk manager",
+                                              history="You: hi", root=tmp_path)
+    assert (out, status) == ("Nova answer", "done")
+    assert len(seen["task"]) < 700 and ".freebuff/CHAT_CONTEXT.md" in seen["task"]
+    assert seen["ctx_exists"] is True and "NOVA TEAM: risk manager" in seen["ctx_text"]
+    assert "who are you?" in seen["ctx_text"]
+    assert not (tmp_path / ".freebuff" / "CHAT_CONTEXT.md").exists()
+    assert not (tmp_path / ".freebuff").exists()
 
 
 def test_telegram_text_and_ask_route_to_freebuff_first(monkeypatch):

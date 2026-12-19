@@ -563,19 +563,19 @@ def test_freebuff_answer_builds_nova_mind_task_and_strips_actions(monkeypatch):
     captured = {}
     monkeypatch.setattr(freebuff_tasks, "chat_available", lambda: True)
 
-    def fake_ask(task, **kw):
-        captured["task"] = task
+    def fake_ask(question, **kw):
+        captured["q"] = question
         captured["kw"] = kw
         return "Answer as Nova Prime\n<BOT_ACTIONS>[\"/risk\"]</BOT_ACTIONS>", "done"
 
-    monkeypatch.setattr(freebuff_tasks, "ask_chat", fake_ask)
+    monkeypatch.setattr(freebuff_tasks, "ask_readonly", fake_ask)
     res = nova._freebuff_answer("Explain my risk")
     assert res["ok"] is True and res["mode"] == "freebuff" and res["model"] == "freebuff"
     assert res["reply"] == "Answer as Nova Prime"
-    task = captured["task"]
-    assert "mind inside Nova Prime" in task and "NOVA AGENT LENSES" in task
-    assert "User message: Explain my risk" in task
-    assert captured["kw"]["cwd"].endswith("tlbot")
+    assert captured["q"] == "Explain my risk"
+    extra = captured["kw"]["extra"]
+    assert "NOVA PRIME IDENTITY" in extra and "NOVA TEAM" in extra and "NOVA AGENT LENSES" in extra
+    assert captured["kw"]["root"].endswith("tlbot")
 
 
 def test_panel_payload_shape(monkeypatch):
