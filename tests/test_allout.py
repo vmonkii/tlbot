@@ -105,6 +105,43 @@ def test_default_allout_routes_symbols_per_broker(tmp_path):
     assert len(DEFAULT_ALLOUT_SYMBOLS) == 10
 
 
+def test_custom_allout_timeframes_are_scanned_by_every_setup(tmp_path):
+    from bot.brain import Brain, DEFAULT_ALLOUT_TIMEFRAMES
+    from bot.desk_strategies import MODE_TIMEFRAMES
+
+    cfg = UserConfig(broker="tradelocker")
+    sc = AllOutScanner(1, cfg, Brain(tmp_path / "custom.db"),
+                       {"exec": "paper", "scope": "all", "style": "all",
+                        "timeframes": [1, 5, 30, 60, 300, 900, 3600],
+                        "symbols": ["ETHUSDT"]})
+    assert sc.custom_tfs is True
+    assert sc.tfs == [1, 5, 30, 60, 300, 900, 3600]
+    assert sc._modes_for_tf(1) == sc.modes
+    assert sc._modes_for_tf(30) == sc.modes
+    assert sc._modes_for_tf(3600) == sc.modes
+    snap = sc.snapshot
+    assert snap.allout_timeframes == (1, 5, 30, 60, 300, 900, 3600)
+    assert snap.allout_slots == len(sc.markets) * 7 * len(sc.modes)
+
+    # The default list keeps each setup on its tested bar size.
+    plain = AllOutScanner(1, cfg, Brain(tmp_path / "plain.db"),
+                          {"exec": "paper", "scope": "all", "style": "all",
+                           "symbols": ["ETHUSDT"]})
+    assert plain.custom_tfs is False
+    assert plain.tfs == list(DEFAULT_ALLOUT_TIMEFRAMES)
+    assert plain._modes_for_tf(1) == ()
+    assert plain._modes_for_tf(900) == tuple(
+        m for m in plain.modes if MODE_TIMEFRAMES.get(m, 900) == 900)
+
+    # An explicit /allout tf with the default values still counts as custom.
+    forced = AllOutScanner(1, cfg, Brain(tmp_path / "forced.db"),
+                           {"exec": "paper", "scope": "all", "style": "all",
+                            "timeframes": [60, 300, 900], "timeframes_custom": True,
+                            "symbols": ["ETHUSDT"]})
+    assert forced.custom_tfs is True and forced.tfs == [60, 300, 900]
+    assert forced._modes_for_tf(60) == forced.modes
+
+
 def test_one_setup_one_market_option_still_works(tmp_path):
     from bot.brain import Brain, DEFAULT_ALLOUT_SYMBOLS
 

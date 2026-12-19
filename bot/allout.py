@@ -360,18 +360,14 @@ class AllOutScanner:
         self._fee_blocked_at: dict[str, float] = {}
         user_tfs = {int(x) for x in (settings.get('timeframes') or DEFAULT_ALLOUT_TIMEFRAMES)}
         research_tfs = {MODE_TIMEFRAMES[m] for m in self.modes if m in MODE_TIMEFRAMES}
-        # Every mode runs on its tested bar size (5m/15m/1m), not on the old
-        # 5s-60s sampler timeout. This also lets AllOut seed real public bars
-        # immediately instead of waiting hours for 220 live bars.
-        rapid_only = (self.style == 'rapid'
-                      or (bool(picks) and set(picks) <= set(MODE_TIMEFRAMES)))
-        explicit_rapid = (bool(picks)
-                          or (self.scope not in {'all', 'strategies'} and bool(research_tfs)))
-        if rapid_only and research_tfs:
-            self.tfs = sorted(research_tfs)
-        elif explicit_rapid and research_tfs:
-            self.tfs = sorted(research_tfs)
+        # User-picked timeframes (/allout tf) win over the tested defaults.
+        # Saved custom lists from before the flag also count as explicit.
+        self.custom_tfs = (bool(settings.get('timeframes_custom'))
+                           or user_tfs != set(DEFAULT_ALLOUT_TIMEFRAMES))
+        if self.custom_tfs:
+            self.tfs = sorted(user_tfs)
         elif research_tfs:
+            # Default basket: every mode runs on its tested bar size (1m/5m/15m).
             self.tfs = sorted(research_tfs)
         else:
             self.tfs = sorted(user_tfs)
@@ -861,6 +857,12 @@ class AllOutScanner:
             # Missing or stale feed disables dependent signals instead of fabricating levels.
             pass
 
+    def _modes_for_tf(self, tf: int) -> tuple[str, ...]:
+        """Modes to run on a bar size. Custom timeframes run every picked setup on every picked bar size; defaults keep each setup on its tested bar size."""
+        if self.custom_tfs:
+            return self.modes
+        return tuple(m for m in self.modes if MODE_TIMEFRAMES.get(m, tf) == tf)
+
     def _strategy_settings(self, symbol: str, tf: int, now: float):
         base = self.config.strategy
         values = {k: getattr(base, k) if symbol == base.symbol.upper() else 0.0 for k in LEVEL_MAP}
@@ -1311,8 +1313,8 @@ class AllOutScanner:
                 engine = self._engines[key] = ScalpStrategy(st)
             else:
                 engine.update_settings(st)
-            # Research rapid setups run only on the bar size they were tested on.
-            modes_tf = tuple(m for m in self.modes if MODE_TIMEFRAMES.get(m, tf) == tf)
+            # Default basket: each setup runs on its tested bar size. Custom timeframes run every setup on each one.
+            modes_tf = self._modes_for_tf(tf)
             signals = (engine.update_modes(price, modes_tf, event_timestamp=now, once_per_bucket=True)
                        if modes_tf else {})
             has_levels = any(getattr(st, k) > 0 for k in LEVEL_MAP)

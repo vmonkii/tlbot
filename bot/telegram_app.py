@@ -3753,7 +3753,7 @@ class TelegramTradingBot:
                         times.add(int(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]])
                     if not 1 <= len(times) <= 8 or not all(1 <= tf <= 86400 for tf in times):
                         raise ValueError("Choose 1–8 timeframes between 1s and 1d.")
-                    patch = {"timeframes": sorted(times)}
+                    patch = {"timeframes": sorted(times), "timeframes_custom": True}
                 elif cmd == "symbols" and len(args) > 1:
                     symbols = re.split(r"[ ,]+", " ".join(args[1:]).upper().strip())
                     if symbols == ["ALL"]:

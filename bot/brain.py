@@ -118,6 +118,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "scope": "all",            # all | crypto | fx | indices | metals | energy | futures | custom
         "symbols": list(DEFAULT_ALLOUT_SYMBOLS),
         "timeframes": list(DEFAULT_ALLOUT_TIMEFRAMES),
+        "timeframes_custom": False,  # True after /allout tf: scan exactly the listed timeframes
         "defaults_version": ALLOUT_DEFAULTS_VERSION,
     },
     "last_advice_hash": "",
