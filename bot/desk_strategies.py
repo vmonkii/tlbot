@@ -1029,6 +1029,53 @@ _add(_s(
     test={"trades": 12, "profit_factor": 3.02},
     positive_datasets_pct=83.3,
 ))
+_add(_s(
+    "hvn_absorption", "HVN Absorption Reversal (Order-Flow Proxy)", "order-flow absorption / volume profile", "15m",
+    "tlbot order-flow research (`research_orderflow.py`, `data/orderflow_research_results.json`, 2026-12-20); "
+    "HVN volume-profile + absorption specification from the user",
+    [
+        "HVN profile: prior 48 completed bars, bar volume/activity spread across each bar's high-low, 24 bins, "
+        "3-bin smoothing; local peaks at or above 1.0x average node activity, top 3 nodes; zone widened through "
+        "adjacent bins above half the peak. Rebuilt on every bar.",
+        "Session: weekdays 08:00-12:00 ET only. Trend filter: longs only above EMA200, shorts only below EMA200.",
+        "Absorption: down bar with volume/activity at least 1.0x the prior 20-bar average and close in the top 40% "
+        "of its range (CLV >= 0.60) whose low tests/holds an HVN zone -> buy next bar open. Mirror for shorts: "
+        "up bar, CLV <= 0.40, high tests the zone -> sell next bar open.",
+        "Stop: beyond the zone edge and signal-bar extreme by 2.0 ATR(14). Target: fixed 3R. Max hold: 48 bars. "
+        "One trade per HVN level per day. Live preset uses 15m bars (5m also works but was weaker in the range-proxy test).",
+        "Live bot has no true footprint or DOM feed: completed bar OHLC is built from ticks, bar range is the "
+        "volume/activity proxy, and footprint delta/DOM persistence are not used. See warnings.",
+    ],
+    ["Who is on the other side: aggressive sellers hit passive bids at a high-volume node; when the bar closes back "
+     "near its high the sellers are trapped and the node tends to hold. Mirror for shorts at resistance.",
+     "Why it should persist: high-volume nodes mark prior two-sided trade and resting interest; absorption there "
+     "often leads to a reversion in the direction of the EMA200 trend.",
+     "What kills it: trend days that slice through the node, weak bounces in a downtrend, spread/fees on 5m, and "
+     "news. Without true delta/DOM confirmation a bar-close proxy can misread absorption."],
+    ["No tick aggressor or Level 2/DOM feed in tlbot: per-price bid/ask footprint, stacked imbalance, resting-size "
+     "persistence and spoof checks from the original idea are NOT available and were not tested. Research is "
+     "OHLCV bar-approximate; live uses tick-built bar OHLC, range activity as the volume proxy and true-range ATR.",
+     "Research sweep (30 datasets: 16 symbols 5m + 14 symbols 15m, ~45 days, net of fees): 412 trades, win rate "
+     "45.6%, expectancy +0.184R, PF 1.39, 0.26 trades/symbol-day; positive on 22/30 datasets (73%). "
+     "Train PF 1.44 (280 trades), test PF 1.29 (132). 15m subset PF 1.66 (140 trades), 5m subset PF 1.28 (272).",
+     "Live-function replay on 15m range-activity proxy bars (`bot.strategy._desk_close_signal`, next-bar-open "
+     "fills, fees): 126 trades, win rate 50.0%, +0.196R, PF 1.44, 0.17 trades/symbol-day; train PF 1.36 (84), "
+     "test PF 1.61 (42), positive on 9/14 datasets (64%). Live fills can differ from the signal bar close.",
+     "Sample is mostly falling markets: short side PF 1.65 vs long side PF 1.08 in the main sweep; FX PF 0.90. "
+     "A 2-year 1h futures/FX check gave PF 1.19 (313 trades; ES/NQ below 1.0, gold/oil positive). "
+     "One-trade-per-level did not change the tested sweep results. Monte Carlo, walk-forward and deflated "
+     "Sharpe were not run. Not financial advice."],
+    status="library",
+    default_params={"N": 48, "bins": 24, "k": 1.0, "top_n": 3, "widen": 1, "touch": 0.15, "eff": 1.0,
+                    "clv": 0.60, "pattern": "single", "trend": "ema200", "session": "lon_ny_0800_1200_et",
+                    "D": 20, "stop_buf_atr": 2.0, "rr": 3.0, "max_hold_bars": 48, "one_per_level": True,
+                    "volume_proxy": "bar_range"},
+    metrics={"trades": 412, "win_rate": 45.63, "expectancy": 0.1841, "profit_factor": 1.388,
+             "total_r": 75.86, "max_dd": 16.41, "trades_per_day": 0.26},
+    train={"trades": 280, "win_rate": 46.79, "profit_factor": 1.437},
+    test={"trades": 132, "win_rate": 43.18, "profit_factor": 1.288},
+    positive_datasets_pct=73.3,
+))
 
 
 def get_strategy(mode: str) -> dict[str, Any] | None:
@@ -1109,6 +1156,7 @@ RAPID_LEAD_MODES: tuple[str, ...] = tuple(m for m in RAPID_MODES if m not in RAP
 MODE_TIMEFRAMES: dict[str, int] = {m: 300 for m in STRATEGIES}
 MODE_TIMEFRAMES.update(RAPID_TIMEFRAMES)
 MODE_TIMEFRAMES["ny_orb_1m_trail"] = 60
+MODE_TIMEFRAMES["hvn_absorption"] = 900
 for _m in ("false_sweep_reversal", "ifvg_inversion", "iob_inversion"):
     MODE_TIMEFRAMES[_m] = 300
 for _m in ("ronin_fvg_reclaim", "ronin_range_choch", "ronin_range_choch_fast",

@@ -46,18 +46,23 @@ RAPID_MIN_BARS = {
 # All-day close-only setups + 1m NY ORB. These use R-based trailing exits and
 # no fixed take-profit so one winner can pay for several small losses.
 ALLDAY_TRAIL_MODES = tuple(sorted(("false_sweep_reversal", "ifvg_inversion", "iob_inversion")))
+# Modes judged on a completed bar at the first tick of the new bar. The all-day
+# modes use R trailing; HVN absorption keeps a fixed 3R target and a 48-bar hold.
+BAR_CLOSE_MODES = frozenset(ALLDAY_TRAIL_MODES) | {"hvn_absorption"}
 TRAIL_R_MODES = frozenset(("ny_orb_1m_trail",) + ALLDAY_TRAIL_MODES)
 MODE_MAX_HOLD_BARS = {
     "false_sweep_reversal": 36,
     "ifvg_inversion": 48,
     "iob_inversion": 48,
     "ny_orb_1m_trail": 120,
+    "hvn_absorption": 48,
 }
 MODE_MIN_BARS = {
     "false_sweep_reversal": 205,
     "ifvg_inversion": 205,
     "iob_inversion": 205,
     "ny_orb_1m_trail": 60,
+    "hvn_absorption": 260,
 }
 
 # Code of Honor winners from research.py (11,139 variants, 116 datasets, net of
@@ -228,6 +233,88 @@ def _allday_signal(mode: str, prices: list[float], atr: float, e200: float | Non
     return None
 
 
+_HVN_LOOKBACK = 48
+_HVN_BINS = 24
+_HVN_HISTORY = 400
+_HVN_SESSION = (480, 720)      # 08:00-12:00 ET, London/NY overlap
+
+
+def _hvn_zones_from_bars(bars: list[tuple[float, float, float, float, float]], *,
+                        bins: int = 24, k: float = 1.0, top_n: int = 3,
+                        widen: bool = True) -> list[tuple[float, float, float, float]]:
+    """HVN zones from completed OHLC bars (range activity spread across each bar).
+
+    Returns [(strength, center, zone_lo, zone_hi)] strongest first. Mirrors
+    research_orderflow._profile_range using bar range as the activity proxy.
+    """
+    if len(bars) < 12:
+        return []
+    lo = min(float(b[2]) for b in bars)
+    hi = max(float(b[1]) for b in bars)
+    if hi <= lo:
+        return []
+    w = (hi - lo) / bins
+    hist = [0.0] * bins
+    for _o, h, l, _c, act in bars:
+        h = float(h)
+        l = float(l)
+        a = max(float(act), 0.0) or 1e-12
+        if h <= l:
+            idx = max(0, min(bins - 1, int((l - lo) / w)))
+            hist[idx] += a
+            continue
+        span = h - l
+        for j in range(bins):
+            b_lo = lo + j * w
+            ov = min(h, b_lo + w) - max(l, b_lo)
+            if ov > 0:
+                hist[j] += a * ov / span
+    sm = list(hist)
+    for j in range(1, bins - 1):
+        sm[j] = (hist[j - 1] + hist[j] + hist[j + 1]) / 3.0
+    avg = sum(sm) / bins
+    if avg <= 0:
+        return []
+    peaks: list[tuple[float, float, float, float]] = []
+    for j, val in enumerate(sm):
+        if val < avg * k:
+            continue
+        left = sm[j - 1] if j > 0 else -1.0
+        right = sm[j + 1] if j < bins - 1 else -1.0
+        if val < left or val < right:
+            continue
+        wl = wh = j
+        if widen:
+            while wl > 0 and sm[wl - 1] >= 0.5 * val:
+                wl -= 1
+            while wh < bins - 1 and sm[wh + 1] >= 0.5 * val:
+                wh += 1
+        alo = lo + wl * w
+        ahi = lo + (wh + 1) * w
+        peaks.append((val / avg, (alo + ahi) / 2.0, alo, ahi))
+    peaks.sort(key=lambda x: x[0], reverse=True)
+    return peaks[:top_n]
+
+
+def _hvn_tr_atr(bars: list[tuple[float, float, float, float, float]], period: int = 14) -> float | None:
+    """Wilder ATR from completed OHLC bars (true range includes gaps)."""
+    if len(bars) < period + 2:
+        return None
+    seq = bars[-(period + 1):]
+    prev = float(bars[-(period + 2)][3])
+    trs = []
+    for _o, h, l, c, _act in seq:
+        h = float(h)
+        l = float(l)
+        c = float(c)
+        trs.append(max(h - l, abs(h - prev), abs(l - prev)))
+        prev = c
+    a = sum(trs[:period]) / period
+    for tr in trs[period:]:
+        a = (a * (period - 1) + tr) / period
+    return a if a > 0 else None
+
+
 def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, now: float,
                        settings: StrategySettings, *, orb: tuple[float, float] | None = None,
                        first5: tuple[float, float, float, float] | None = None,
@@ -238,12 +325,15 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
                        prev_rth: tuple[float, float] | None = None,
                        premarket: tuple[float, float] | None = None,
                        day_open: float | None = None,
-                       open10: float | None = None) -> tuple[int, float, float, str] | None:
-    """Close-only live signal for the public desk strategies.
+                       open10: float | None = None,
+                       bars: list[tuple[float, float, float, float, float]] | None = None
+                       ) -> tuple[int, float, float, str] | None:
+    """Live signal for the public desk strategies.
 
-    The research sweeps use OHLC bars; the live bot only sees closes, so these
-    rules use close-based approximations of the same levels. Every mode returns
-    (side, stop, target, note) or None. Missing data means no trade.
+    The research sweeps use OHLC bars; most live modes see closes only, so they
+    use close-based approximations. HVN absorption also receives tick-built
+    completed bar OHLC (range as the volume proxy) to reproduce its bar-close
+    absorption test. Every mode returns (side, stop, target, note) or None.
     """
     if len(prices) < 2:
         return None
@@ -686,6 +776,61 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
             return _short(c + 3.0 * atr, 0.5, "Rapid z-score scalp short: z above +2.5 and close turns down")
         return None
 
+    if mode == "hvn_absorption":
+        if bars is None or len(bars) < _HVN_LOOKBACK + 7 or len(prices) < 220:
+            return None
+        if wd >= 5 or not (_HVN_SESSION[0] <= minute < _HVN_SESSION[1]):
+            return None
+        e200 = _ema(200)
+        if e200 is None:
+            return None
+        bo, bh, bl, bc, bact = (float(x) for x in bars[-1][:5])
+        if not (bc > 0 and bh > bl):
+            return None
+        prior_act = [float(b[4]) for b in bars[-21:-1] if float(b[4]) > 0]
+        if len(prior_act) < 10:
+            return None
+        avg_act = sum(prior_act) / len(prior_act)
+        if avg_act <= 0 or bact < avg_act:
+            return None
+        clv = (bc - bl) / (bh - bl)
+        if bc < bo and clv >= 0.60 and bc > e200:
+            side = 1
+        elif bc > bo and clv <= 0.40 and bc < e200:
+            side = -1
+        else:
+            return None
+        zones = _hvn_zones_from_bars(list(bars[-_HVN_LOOKBACK - 1:-1]), bins=_HVN_BINS,
+                                     k=1.0, top_n=3, widen=True)
+        if not zones:
+            return None
+        atr_h = _hvn_tr_atr(bars, 14) or atr
+        touch = 0.15 * atr_h
+        best = None
+        best_dist = 1e18
+        for _strength, center, alo, ahi in zones:
+            if side > 0:
+                if (bl <= ahi + touch and bl >= alo - atr_h
+                        and bc >= alo and bc <= ahi + 1.5 * atr_h):
+                    dist = abs(bl - center)
+                    if dist < best_dist:
+                        best_dist = dist
+                        best = (center, alo, ahi)
+            else:
+                if (bh >= alo - touch and bh <= ahi + atr_h
+                        and bc <= ahi and bc >= alo - 1.5 * atr_h):
+                    dist = abs(bh - center)
+                    if dist < best_dist:
+                        best_dist = dist
+                        best = (center, alo, ahi)
+        if best is None:
+            return None
+        _center, alo, ahi = best
+        tag = f"HVN absorption {'long' if side > 0 else 'short'}: {bact / avg_act:.2f}x range, zone {alo:.6g}-{ahi:.6g}"
+        if side > 0:
+            return _long(min(alo, bl) - 2.0 * atr_h, 3.0, tag)
+        return _short(max(ahi, bh) + 2.0 * atr_h, 3.0, tag)
+
     return None
 
 
@@ -742,6 +887,12 @@ class ScalpStrategy:
         # Per-mode R-based trail + max-hold state for trail modes.
         self._active_trail: dict[str, tuple[float, float, float]] = {}
         self._entry_ts: dict[str, float] = {}
+        # HVN absorption: tick-built completed OHLC bars + one-trade-per-level state.
+        self._hvn_bars: deque[tuple[float, float, float, float, float]] = deque(maxlen=_HVN_HISTORY)
+        self._hvn_bar_bucket: int | None = None
+        self._hvn_bar: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+        self._hvn_seen_day: object = None
+        self._hvn_seen_levels: set[tuple[int, int]] = set()
 
     @staticmethod
     def _required_history(settings: StrategySettings) -> int:
@@ -838,6 +989,20 @@ class ScalpStrategy:
                 tail = vals[-groups * 5:]
                 for g in range(groups):
                     self._orb1m_5m_closes.append(float(tail[g * 5 + 4]))
+            # Synthetic closed bars from seeded closes warm the HVN profile.
+            # Their close-location value is 0 or 1, so they cannot fire a signal
+            # themselves; real tick-built bars replace them bar by bar.
+            if len(vals) >= 2:
+                synth: list[tuple[float, float, float, float, float]] = []
+                prev = float(vals[0])
+                for close in vals[1:]:
+                    o = prev
+                    h = max(o, float(close))
+                    l = min(o, float(close))
+                    synth.append((o, h, l, float(close), max(h - l, 1e-12)))
+                    prev = float(close)
+                self._hvn_bars.clear()
+                self._hvn_bars.extend(synth[-_HVN_HISTORY:])
         except Exception:  # noqa: BLE001
             pass
         return added
@@ -1057,6 +1222,24 @@ class ScalpStrategy:
             if self._open10 is None or self._open10[0] != d:
                 self._open10 = (d, price)
 
+    def _track_hvn_bar(self, price: float, bucket: int) -> None:
+        """Build completed OHLC bars from live ticks for HVN absorption."""
+        px = float(price)
+        if self._hvn_bar_bucket is None:
+            self._hvn_bar_bucket = bucket
+            self._hvn_bar = (px, px, px, px)
+            return
+        if bucket < self._hvn_bar_bucket:
+            return
+        if bucket > self._hvn_bar_bucket:
+            o, h, l, c = self._hvn_bar
+            self._hvn_bars.append((o, h, l, c, max(h - l, 1e-12)))
+            self._hvn_bar_bucket = bucket
+            self._hvn_bar = (px, px, px, px)
+            return
+        o, h, l, _c = self._hvn_bar
+        self._hvn_bar = (o, max(h, px), min(l, px), px)
+
     def _desk_context(self, now: float) -> dict[str, Any]:
         et = datetime.fromtimestamp(now, ZoneInfo("America/New_York"))
         d = et.date()
@@ -1174,6 +1357,7 @@ class ScalpStrategy:
                 self._cur_delta -= 1
         self._last_tick_price = tick_px
         self._update_desk_trackers(tick_px, now)
+        self._track_hvn_bar(tick_px, bucket)
         orb_modes = ("orb_ma_trend", "orb15_breakout", "rapid_orb_ny")
         orb = self._orb_range(tick_px, now) if any(m in orb_modes for m in modes) else None
         if once_per_bucket and not new_bucket:
@@ -1291,16 +1475,33 @@ class ScalpStrategy:
 
             if mode in DESK_STRATEGIES:
                 desk_sig = None
-                if mode in ALLDAY_TRAIL_MODES:
+                if mode in BAR_CLOSE_MODES:
                     # Bar-close only: judge the completed bar on the first tick
                     # of the new bar. The live entry fills at this new bar open,
                     # which matches the next-bar-entry backtest.
                     if new_bucket and len(prices) >= 2:
-                        desk_sig = _desk_close_signal(mode, prices[:-1], atr_value, now, self._settings,
-                                                      orb=orb, **desk_ctx)
+                        if mode == "hvn_absorption":
+                            desk_sig = _desk_close_signal(mode, prices[:-1], atr_value, now, self._settings,
+                                                          orb=orb, bars=list(self._hvn_bars), **desk_ctx)
+                        else:
+                            desk_sig = _desk_close_signal(mode, prices[:-1], atr_value, now, self._settings,
+                                                          orb=orb, **desk_ctx)
                 elif mode != "ny_orb_1m_trail":
                     desk_sig = _desk_close_signal(mode, prices, atr_value, now, self._settings,
                                                   orb=orb, **desk_ctx)
+                if desk_sig is not None and mode == "hvn_absorption":
+                    # One trade per HVN level per ET day (price bucket = 0.25 ATR).
+                    et_day = datetime.fromtimestamp(now, ZoneInfo("America/New_York")).date().toordinal()
+                    if self._hvn_seen_day != et_day:
+                        self._hvn_seen_day = et_day
+                        self._hvn_seen_levels.clear()
+                    atr_lvl = max(float(atr_value or 0.0), current_price * 1e-6)
+                    sig_close = float(prices[-2]) if len(prices) >= 2 else current_price
+                    key = (et_day, int(round(sig_close / max(0.25 * atr_lvl, 1e-9))))
+                    if key in self._hvn_seen_levels:
+                        desk_sig = None
+                    else:
+                        self._hvn_seen_levels.add(key)
                 if desk_sig is not None:
                     entry_signal, stop_reference, target, note = desk_sig
 
@@ -1954,6 +2155,13 @@ class ScalpStrategy:
                 if tr is not None:
                     trail_distance, trail_activation, trail_lock_in = tr
                     trail_only = True
+                max_bars = MODE_MAX_HOLD_BARS.get(mode)
+                if max_bars and mode in self._entry_ts:
+                    if now - self._entry_ts[mode] >= max_bars * max(1, tf_seconds):
+                        exit_now = True
+            elif mode in MODE_MAX_HOLD_BARS:
+                if entry_signal and stop_reference is not None:
+                    self._entry_ts[mode] = now
                 max_bars = MODE_MAX_HOLD_BARS.get(mode)
                 if max_bars and mode in self._entry_ts:
                     if now - self._entry_ts[mode] >= max_bars * max(1, tf_seconds):

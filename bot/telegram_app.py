@@ -763,6 +763,9 @@ _DESK_PRESET_CONFIG: dict[str, dict[str, float | int | str]] = {
     "ifvg_inversion": {"timeframe_seconds": 300, "cooldown_seconds": 0, "max_trades": 1000, "max_trades_per_day": 100, "loss_streak_pause": 0, "loss_streak_pause_minutes": 0, "trailing_mode": "r", "trailing_value": 0.8, "trailing_activation_mode": "r", "trailing_activation_value": 1.0},
     "iob_inversion": {"timeframe_seconds": 300, "cooldown_seconds": 0, "max_trades": 1000, "max_trades_per_day": 80, "loss_streak_pause": 0, "loss_streak_pause_minutes": 0, "trailing_mode": "r", "trailing_value": 0.8, "trailing_activation_mode": "r", "trailing_activation_value": 1.0},
     "ny_orb_1m_trail": {"timeframe_seconds": 60, "cooldown_seconds": 60, "max_trades": 100, "max_trades_per_day": 1, "loss_streak_pause": 0, "loss_streak_pause_minutes": 0, "trailing_mode": "r", "trailing_value": 0.8, "trailing_activation_mode": "r", "trailing_activation_value": 1.0},
+    # HVN absorption (order-flow research 2026-12-20): fixed 3R target, 48-bar
+    # max hold, no trailing stop; risk still comes from /risk.
+    "hvn_absorption": {"timeframe_seconds": 900, "cooldown_seconds": 0, "max_trades": 1000, "max_trades_per_day": 20, "loss_streak_pause": 0, "loss_streak_pause_minutes": 0, "trailing_mode": "points", "trailing_value": 0.0, "trailing_activation_mode": "points", "trailing_activation_value": 0.0, "trailing_lock_mode": "points", "trailing_lock_value": 0.0},
 }
 for _desk_mode, _desk_cfg in _DESK_PRESET_CONFIG.items():
     _preset: dict[str, float | int | bool | str] = {
@@ -1055,6 +1058,7 @@ _DESK_MODE_NAMES = {
     "ifvg_inversion": "🔄 All-Day Inverse FVG Retest (5m)",
     "iob_inversion": "🧱 All-Day Inverse Order Block Retest (5m)",
     "ny_orb_1m_trail": "📐 NY Opening Range Breakout 1m + Trail",
+    "hvn_absorption": "🏛 HVN Absorption Reversal (Order-Flow Proxy)",
 }
 STRATEGY_MODE_NAMES.update(_DESK_MODE_NAMES)
 STRATEGY_MODE_ALIASES.update({
@@ -1062,6 +1066,7 @@ STRATEGY_MODE_ALIASES.update({
     "ifvg": "ifvg_inversion", "inverse_fvg": "ifvg_inversion",
     "iob": "iob_inversion", "inverse_ob": "iob_inversion",
     "orb1m": "ny_orb_1m_trail", "ny_orb_1m": "ny_orb_1m_trail",
+    "hvn": "hvn_absorption", "absorption": "hvn_absorption", "hvn_absorption": "hvn_absorption",
     "orb15": "orb15_breakout", "orb5": "orb5_first_candle",
     "ema_stack": "ema_stack_atr_trail", "bollinger5": "bollinger_5m_reversion",
     "asia_sweep": "asia_range_sweep", "silver_bullet": "silver_bullet_fvg",

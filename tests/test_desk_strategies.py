@@ -33,8 +33,8 @@ def _ts(y: int, m: int, d: int, hh: int, mm: int) -> float:
 
 
 def test_catalog_counts_and_modes():
-    assert len(STRATEGIES) == 45
-    assert len(LIBRARY_MODES) == 24
+    assert len(STRATEGIES) == 46
+    assert len(LIBRARY_MODES) == 25
     assert len(LEAD_MODES) == 16
     assert len(RAPID_MODES) == 5
     assert set(LIBRARY_MODES) | set(LEAD_MODES) | set(RAPID_MODES) == set(STRATEGIES)
@@ -231,3 +231,95 @@ def test_every_library_mode_runs_in_live_engine():
             price = 100.0 + 0.02 * k + (0.5 if k % 7 == 0 else 0.0)
             sig = strat.update_modes(price, (mode,), event_timestamp=ts0 + k * 15, once_per_bucket=True)
             assert isinstance(sig, dict)
+
+
+def _hvn_test_bars(prices: list[float], signal_bar: tuple[float, float, float, float]) -> list[tuple[float, float, float, float, float]]:
+    bars: list[tuple[float, float, float, float, float]] = []
+    prev = prices[0]
+    for cl in prices[1:]:
+        o = prev
+        h = max(o, cl)
+        l = min(o, cl)
+        bars.append((o, h, l, cl, max(h - l, 1e-12)))
+        prev = cl
+    o, h, l, c = signal_bar
+    bars.append((o, h, l, c, max(h - l, 1e-12)))
+    bars[-2] = (105.2, 105.4, 104.8, 105.1, max(0.6, 1e-12))
+    return bars
+
+
+def test_hvn_absorption_card_and_preset():
+    data = json.loads((Path(__file__).resolve().parent.parent / "data"
+                       / "orderflow_research_results.json").read_text(encoding="utf-8"))
+    s = get_strategy("hvn_absorption")
+    fin = data["final"]
+    assert s["status"] == "library" and s["timeframe"] == "15m"
+    assert s["metrics"]["trades"] == fin["all"]["trades"]
+    assert abs(s["metrics"]["profit_factor"] - fin["all"]["profit_factor"]) < 1e-3
+    assert abs(s["metrics"]["expectancy"] - fin["all"]["expectancy"]) < 1e-3
+    assert s["train"]["trades"] == fin["train"]["trades"]
+    assert abs(s["train"]["profit_factor"] - fin["train"]["profit_factor"]) < 1e-3
+    assert s["test"]["trades"] == fin["test"]["trades"]
+    assert abs(s["test"]["profit_factor"] - fin["test"]["profit_factor"]) < 1e-3
+    assert abs(s["positive_datasets_pct"] - fin["positive_datasets_pct"]) < 0.01
+    preset = STRATEGY_PRESETS["hvn_absorption"]
+    assert preset["timeframe_seconds"] == 900
+    assert preset["trailing_mode"] == "points" and preset["trailing_value"] == 0.0
+    assert preset["max_trades_per_day"] == 20
+    assert _normalize_strategy_mode("hvn") == "hvn_absorption"
+    assert "NOT available" in " ".join(s["warnings"])
+
+
+def test_hvn_absorption_signal_fires_and_filters():
+    settings = StrategySettings(strategy_mode="hvn_absorption", timeframe_seconds=900)
+    pattern = [104.8, 105.2, 104.7, 105.3, 105.0, 105.4, 104.6, 105.1]
+    up = [80.0 + 0.1 * i for i in range(172)]
+    while len(up) < 172 + 48:
+        up.append(pattern[len(up) % len(pattern)])
+    # Red bar closing in the top 40% of its range at the HVN zone -> long.
+    long_prices = up + [105.0]
+    long_bars = _hvn_test_bars(up, (105.4, 105.5, 104.2, 105.0))
+    ts = _ts(2026, 12, 17, 14, 0)      # 09:00 ET, Thursday
+    sig = _desk_close_signal("hvn_absorption", long_prices, 0.1, ts, settings, bars=long_bars)
+    assert sig is not None and sig[0] == 1
+    assert sig[1] < 105.0 < sig[2] and "HVN absorption long" in sig[3]
+    # Outside the 08:00-12:00 ET window and on weekends: no signal.
+    assert _desk_close_signal("hvn_absorption", long_prices, 0.1, _ts(2026, 12, 17, 18, 0), settings, bars=long_bars) is None
+    assert _desk_close_signal("hvn_absorption", long_prices, 0.1, _ts(2026, 12, 19, 14, 0), settings, bars=long_bars) is None
+    assert _desk_close_signal("hvn_absorption", [105.0, 105.1], 0.1, ts, settings, bars=long_bars) is None
+    # Mirror: green bar closing in the bottom 40% of its range at the zone -> short.
+    down = [140.0 - 0.105 * i for i in range(172)]
+    while len(down) < 172 + 48:
+        down.append(pattern[len(down) % len(pattern)])
+    short_prices = down + [105.0]
+    short_bars = _hvn_test_bars(down, (104.6, 105.8, 104.5, 105.0))
+    ssig = _desk_close_signal("hvn_absorption", short_prices, 0.1, ts, settings, bars=short_bars)
+    assert ssig is not None and ssig[0] == -1
+    assert ssig[2] < 105.0 < ssig[1] and "HVN absorption short" in ssig[3]
+
+
+def test_hvn_absorption_builds_bars_from_ticks_and_honors_max_hold():
+    st = StrategySettings(strategy_mode="hvn_absorption", timeframe_seconds=900)
+    strat = ScalpStrategy(st)
+    ts0 = _ts(2026, 12, 17, 14, 0)
+    strat.update_modes(100.0, ("hvn_absorption",), event_timestamp=ts0)
+    strat.update_modes(101.0, ("hvn_absorption",), event_timestamp=ts0 + 1)
+    strat.update_modes(99.0, ("hvn_absorption",), event_timestamp=ts0 + 900)
+    assert len(strat._hvn_bars) == 1
+    o, h, l, c, act = strat._hvn_bars[0]
+    assert (o, h, l, c, act) == (100.0, 101.0, 100.0, 101.0, 1.0)
+    # Seeded closes warm the profile but cannot fire a synthetic-bar signal.
+    strat2 = ScalpStrategy(st)
+    strat2.seed([100.0 + 0.02 * i for i in range(260)])
+    assert len(strat2._hvn_bars) >= 200
+    # Fixed 48-bar max hold via exit_now once the mode is warm.
+    strat3 = ScalpStrategy(st)
+    strat3.seed([100.0 + 0.02 * i for i in range(260)])
+    strat3._entry_ts["hvn_absorption"] = ts0 - 49 * 900
+    sig = strat3.update_modes(105.2, ("hvn_absorption",), event_timestamp=ts0, once_per_bucket=True)["hvn_absorption"]
+    assert sig.exit_now is True
+    strat4 = ScalpStrategy(st)
+    strat4.seed([100.0 + 0.02 * i for i in range(260)])
+    strat4._entry_ts["hvn_absorption"] = ts0 - 10 * 900
+    sig4 = strat4.update_modes(105.2, ("hvn_absorption",), event_timestamp=ts0, once_per_bucket=True)["hvn_absorption"]
+    assert sig4.exit_now is False
