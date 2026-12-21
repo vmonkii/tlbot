@@ -33,12 +33,12 @@ def _ts(y: int, m: int, d: int, hh: int, mm: int) -> float:
 
 
 def test_catalog_counts_and_modes():
-    assert len(STRATEGIES) == 46
-    assert len(LIBRARY_MODES) == 25
-    assert len(LEAD_MODES) == 16
+    assert len(STRATEGIES) == 49
+    assert len(LIBRARY_MODES) == 27
+    assert len(LEAD_MODES) == 17
     assert len(RAPID_MODES) == 5
     assert set(LIBRARY_MODES) | set(LEAD_MODES) | set(RAPID_MODES) == set(STRATEGIES)
-    assert len(TRADER_MODES) == 13 and len(TRADER_LEAD_MODES) == 8
+    assert len(TRADER_MODES) == 13 and len(TRADER_LEAD_MODES) == 9
     assert set(LIBRARY_MODES) <= set(SUPPORTED_STRATEGY_MODES)
     assert set(TRADER_LEAD_MODES) <= set(SUPPORTED_STRATEGY_MODES)
     assert not ((set(LEAD_MODES) - set(TRADER_LEAD_MODES)) & set(SUPPORTED_STRATEGY_MODES))
@@ -323,3 +323,182 @@ def test_hvn_absorption_builds_bars_from_ticks_and_honors_max_hold():
     strat4._entry_ts["hvn_absorption"] = ts0 - 10 * 900
     sig4 = strat4.update_modes(105.2, ("hvn_absorption",), event_timestamp=ts0, once_per_bucket=True)["hvn_absorption"]
     assert sig4.exit_now is False
+
+
+def test_external_trader_names_are_not_user_facing():
+    import re
+
+    from bot.telegram_app import TelegramTradingBot
+
+    banned = ("powell", "doyle", "aval", "mentfx", "ntg", "jake ryan", "jakeryann",
+              "andre diaz", "patty", "blake", "mmxm", "po3", "silver bullet", "turtle soup")
+    words = re.compile(r"\b(ict|mmxm|po3)\b", re.I)
+    blobs: list[str] = []
+    for entry in STRATEGIES.values():
+        for key in ("mode", "title", "family", "source"):
+            blobs.append(str(entry.get(key, "")))
+        for key in ("rules", "why", "warnings"):
+            blobs.extend(str(item) for item in entry.get(key, []))
+    blobs.extend(str(v) for v in STRATEGY_MODE_NAMES.values())
+    for markup in (
+        TelegramTradingBot._main_menu_markup(),
+        TelegramTradingBot._best_menu_markup(),
+        TelegramTradingBot._strategy_menu_markup(),
+        TelegramTradingBot._setups_menu_markup(),
+        TelegramTradingBot._traders_menu_markup(),
+        TelegramTradingBot._library_menu_markup(),
+        TelegramTradingBot._presets_menu_markup(),
+        TelegramTradingBot._rapid_menu_markup(),
+    ):
+        for row in markup.inline_keyboard:
+            for button in row:
+                blobs.append(button.text)
+    blobs.extend([
+        TelegramTradingBot._best_menu_text(),
+        TelegramTradingBot._traders_menu_text(),
+        TelegramTradingBot._library_menu_text(),
+        TelegramTradingBot._rapid_menu_text(),
+    ])
+    text = "\n".join(blobs)
+    for word in banned:
+        assert word not in text.lower(), word
+    assert not words.search(text)
+
+
+def test_legacy_mode_aliases_map_to_generic_modes():
+    from bot.desk_strategies import LEGACY_MODE_ALIASES
+
+    for old, new in LEGACY_MODE_ALIASES.items():
+        assert old not in STRATEGIES and new in STRATEGIES
+        assert _normalize_strategy_mode(old) == new
+        assert StrategySettings.from_dict({"strategy_mode": old}).strategy_mode == new
+        assert old not in STRATEGY_MODE_NAMES
+
+
+def test_top_validated_modes_are_selectable_and_in_best_menu():
+    from bot.desk_strategies import MODE_TIMEFRAMES, TOP_VALIDATED_MODES
+    from bot.telegram_app import TelegramTradingBot
+
+    assert TOP_VALIDATED_MODES == ("orb_retest_5m", "orb_retest_momentum_5m", "expansion_thrust_15m")
+    payloads = {b.callback_data for row in TelegramTradingBot._best_menu_markup().inline_keyboard for b in row}
+    for mode in TOP_VALIDATED_MODES:
+        assert mode in LIBRARY_MODES
+        assert mode in STRATEGY_PRESETS and mode in STRATEGY_MODE_NAMES
+        assert f"preset:{mode}" in payloads
+        assert STRATEGY_PRESETS[mode]["timeframe_seconds"] == MODE_TIMEFRAMES[mode]
+        info = get_strategy(mode) or {}
+        assert info.get("status") == "library"
+        assert info["metrics"]["profit_factor"] >= 2.2 and info["warnings"]
+    text = TelegramTradingBot._best_menu_text()
+    assert "60 days" in text and "not a guarantee" in text.lower()
+
+
+def test_orb_retest_arms_on_breakout_and_triggers_on_tick_retest():
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    et = ZoneInfo("America/New_York")
+
+    def ets(y, m, d, hh, mm):
+        return datetime(y, m, d, hh, mm, tzinfo=et).timestamp()
+
+    bars = []
+    for day in range(1, 15):
+        base = datetime(2026, 12, 1, tzinfo=et) + timedelta(days=day)
+        if base.weekday() >= 5:
+            continue
+        for k in range(20):
+            t = ets(base.year, base.month, base.day, 2, 0) + k * 900
+            px = 1980 + day * 2 + k * 0.2
+            bars.append((t, px, px + 1, px - 1, px + 0.5))
+    shift = 2005 - bars[-1][4]
+    bars = [(t, o + shift, h + shift, l + shift, c + shift) for t, o, h, l, c in bars]
+    for k in range(12):
+        t = ets(2026, 12, 15, 9, 30) + k * 300
+        bars.append((t, 2004 if k == 0 else (2001 if k % 2 else 2009),
+                     2010, 2000, 2002 if k % 2 else 2008))
+    bars.append((ets(2026, 12, 15, 10, 30), 2007, 2013, 2006, 2012))
+    bars.sort()
+    st = StrategySettings(symbol="XAUUSD", asset_class="metals", timeframe_seconds=300,
+                          strategy_mode="orb_retest_5m")
+    strat = ScalpStrategy(st)
+    assert strat.seed_ohlc(bars, now=ets(2026, 12, 15, 10, 35)) >= 200
+    t0 = ets(2026, 12, 15, 10, 35) + 5
+    arm = strat.update_modes(2012.0, ("orb_retest_5m",), event_timestamp=t0,
+                             once_per_bucket=True, tick_size=0.01).get("orb_retest_5m")
+    assert arm is not None and arm.entry_signal == 0 and "orb_retest_5m" in strat._orb_pending
+    trig = strat.update_modes(2009.8, ("orb_retest_5m",), event_timestamp=t0 + 1,
+                              once_per_bucket=True, tick_size=0.01)["orb_retest_5m"]
+    assert trig.entry_signal == 1
+    assert trig.estimated_stop_price is not None and trig.estimated_stop_price < 2000
+    assert trig.target_price is not None and trig.target_price > 2009.8
+    again = strat.update_modes(2009.8, ("orb_retest_5m",), event_timestamp=t0 + 2,
+                               once_per_bucket=True, tick_size=0.01).get("orb_retest_5m")
+    assert again is None or again.entry_signal == 0
+    assert not strat._orb_pending and strat._orb_day["orb_retest_5m"] == datetime(2026, 12, 15).date()
+    # FX and crypto are not validated for the new setups: no setup is armed.
+    fx = ScalpStrategy(StrategySettings(symbol="EURUSD", asset_class="fx", timeframe_seconds=300,
+                                        strategy_mode="orb_retest_5m"))
+    fx.seed_ohlc(bars, now=ets(2026, 12, 15, 10, 35))
+    fx.update_modes(2012.0, ("orb_retest_5m",), event_timestamp=t0,
+                    once_per_bucket=True, tick_size=0.0001)
+    assert not fx._orb_pending
+
+
+def test_expansion_thrust_fires_with_honest_fields_and_warmup_analog():
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    et = ZoneInfo("America/New_York")
+
+    def ets(y, m, d, hh, mm):
+        return datetime(y, m, d, hh, mm, tzinfo=et).timestamp()
+
+    bars = []
+    px = 1900.0
+    for day in range(1, 14):
+        base = datetime(2026, 12, 1, tzinfo=et) + timedelta(days=day)
+        if base.weekday() >= 5:
+            continue
+        for k in range(30):
+            t = ets(base.year, base.month, base.day, 9, 0) + k * 900
+            if k % 4 == 0:
+                o, c = px, px + 0.3
+            elif k % 4 == 1:
+                o, c = px, px - 0.35
+            elif k % 4 == 2:
+                o, c = px, px + 0.25
+            else:
+                o, c = px, px - 0.2
+            bars.append((t, o, max(o, c) + 0.15, min(o, c) - 0.15, c))
+            px = c
+    px = 1900.2
+    for k in range(9):
+        t = ets(2026, 12, 15, 9, 30) + k * 900
+        if k < 8:
+            o, c = px, px + (0.08 if k % 2 == 0 else -0.2)
+            h, l = max(o, c) + 0.12, min(o, c) - 0.12
+        else:
+            o, c = px, px + 2.6
+            h, l = c + 0.1, o - 0.1
+        bars.append((t, o, h, l, c))
+        px = c
+    bars.sort()
+    strat = ScalpStrategy(StrategySettings(symbol="XAUUSD", asset_class="metals", timeframe_seconds=900,
+                                           strategy_mode="expansion_thrust_15m"))
+    assert strat.seed_ohlc(bars, now=ets(2026, 12, 15, 11, 45)) >= 220
+    # Force the <10 analog warm-up branch for this unit check.
+    strat._analog_pool.clear()
+    sig = strat.update_modes(bars[-1][4], ("expansion_thrust_15m",),
+                             event_timestamp=ets(2026, 12, 15, 11, 45) + 5,
+                             once_per_bucket=True, tick_size=0.1)["expansion_thrust_15m"]
+    assert sig.entry_signal == 1 and "warmup" in sig.note
+    assert sig.estimated_stop_price is not None and sig.target_price is not None
+    assert sig.target_price > bars[-1][4] > sig.estimated_stop_price
+    assert (sig.partial_at_r, sig.partial_fraction) == (0.5, 0.33)
+    assert (sig.scale_in_at_r, sig.scale_in_fraction) == (1.0, 0.25)
+    assert sig.max_hold_bars == 16
+    again = strat.update_modes(bars[-1][4], ("expansion_thrust_15m",),
+                               event_timestamp=ets(2026, 12, 15, 11, 45) + 10,
+                               once_per_bucket=True, tick_size=0.1).get("expansion_thrust_15m")
+    assert again is None or again.entry_signal == 0

@@ -10,7 +10,7 @@ from statistics import pstdev
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from bot.desk_strategies import DESK_STRATEGIES
+from bot.desk_strategies import DESK_STRATEGIES, SMART_EXIT_RULES
 
 from bot.indicators import (
     atr_from_closes,
@@ -48,7 +48,7 @@ RAPID_MIN_BARS = {
 ALLDAY_TRAIL_MODES = tuple(sorted(("false_sweep_reversal", "ifvg_inversion", "iob_inversion")))
 # Modes judged on a completed bar at the first tick of the new bar. The all-day
 # modes use R trailing; HVN absorption keeps a fixed 3R target and a 48-bar hold.
-BAR_CLOSE_MODES = frozenset(ALLDAY_TRAIL_MODES) | {"hvn_absorption"}
+BAR_CLOSE_MODES = frozenset(ALLDAY_TRAIL_MODES) | {"hvn_absorption", "expansion_thrust_15m"}
 TRAIL_R_MODES = frozenset(("ny_orb_1m_trail",) + ALLDAY_TRAIL_MODES)
 MODE_MAX_HOLD_BARS = {
     "false_sweep_reversal": 36,
@@ -56,6 +56,9 @@ MODE_MAX_HOLD_BARS = {
     "iob_inversion": 48,
     "ny_orb_1m_trail": 120,
     "hvn_absorption": 48,
+    "expansion_thrust_15m": 16,
+    "orb_retest_5m": 96,
+    "orb_retest_momentum_5m": 96,
 }
 MODE_MIN_BARS = {
     "false_sweep_reversal": 205,
@@ -63,6 +66,9 @@ MODE_MIN_BARS = {
     "iob_inversion": 205,
     "ny_orb_1m_trail": 60,
     "hvn_absorption": 260,
+    "orb_retest_5m": 220,
+    "orb_retest_momentum_5m": 220,
+    "expansion_thrust_15m": 220,
 }
 
 # Code of Honor winners from research.py (11,139 variants, 116 datasets, net of
@@ -444,9 +450,9 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
         sw_lo = min(prices[-21:-1])
         sw_hi = max(prices[-21:-1])
         if prev <= sw_lo and c > sw_lo and c > e200 and _recent_fvg_zone(prices, 20, atr, "bull") is not None:
-            return _long(min(prices[-2:]) - 0.1 * atr, 1.5, "Silver Bullet FVG long")
+            return _long(min(prices[-2:]) - 0.1 * atr, 1.5, "NY open FVG retest long")
         if prev >= sw_hi and c < sw_hi and c < e200 and _recent_fvg_zone(prices, 20, atr, "bear") is not None:
-            return _short(max(prices[-2:]) + 0.1 * atr, 1.5, "Silver Bullet FVG short")
+            return _short(max(prices[-2:]) + 0.1 * atr, 1.5, "NY open FVG retest short")
         return None
 
     if mode == "turtle_soup_15m":
@@ -458,9 +464,9 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
         prior_lo = min(prices[-22:-2])
         prior_hi = max(prices[-22:-2])
         if prev <= prior_lo and c > prior_lo and c > e200:
-            return _long(min(prices[-2:]) - 0.25 * atr, 3.0, "Turtle Soup long")
+            return _long(min(prices[-2:]) - 0.25 * atr, 3.0, "Failed breakout reclaim long")
         if prev >= prior_hi and c < prior_hi and c < e200:
-            return _short(max(prices[-2:]) + 0.25 * atr, 3.0, "Turtle Soup short")
+            return _short(max(prices[-2:]) + 0.25 * atr, 3.0, "Failed breakout reclaim short")
         return None
 
     if mode == "volume_breakout_15m":
@@ -555,75 +561,75 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
             return _long(c - 2.0 * atr, 3.0, "Weak-close IBS long")
         return None
 
-    # ---- public trader models (close-only live approximations) ----
-    if mode == "powell_10am_po3":
+    # ---- desk setup models (close-only live approximations) ----
+    if mode == "open_ten_sweep_reclaim":
         if skip_mon or open10 is None or minute < 600 or minute >= 955:
             return None
         recent_hi = max(prices[-6:])
         recent_lo = min(prices[-6:])
         if prev <= open10 < c and recent_lo < open10:
-            return _long(recent_lo, 5.0, "Powell 10AM PO3 long: sweep below open, close back above")
+            return _long(recent_lo, 5.0, "10:00 ET open sweep reclaim long: sweep below open, close back above")
         if prev >= open10 > c and recent_hi > open10:
-            return _short(recent_hi, 5.0, "Powell 10AM PO3 short: sweep above open, close back below")
+            return _short(recent_hi, 5.0, "10:00 ET open sweep reclaim short: sweep above open, close back below")
         return None
 
-    if mode == "powell_rejection_block":
+    if mode == "ny_rejection_wick_block":
         if skip_mon or not (570 <= minute < 720) or len(prices) < 12:
             return None
         swing_lo = min(prices[-11:-1])
         swing_hi = max(prices[-11:-1])
         if min(prices[-3:-1]) < swing_lo and c > swing_lo and c > prev:
-            return _long(min(prices[-3:]) - 0.1 * atr, 5.0, "Powell rejection block long")
+            return _long(min(prices[-3:]) - 0.1 * atr, 5.0, "NY rejection wick block long")
         if max(prices[-3:-1]) > swing_hi and c < swing_hi and c < prev:
-            return _short(max(prices[-3:]) + 0.1 * atr, 5.0, "Powell rejection block short")
+            return _short(max(prices[-3:]) + 0.1 * atr, 5.0, "NY rejection wick block short")
         return None
 
-    if mode == "doyle_supply_demand":
+    if mode == "zone_supply_demand_tap":
         e200 = _ema(200)
         if e200 is None or len(prices) < 22:
             return None
         prior_lo = min(prices[-21:-2])
         prior_hi = max(prices[-21:-2])
         if c > e200 and min(prices[-3:]) < prior_lo and c > prior_lo and c > prev:
-            return _long(min(prices[-4:]) - 0.1 * atr, 3.0, "Doyle S&D demand tap long")
+            return _long(min(prices[-4:]) - 0.1 * atr, 3.0, "Supply/demand demand tap long")
         if c < e200 and max(prices[-3:]) > prior_hi and c < prior_hi and c < prev:
-            return _short(max(prices[-4:]) + 0.1 * atr, 3.0, "Doyle S&D supply tap short")
+            return _short(max(prices[-4:]) + 0.1 * atr, 3.0, "Supply/demand supply tap short")
         return None
 
-    if mode == "doyle_mmxm":
+    if mode == "trend_ema_retest_2r":
         e200 = _ema(200)
         e20 = _ema(20)
         if e200 is None or e20 is None:
             return None
         if c > e200 and prev <= e20 < c:
-            return _long(min(prices[-6:]) - 0.1 * atr, 2.0, "Doyle MMXM trend retest long")
+            return _long(min(prices[-6:]) - 0.1 * atr, 2.0, "Trend EMA retest long")
         if c < e200 and prev >= e20 > c:
-            return _short(max(prices[-6:]) + 0.1 * atr, 2.0, "Doyle MMXM trend retest short")
+            return _short(max(prices[-6:]) + 0.1 * atr, 2.0, "Trend EMA retest short")
         return None
 
-    if mode == "pb_patty_swing":
+    if mode == "premarket_sweep_reclaim":
         if premarket is None or skip_mon or not (570 <= minute < 630):
             return None
         pm_hi, pm_lo = premarket
         if prev < pm_lo <= c and c < pm_hi:
-            return _long(min(prices[-6:]) - 0.1 * atr, 1.5, "Patty Swing long: sweep below premarket, close back inside")
+            return _long(min(prices[-6:]) - 0.1 * atr, 1.5, "Premarket sweep reclaim long: sweep below premarket, close back inside")
         if prev > pm_hi >= c and c > pm_lo:
-            return _short(max(prices[-6:]) + 0.1 * atr, 1.5, "Patty Swing short: sweep above premarket, close back inside")
+            return _short(max(prices[-6:]) + 0.1 * atr, 1.5, "Premarket sweep reclaim short: sweep above premarket, close back inside")
         return None
 
-    if mode == "blake_mechanical_model":
+    if mode == "range40_sweep_reclaim":
         e200 = _ema(200)
         if e200 is None or skip_mon or not (570 <= minute < 660) or len(prices) < 42:
             return None
         prior_lo = min(prices[-41:-1])
         prior_hi = max(prices[-41:-1])
         if c > e200 and prev <= prior_lo < c:
-            return _long(min(prices[-5:]) - 0.1 * atr, 2.0, "Blake mechanical long: sweep and close back inside")
+            return _long(min(prices[-5:]) - 0.1 * atr, 2.0, "Range sweep reclaim long: sweep and close back inside")
         if c < e200 and prev >= prior_hi > c:
-            return _short(max(prices[-5:]) + 0.1 * atr, 2.0, "Blake mechanical short: sweep and close back inside")
+            return _short(max(prices[-5:]) + 0.1 * atr, 2.0, "Range sweep reclaim short: sweep and close back inside")
         return None
 
-    if mode == "aval_ote_session":
+    if mode == "ote_session_retrace":
         e200 = _ema(200)
         if e200 is None or len(prices) < 13:
             return None
@@ -636,77 +642,77 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
             l705 = hi - 0.705 * rng
             l79 = hi - 0.79 * rng
             if l79 <= c <= l705 and c > prev:
-                return _long(l79 - 0.1 * atr, 3.0, "Aval OTE long: 0.705-0.79 retrace in uptrend")
+                return _long(l79 - 0.1 * atr, 3.0, "Session OTE retrace long: 0.705-0.79 retrace in uptrend")
         elif c < e200:
             l705 = lo + 0.705 * rng
             l79 = lo + 0.79 * rng
             if l705 <= c <= l79 and c < prev:
-                return _short(l79 + 0.1 * atr, 3.0, "Aval OTE short: 0.705-0.79 retrace in downtrend")
+                return _short(l79 + 0.1 * atr, 3.0, "Session OTE retrace short: 0.705-0.79 retrace in downtrend")
         return None
 
-    if mode == "aval_ath_pullback":
+    if mode == "high_pullback_continuation":
         e20 = _ema(20)
         if e20 is None or len(prices) < 55:
             return None
         hi50 = max(prices[-50:])
         if c < hi50 and c >= hi50 * 0.98 and c > e20 and c > prev:
-            return _long(min(prices[-5:]) - 0.1 * atr, 2.0, "Aval ATH pullback long")
+            return _long(min(prices[-5:]) - 0.1 * atr, 2.0, "High pullback continuation long")
         return None
 
-    if mode == "mentfx_ici":
+    if mode == "impulse_correction_breakout":
         e200 = _ema(200)
         if e200 is None or len(prices) < 12:
             return None
         recent_hi = max(prices[-11:-1])
         recent_lo = min(prices[-11:-1])
         if c > e200 and prev <= recent_hi < c and min(prices[-5:-1]) < e200:
-            return _long(min(prices[-8:]) - 0.1 * atr, 3.0, "MentFX ICI long: correction then break")
+            return _long(min(prices[-8:]) - 0.1 * atr, 3.0, "Impulse-correction continuation long: correction then break")
         if c < e200 and prev >= recent_lo > c and max(prices[-5:-1]) > e200:
-            return _short(max(prices[-8:]) + 0.1 * atr, 3.0, "MentFX ICI short: correction then break")
+            return _short(max(prices[-8:]) + 0.1 * atr, 3.0, "Impulse-correction continuation short: correction then break")
         return None
 
-    if mode == "ntg_trendline_breakout":
+    if mode == "three_touch_trendline_break":
         e50 = _ema(50)
         if e50 is None or len(prices) < 22:
             return None
         prior_hi = max(prices[-21:-1])
         prior_lo = min(prices[-21:-1])
         if c > e50 and prev <= prior_hi < c:
-            return _long(c - 1.0 * atr, 2.0, "NTG 3-touch breakout long")
+            return _long(c - 1.0 * atr, 2.0, "3-touch trendline breakout long")
         if c < e50 and prev >= prior_lo > c:
-            return _short(c + 1.0 * atr, 2.0, "NTG 3-touch breakout short")
+            return _short(c + 1.0 * atr, 2.0, "3-touch trendline breakout short")
         return None
 
-    if mode == "ntg_50ema_trend":
+    if mode == "ema50_cross_trend":
         e50 = _ema(50)
         if e50 is None:
             return None
         if prev <= e50 < c:
-            return _long(c - 1.5 * atr, 2.0, "NTG 50 EMA trend long")
+            return _long(c - 1.5 * atr, 2.0, "50 EMA trend long")
         if prev >= e50 > c:
-            return _short(c + 1.5 * atr, 2.0, "NTG 50 EMA trend short")
+            return _short(c + 1.5 * atr, 2.0, "50 EMA trend short")
         return None
 
-    if mode == "jakeryann_range_reversion":
+    if mode == "ny_range_failed_break":
         if skip_mon or not (570 <= minute < 720) or len(prices) < 42:
             return None
         r_hi = max(prices[-41:-1])
         r_lo = min(prices[-41:-1])
         if prev <= r_lo < c:
-            return _long(c - 1.0 * atr, 2.0, "Jake Ryan range reversion long: failed breakdown")
+            return _long(c - 1.0 * atr, 2.0, "NY range reversion long: failed breakdown")
         if prev >= r_hi > c:
-            return _short(c + 1.0 * atr, 2.0, "Jake Ryan range reversion short: failed breakout")
+            return _short(c + 1.0 * atr, 2.0, "NY range reversion short: failed breakout")
         return None
 
-    if mode == "andre_diaz_imbalance":
+    if mode == "imbalance_retracement":
         e200 = _ema(200)
         e20 = _ema(20)
         if e200 is None or e20 is None or skip_mon or not (570 <= minute < 660):
             return None
         if c > e200 and prev <= e20 < c:
-            return _long(min(prices[-6:]) - 0.1 * atr, 3.0, "Andre Diaz imbalance retrace long")
+            return _long(min(prices[-6:]) - 0.1 * atr, 3.0, "Imbalance retracement long")
         if c < e200 and prev >= e20 > c:
-            return _short(max(prices[-6:]) + 0.1 * atr, 3.0, "Andre Diaz imbalance retrace short")
+            return _short(max(prices[-6:]) + 0.1 * atr, 3.0, "Imbalance retracement short")
         return None
 
     # ---- rapid setups (close-only live proxies of research_rapid.py) ----
@@ -853,6 +859,11 @@ class StrategySignal:
     trail_lock_in: float | None = None
     trail_only: bool = False
     exit_now: bool = False
+    partial_at_r: float = 0.0
+    partial_fraction: float = 0.0
+    scale_in_at_r: float = 0.0
+    scale_in_fraction: float = 0.0
+    max_hold_bars: int = 0
 
 
 class ScalpStrategy:
@@ -893,6 +904,16 @@ class ScalpStrategy:
         self._hvn_bar: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
         self._hvn_seen_day: object = None
         self._hvn_seen_levels: set[tuple[int, int]] = set()
+        # Completed OHLC bars with bucket-start timestamps (seconds), for the
+        # opening-range retest and expansion/analog modes.
+        self._bar_history: deque[tuple[float, float, float, float, float]] = deque(
+            maxlen=max(self._prices.maxlen, 600))
+        self._orb_pending: dict[str, dict[str, Any]] = {}
+        self._orb_day: dict[str, object] = {}
+        self._orb_eval_bucket: int | None = None
+        self._expansion_day: object = None
+        self._analog_pending: list[dict[str, Any]] = []
+        self._analog_pool: list[tuple[float, list[float], float, float]] = []
 
     @staticmethod
     def _required_history(settings: StrategySettings) -> int:
@@ -1006,6 +1027,61 @@ class ScalpStrategy:
         except Exception:  # noqa: BLE001
             pass
         return added
+
+    def seed_ohlc(self, bars: Any, *, now: float | None = None) -> int:
+        """Seed real completed OHLC bars: (timestamp_sec, open, high, low, close)."""
+        now_ts = float(now if now is not None else time.time())
+        tf = self._safe_timeframe_seconds(self._settings.timeframe_seconds)
+        parsed: list[tuple[float, float, float, float, float]] = []
+        for row in bars or []:
+            try:
+                if isinstance(row, dict):
+                    raw_ts = row.get("t", row.get("time", row.get("timestamp", row.get("ts"))))
+                    o = row.get("o", row.get("open")); h = row.get("h", row.get("high"))
+                    l = row.get("l", row.get("low")); c = row.get("c", row.get("close"))
+                else:
+                    if len(row) < 5:
+                        continue
+                    if len(row) >= 6:
+                        raw_ts, o, h, l, c = row[0], row[1], row[2], row[3], row[4]
+                    else:
+                        raw_ts, (o, h, l, c) = row[0], row[1:5]
+                ts = float(raw_ts)
+                if ts > 1e11:  # milliseconds
+                    ts /= 1000.0
+                o, h, l, c = float(o), float(h), float(l), float(c)
+            except (TypeError, ValueError, IndexError):
+                continue
+            if not all(math.isfinite(x) and x > 0 for x in (ts, o, h, l, c)):
+                continue
+            if h < max(o, c) - 1e-9 or l > min(o, c) + 1e-9 or h < l:
+                continue
+            if ts + tf > now_ts + 1.0:  # still forming
+                continue
+            parsed.append((ts, o, h, l, c))
+        if not parsed:
+            return 0
+        parsed.sort(key=lambda x: x[0])
+        dedup: list[tuple[float, float, float, float, float]] = []
+        for bar in parsed:
+            if dedup and abs(dedup[-1][0] - bar[0]) < 1e-6:
+                dedup[-1] = bar
+            else:
+                dedup.append(bar)
+        parsed = dedup
+        closes = [b[4] for b in parsed]
+        self.seed(closes)
+        self._bar_history = deque(parsed, maxlen=self._bar_history.maxlen)
+        self._hvn_bars.clear()
+        self._hvn_bars.extend((b[1], b[2], b[3], b[4], max(b[2] - b[3], 1e-12))
+                             for b in parsed[-_HVN_HISTORY:])
+        self._hvn_bar_bucket = None
+        self._orb_eval_bucket = None
+        self._orb_pending.clear()
+        self._orb_day.clear()
+        self._expansion_day = None
+        self._backfill_analog_pool()
+        return len(parsed)
 
     def bars_ready(self) -> int:
         return len(self._prices)
@@ -1234,6 +1310,8 @@ class ScalpStrategy:
         if bucket > self._hvn_bar_bucket:
             o, h, l, c = self._hvn_bar
             self._hvn_bars.append((o, h, l, c, max(h - l, 1e-12)))
+            tf_sec = self._safe_timeframe_seconds(self._settings.timeframe_seconds)
+            self._bar_history.append((float(self._hvn_bar_bucket) * float(tf_sec), o, h, l, c))
             self._hvn_bar_bucket = bucket
             self._hvn_bar = (px, px, px, px)
             return
@@ -1321,13 +1399,417 @@ class ScalpStrategy:
             return -1, hi, None, "NY ORB 1m short: first close below 45m range, 5m EMA8<EMA21"
         return None
 
-    def update_price(self, price: float, *, event_timestamp: float | None = None) -> StrategySignal:
+    @staticmethod
+    def _et_now(ts: float) -> datetime:
+        return datetime.fromtimestamp(float(ts), ZoneInfo("America/New_York"))
+
+    def _session_market_allowed(self) -> bool:
+        """The two new setups were validated on futures/index/metal/energy only."""
+        ac = str(getattr(self._settings, "asset_class", "") or "").strip().lower()
+        sym = str(getattr(self._settings, "symbol", "") or "").upper().split(".")[0]
+        sym = sym.replace("/", "").replace("-", "")
+        if ac in {"crypto", "fx", "forex"}:
+            return False
+        crypto_prefixes = ("BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "BNB", "LTC", "LINK", "AVAX", "DOT")
+        if sym.startswith(crypto_prefixes):
+            return False
+        allowed_prefixes = (
+            "XAU", "XAG", "GOLD", "SILVER", "SPX", "NAS", "US30", "US500", "NDX", "US100",
+            "USTEC", "DJ30", "WS30", "JP225", "GER", "DE40", "UK100", "DAX", "FTSE",
+            "ES", "NQ", "YM", "RTY", "GC", "SI", "HG", "CL", "BZ", "NG", "MES", "MNQ",
+            "USOIL", "UKOIL",
+        )
+        if sym.startswith(allowed_prefixes):
+            return True
+        if len(sym) == 6 and sym.isalpha():
+            return False  # six-letter FX pair such as EURUSD / GBPUSD / USDJPY
+        if ac in {"futures", "indices", "metals", "energy", "index", "commodity", "metal"}:
+            return True
+        return True
+
+    @staticmethod
+    def _series_ema(values: list[float], span: int) -> list[float]:
+        if not values:
+            return []
+        alpha = 2.0 / (span + 1.0)
+        out = [float(values[0])]
+        for v in values[1:]:
+            out.append((float(v) - out[-1]) * alpha + out[-1])
+        return out
+
+    @staticmethod
+    def _series_atr(bars: list[tuple[float, float, float, float, float]], period: int = 14) -> list[float | None]:
+        trs: list[float] = []
+        prev_close: float | None = None
+        for _ts, _o, h, l, c in bars:
+            tr = (h - l) if prev_close is None else max(h - l, abs(h - prev_close), abs(l - prev_close))
+            trs.append(max(float(tr), 1e-12))
+            prev_close = float(c)
+        out: list[float | None] = [None] * len(trs)
+        if len(trs) < period:
+            return out
+        value = sum(trs[:period]) / period
+        out[period - 1] = value
+        for i in range(period, len(trs)):
+            value = (value * (period - 1) + trs[i]) / period
+            out[i] = value
+        return out
+
+    def _pattern_vector(self, bars: list[tuple[float, float, float, float, float]], i: int,
+                        atr_series: list[float | None], ema20: list[float],
+                        ema50: list[float], ema200: list[float], rsi_value: float) -> list[float]:
+        """28-feature causal pattern vector (ATR-normalized, mirrored by side at query time)."""
+        o = [b[1] for b in bars]; h = [b[2] for b in bars]
+        l = [b[3] for b in bars]; c = [b[4] for b in bars]
+        atr_i = max(float(atr_series[i] or 0.0), 1e-12)
+
+        def clip(v: float, lim: float) -> float:
+            return max(-lim, min(lim, v))
+
+        feats: list[float] = []
+        for k in range(10):
+            if k == 0:
+                v = (c[i] - c[i - 1]) if i >= 1 else 0.0
+            else:
+                j = i - k
+                v = (c[j] - c[j - 1]) if j >= 1 else 0.0
+            feats.append(clip(v / atr_i, 6.0))
+        for k in range(1, 4):
+            idx = i - k + 1
+            if idx >= 0:
+                rng = h[idx] - l[idx]
+                feats.extend([
+                    clip(rng / atr_i, 6.0),
+                    clip((c[idx] - o[idx]) / atr_i, 6.0),
+                    clip((c[idx] - l[idx]) / max(rng, 1e-12) - 0.5, 0.5),
+                ])
+            else:
+                feats.extend([0.0, 0.0, 0.0])
+        atr50_vals = [x for x in atr_series[max(0, i - 49): i + 1] if x is not None]
+        atr50 = (sum(atr50_vals) / len(atr50_vals)) if atr50_vals else atr_i
+        feats.append(clip(atr_i / max(atr50, 1e-12), 5.0))
+        feats.append(clip((ema50[i] - ema200[i]) / atr_i, 6.0))
+        feats.append(clip((c[i] - ema20[i]) / atr_i, 6.0))
+        feats.append(clip((rsi_value - 50.0) / 50.0, 1.0))
+        et_tz = ZoneInfo("America/New_York")
+        day = datetime.fromtimestamp(bars[i][0], et_tz).date()
+        day_hi, day_lo = -math.inf, math.inf
+        typical: list[float] = []
+        prev_dates: dict[object, list[int]] = {}
+        for j in range(i + 1):
+            dj = datetime.fromtimestamp(bars[j][0], et_tz).date()
+            if dj == day:
+                day_hi = max(day_hi, h[j]); day_lo = min(day_lo, l[j])
+                typical.append((h[j] + l[j] + c[j]) / 3.0)
+            elif dj < day:
+                prev_dates.setdefault(dj, []).append(j)
+        vwap = (sum(typical) / len(typical)) if typical else c[i]
+        feats.append(clip((c[i] - vwap) / atr_i, 6.0))
+        day_range = clip((day_hi - day_lo) / atr_i, 20.0) if day_hi > day_lo else 0.0
+        prev_range = 0.0
+        if prev_dates:
+            pd = max(prev_dates)
+            idxs = prev_dates[pd]
+            prev_range = clip((max(h[j] for j in idxs) - min(l[j] for j in idxs)) / atr_i, 20.0)
+        feats.extend([day_range, prev_range, 1.0])  # 1.0 = neutral volume ratio proxy
+        atr_hist = [x for x in atr_series[max(0, i - 199): i + 1] if x is not None]
+        atr_pct = (sum(1 for x in atr_hist if x <= atr_i) / len(atr_hist)) if len(atr_hist) >= 30 else 0.5
+        feats.append(atr_pct)
+        return feats
+
+    def _backfill_analog_pool(self) -> None:
+        """Build the causal same-market analog pool from seeded OHLC history."""
+        bars = list(self._bar_history)
+        if len(bars) < 240:
+            return
+        closes = [b[4] for b in bars]
+        atr_s = self._series_atr(bars, 14)
+        ema20 = self._series_ema(closes, 20)
+        ema50 = self._series_ema(closes, 50)
+        ema200 = self._series_ema(closes, 200)
+        closes_by_ts = {b[0]: b[4] for b in bars}
+        et_tz = ZoneInfo("America/New_York")
+        pool: list[tuple[float, list[float], float, float]] = []
+        for i in range(220, len(bars)):
+            ts_i, _o, _h, _l, close_i = bars[i]
+            atr_i = atr_s[i]
+            if atr_i is None or atr_i <= 0:
+                continue
+            et_i = datetime.fromtimestamp(ts_i, et_tz)
+            minute_i = et_i.hour * 60 + et_i.minute
+            if et_i.weekday() >= 5 or not (570 <= minute_i < 720):
+                continue
+            target_ts = ts_i + 16 * 900.0
+            future_close = closes_by_ts.get(target_ts)
+            if future_close is None:
+                continue
+            rv = rsi(closes[:i + 1], 14)
+            feat = self._pattern_vector(bars, i, atr_s, ema20, ema50, ema200, rv)
+            try:
+                from bot.costs import round_trip_cost_price
+                cst = float(round_trip_cost_price(self._settings.symbol, close_i, {}))
+            except Exception:  # noqa: BLE001 - fee estimate is best effort
+                cst = close_i * 0.0002
+            raw_ret = (future_close - close_i) / atr_i
+            pool.append((target_ts, feat, raw_ret, max(0.0, cst) / atr_i))
+        self._analog_pool = pool[-1200:]
+        self._analog_pending = []
+
+    def _update_analog_pool(self, now: float) -> None:
+        """Record morning 15m bars and label them 16 bars later (strictly causal)."""
+        bars = list(self._bar_history)
+        if len(bars) < 220:
+            return
+        last_ts = bars[-1][0]
+        closes_by_ts = {b[0]: b[4] for b in bars}
+        keep: list[dict[str, Any]] = []
+        for rec in self._analog_pending:
+            target_ts = rec["ts"] + 16 * 900.0
+            if last_ts + 1e-6 < target_ts:
+                keep.append(rec)
+                continue
+            future_close = closes_by_ts.get(target_ts)
+            if future_close is not None:
+                raw_ret = (future_close - rec["close"]) / max(rec["atr"], 1e-12)
+                self._analog_pool.append((target_ts, rec["feat"], raw_ret, rec["cost"]))
+        self._analog_pending = keep[-120:]
+        if len(self._analog_pool) > 1200:
+            self._analog_pool = self._analog_pool[-1200:]
+        last = bars[-1]
+        et = self._et_now(last[0])
+        minute = et.hour * 60 + et.minute
+        if et.weekday() >= 5 or not (570 <= minute < 720):
+            return
+        if any(abs(rec["ts"] - last_ts) < 1e-6 for rec in self._analog_pending):
+            return
+        closes = [b[4] for b in bars]
+        atr_s = self._series_atr(bars, 14)
+        if atr_s[-1] is None:
+            return
+        ema20 = self._series_ema(closes, 20)
+        ema50 = self._series_ema(closes, 50)
+        ema200 = self._series_ema(closes, 200)
+        rv = rsi(closes, 14)
+        feat = self._pattern_vector(bars, len(bars) - 1, atr_s, ema20, ema50, ema200, rv)
+        close = float(last[4])
+        atr_i = max(float(atr_s[-1]), close * 1e-12)
+        try:
+            from bot.costs import round_trip_cost_price
+            cst = float(round_trip_cost_price(self._settings.symbol, close, {}))
+        except Exception:  # noqa: BLE001 - fee estimate is best effort
+            cst = close * 0.0002
+        self._analog_pending.append({
+            "ts": float(last_ts), "close": close, "atr": atr_i,
+            "cost": max(0.0, cst) / atr_i, "feat": feat,
+        })
+
+    def _analog_check(self, side: int, feat: list[float], decision_ts: float) -> tuple[bool, float, float, int]:
+        """Same-market causal analog filter: K=10 nearest, fam>=0.30, weighted WR>=0.45."""
+        eligible = [rec for rec in self._analog_pool if rec[0] <= decision_ts - 86400.0 + 1e-6]
+        if len(eligible) < 10:
+            return True, 0.0, 0.0, len(eligible)  # unfiltered warm-up, same as research
+        dir_mask = [True] * 10 + [False, True, True] * 3 + [False, True, True, True, True, False, False, False, False]
+        scored: list[tuple[float, float]] = []
+        for _label_ts, pfeat, raw_ret, cost in eligible:
+            if len(pfeat) != len(feat):
+                continue
+            total = 0.0
+            for a, b, dm in zip(pfeat, feat, dir_mask):
+                diff = a - b
+                if side < 0 and dm:
+                    diff = -diff
+                total += diff * diff
+            dist = math.sqrt(total / max(len(feat), 1)) + 1e-9
+            sim = math.exp(-dist)
+            win = 1.0 if (side * raw_ret - cost) > 0.0 else 0.0
+            scored.append((sim, win))
+        if len(scored) < 10:
+            return True, 0.0, 0.0, len(scored)
+        scored.sort(key=lambda x: -x[0])
+        top = scored[:10]
+        wsum = sum(s + 1e-9 for s, _w in top)
+        fam = sum(s for s, _w in top) / len(top)
+        wr = sum((s + 1e-9) * w for s, w in top) / wsum if wsum > 0 else 0.0
+        return (fam >= 0.30 and wr >= 0.45), fam, wr, len(eligible)
+
+    def _expansion_signal(self, prices_done: list[float], now: float) -> dict[str, Any] | None:
+        if not self._session_market_allowed():
+            return None
+        tf = self._safe_timeframe_seconds(self._settings.timeframe_seconds)
+        if tf != 900:
+            return None
+        bars = list(self._bar_history)
+        if len(bars) < 220 or not prices_done:
+            return None
+        bucket = self._timeframe_bucket_for(now)
+        expected_ts = float((bucket - 1) * tf)
+        if abs(bars[-1][0] - expected_ts) > 1.0:
+            return None
+        sig_et = self._et_now(bars[-1][0])
+        sig_min = sig_et.hour * 60 + sig_et.minute
+        if sig_et.weekday() >= 5 or not (570 <= sig_min < 720):
+            return None
+        if self._expansion_day == sig_et.date():
+            return None
+        closes = [b[4] for b in bars]
+        ema20 = self._series_ema(closes, 20)
+        ema50 = self._series_ema(closes, 50)
+        ema200 = self._series_ema(closes, 200)
+        atr_s = self._series_atr(bars, 14)
+        atr_last = atr_s[-1]
+        if atr_last is None or atr_last <= 0:
+            return None
+        atr = float(atr_last)
+        spread = (ema50[-1] - ema200[-1]) / atr
+        if spread > 0.642:
+            return None  # do not chase an over-extended trend
+        _ts, o, h, l, c = bars[-1]
+        rng = h - l
+        body = c - o
+        if rng <= 0:
+            return None
+        roc8 = (c - closes[-9]) if len(closes) >= 9 else 0.0
+        rv = rsi(closes, 14)
+        clv = (c - l) / rng
+        long_ok = (ema20[-1] > ema50[-1] > ema200[-1] and roc8 > 0 and body > 0
+                   and abs(body) >= 1.4 * atr and rng >= 1.5 * atr and clv >= 0.70 and rv <= 80.0)
+        short_ok = (ema20[-1] < ema50[-1] < ema200[-1] and roc8 < 0 and body < 0
+                    and abs(body) >= 1.4 * atr and rng >= 1.5 * atr and clv <= 0.30 and rv >= 20.0)
+        side = 1 if long_ok else (-1 if short_ok else 0)
+        if side == 0:
+            return None
+        stop = (l - 0.15 * atr) if side > 0 else (h + 0.15 * atr)
+        entry = float(prices_done[-1])
+        risk = side * (entry - stop)
+        if not (risk > 0 and risk < entry * 0.08):
+            return None
+        feat = self._pattern_vector(bars, len(bars) - 1, atr_s, ema20, ema50, ema200, rv)
+        passed, fam, wr, n_pool = self._analog_check(side, feat, float(bars[-1][0]))
+        if not passed:
+            return None
+        self._expansion_day = sig_et.date()
+        target = entry + side * 4.0 * risk
+        rules = SMART_EXIT_RULES.get("expansion_thrust_15m", {})
+        note = (f"15m expansion {'long' if side > 0 else 'short'} · analog "
+                f"{('warmup' if n_pool < 10 else f'fam {fam:.2f} wr {wr:.0%}')}")
+        return {
+            "side": side, "stop": stop, "target": target, "note": note,
+            "partial_at_r": float(rules.get("partial_at_r", 0.5)),
+            "partial_fraction": float(rules.get("partial_fraction", 0.33)),
+            "scale_in_at_r": float(rules.get("scale_in_at_r", 1.0)),
+            "scale_in_fraction": float(rules.get("scale_in_fraction", 0.25)),
+            "max_hold_bars": int(rules.get("max_hold_bars", 16)),
+        }
+
+    def _orb_tick(self, price: float, modes: tuple[str, ...], now: float, bucket: int,
+                  tick_size: float = 0.0) -> dict[str, StrategySignal]:
+        orb_modes = tuple(m for m in ("orb_retest_5m", "orb_retest_momentum_5m") if m in modes)
+        if not orb_modes or self._safe_timeframe_seconds(self._settings.timeframe_seconds) != 300:
+            return {}
+        if not self._session_market_allowed():
+            return {}
+        hits: dict[str, StrategySignal] = {}
+        if self._orb_eval_bucket != bucket:
+            self._orb_eval_bucket = bucket
+            for m in list(self._orb_pending):
+                if self._orb_pending[m].get("bucket") != bucket:
+                    self._orb_pending.pop(m, None)
+            bars = list(self._bar_history)
+            expected_ts = float((bucket - 1) * 300)
+            if bars and abs(bars[-1][0] - expected_ts) <= 1.0 and len(bars) >= 201:
+                sig_ts, _o, sh, sl, sc = bars[-1]
+                sig_et = self._et_now(sig_ts)
+                d = sig_et.date()
+                sig_min = sig_et.hour * 60 + sig_et.minute
+                if sig_et.weekday() < 5 and 630 <= sig_min < 660:
+                    et_parts = [self._et_now(b[0]) for b in bars]
+                    range_idx = [j for j, e in enumerate(et_parts)
+                                 if e.date() == d and 570 <= e.hour * 60 + e.minute < 630]
+                    if len(range_idx) == 12:
+                        rhi = max(bars[j][2] for j in range_idx)
+                        rlo = min(bars[j][3] for j in range_idx)
+                        rng = rhi - rlo
+                        closes = [b[4] for b in bars]
+                        atr_s = self._series_atr(bars, 14)
+                        atr_end = atr_s[range_idx[-1]]
+                        atrb = atr_s[-1]
+                        if rng > 0 and atr_end and atrb and atr_end > 0:
+                            ema50 = self._series_ema(closes, 50)
+                            ema200 = self._series_ema(closes, 200)
+                            if rng <= 6.0 * float(atr_end):
+                                side = 1 if sc > rhi else (-1 if sc < rlo else 0)
+                                trend_ok = ((side > 0 and ema50[-1] > ema200[-1]) or
+                                            (side < 0 and ema50[-1] < ema200[-1]))
+                                if side != 0 and trend_ok:
+                                    atr = float(atrb)
+                                    level = rhi if side > 0 else rlo
+                                    stop = (rlo - 0.6 * atr) if side > 0 else (rhi + 0.6 * atr)
+                                    first_open = bars[range_idx[0]][1]
+                                    first_close = bars[range_idx[-1]][4]
+                                    atr_prev = atr_s[-21] if len(atr_s) >= 21 else None
+                                    fh_align = side * (first_close - first_open) > 0
+                                    expansion = (atr_prev is not None and atr_prev > 0
+                                                 and atr / float(atr_prev) >= 1.063)
+                                    for m in orb_modes:
+                                        if self._orb_day.get(m) == d:
+                                            continue
+                                        if m == "orb_retest_momentum_5m" and not (fh_align and expansion):
+                                            continue
+                                        self._orb_pending[m] = {
+                                            "side": side, "level": level, "stop": stop,
+                                            "atr": atr, "bucket": bucket, "day": d,
+                                        }
+                                        self._orb_day[m] = d
+        for m in orb_modes:
+            pend = self._orb_pending.get(m)
+            if not pend:
+                continue
+            if pend.get("bucket") != bucket:
+                self._orb_pending.pop(m, None)
+                continue
+            side = int(pend["side"]); level = float(pend["level"]); stop = float(pend["stop"])
+            through = float(tick_size) if (math.isfinite(float(tick_size)) and float(tick_size) > 0) else max(abs(level) * 1e-5, 1e-9)
+            triggered = False
+            if side > 0:
+                if price <= stop:
+                    self._orb_pending.pop(m, None); continue
+                triggered = price <= level - through
+            else:
+                if price >= stop:
+                    self._orb_pending.pop(m, None); continue
+                triggered = price >= level + through
+            if not triggered:
+                continue
+            self._orb_pending.pop(m, None)
+            risk = side * (price - stop)
+            if not (risk > 0):
+                continue
+            rr = 1.25 if m == "orb_retest_momentum_5m" else 0.5
+            target = price + side * rr * risk
+            sig = StrategySignal(
+                entry_signal=side, quality_score=0.85, estimated_stop_price=stop,
+                target_price=target, atr=float(pend.get("atr") or 0.0),
+                timeframe_bucket=bucket, note=f"5m opening-range retest {'long' if side > 0 else 'short'}",
+            )
+            if m == "orb_retest_momentum_5m":
+                sig.partial_at_r = 0.5
+                sig.partial_fraction = 0.33
+                sig.trail_distance = 0.5 * risk
+                sig.trail_activation = 0.5 * risk
+                sig.trail_lock_in = 0.0
+            hits[m] = sig
+        return hits
+
+    def update_price(self, price: float, *, event_timestamp: float | None = None,
+                     tick_size: float = 0.0) -> StrategySignal:
         mode = self._settings.strategy_mode
-        return self.update_modes(price, (mode,), event_timestamp=event_timestamp)[mode]
+        return self.update_modes(price, (mode,), event_timestamp=event_timestamp,
+                                 tick_size=tick_size)[mode]
 
     def update_modes(self, price: float, modes: tuple[str, ...], *,
                      event_timestamp: float | None = None,
-                     once_per_bucket: bool = False) -> dict[str, StrategySignal]:
+                     once_per_bucket: bool = False,
+                     tick_size: float = 0.0) -> dict[str, StrategySignal]:
         now = event_timestamp if event_timestamp is not None else time.time()
         bucket = self._timeframe_bucket_for(now)
         new_bucket = bucket != self._current_bucket
@@ -1358,14 +1840,19 @@ class ScalpStrategy:
         self._last_tick_price = tick_px
         self._update_desk_trackers(tick_px, now)
         self._track_hvn_bar(tick_px, bucket)
+        if new_bucket and "expansion_thrust_15m" in modes:
+            self._update_analog_pool(now)
+        # Tick-triggered opening-range retest: checked on every tick, not only
+        # at bar close, and before the once-per-bucket early return.
+        pending_hits = self._orb_tick(tick_px, modes, now, bucket, tick_size)
         orb_modes = ("orb_ma_trend", "orb15_breakout", "rapid_orb_ny")
         orb = self._orb_range(tick_px, now) if any(m in orb_modes for m in modes) else None
         if once_per_bucket and not new_bucket:
-            return {}
+            return pending_hits
 
         warm_modes = tuple(m for m in modes if len(self._prices) >= self._mode_minimum(m))
         if not warm_modes:
-            return {m: StrategySignal(timeframe_bucket=bucket) for m in modes}
+            return {**{m: StrategySignal(timeframe_bucket=bucket) for m in modes}, **pending_hits}
         # Only the modes that are actually warm drive the indicator set; the rest
         # come back as "still arming" instead of holding the warm ones hostage.
         required = max(self._mode_minimum(m) for m in warm_modes)
@@ -1379,7 +1866,7 @@ class ScalpStrategy:
             self._settings.ema_slow_period + 1,
         )
         if len(self._prices) < required:
-            return {m: StrategySignal(timeframe_bucket=bucket) for m in modes}
+            return {**{m: StrategySignal(timeframe_bucket=bucket) for m in modes}, **pending_hits}
 
         prices = list(self._prices)
         supertrend_lines, directions = supertrend_from_closes(
@@ -1428,7 +1915,7 @@ class ScalpStrategy:
                 ema_slow_value=ema_slow_value,
                 timeframe_bucket=bucket,
             )
-            return {m: waiting for m in modes}
+            return {**{m: waiting for m in modes}, **pending_hits}
 
         bullish_cross = (
             previous_ema_fast_value <= previous_ema_slow_value
@@ -1461,6 +1948,7 @@ class ScalpStrategy:
             stop_reference: float | None = current_line
             quality_override: float | None = None
             target: float | None = None
+            exp_extra: dict[str, Any] | None = None
 
 
             if mode in COH_MODE_PARAMS:
@@ -1475,7 +1963,13 @@ class ScalpStrategy:
 
             if mode in DESK_STRATEGIES:
                 desk_sig = None
-                if mode in BAR_CLOSE_MODES:
+                if mode == "expansion_thrust_15m":
+                    if new_bucket:
+                        exp_sig = self._expansion_signal(prices, now)
+                        if exp_sig is not None:
+                            exp_extra = exp_sig
+                            desk_sig = (exp_sig["side"], exp_sig["stop"], exp_sig["target"], exp_sig["note"])
+                elif mode in BAR_CLOSE_MODES:
                     # Bar-close only: judge the completed bar on the first tick
                     # of the new bar. The live entry fills at this new bar open,
                     # which matches the next-bar-entry backtest.
@@ -1486,7 +1980,7 @@ class ScalpStrategy:
                         else:
                             desk_sig = _desk_close_signal(mode, prices[:-1], atr_value, now, self._settings,
                                                           orb=orb, **desk_ctx)
-                elif mode != "ny_orb_1m_trail":
+                elif mode not in ("ny_orb_1m_trail", "orb_retest_5m", "orb_retest_momentum_5m"):
                     desk_sig = _desk_close_signal(mode, prices, atr_value, now, self._settings,
                                                   orb=orb, **desk_ctx)
                 if desk_sig is not None and mode == "hvn_absorption":
@@ -2167,6 +2661,12 @@ class ScalpStrategy:
                     if now - self._entry_ts[mode] >= max_bars * max(1, tf_seconds):
                         exit_now = True
 
+            if mode in ("orb_retest_5m", "orb_retest_momentum_5m"):
+                et_now = self._et_now(now)
+                et_min = et_now.hour * 60 + et_now.minute
+                if et_now.weekday() >= 5 or et_min >= 960 or et_min < 570:
+                    exit_now = True  # flat before the cash close
+
             manual_sl = float(getattr(self._settings, "stop_loss_points", 0.0) or 0.0)
             unusable = stop_reference is None or (current_price - stop_reference) * entry_signal <= 0
             if entry_signal and unusable and manual_sl <= 0:
@@ -2193,5 +2693,11 @@ class ScalpStrategy:
                 trail_lock_in=trail_lock_in,
                 trail_only=trail_only,
                 exit_now=exit_now,
+                partial_at_r=float(exp_extra["partial_at_r"]) if exp_extra else 0.0,
+                partial_fraction=float(exp_extra["partial_fraction"]) if exp_extra else 0.0,
+                scale_in_at_r=float(exp_extra["scale_in_at_r"]) if exp_extra else 0.0,
+                scale_in_fraction=float(exp_extra["scale_in_fraction"]) if exp_extra else 0.0,
+                max_hold_bars=int(exp_extra["max_hold_bars"]) if exp_extra else 0,
             )
+        results.update(pending_hits)
         return results

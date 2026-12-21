@@ -45,8 +45,8 @@ from bot.brain import (
     DEFAULT_ALLOUT_SLOTS, DEFAULT_ALLOUT_SYMBOLS, DEFAULT_ALLOUT_TIMEFRAMES, Brain,
 )
 from bot.desk_strategies import (
-    LIBRARY_MODES, MODE_TIMEFRAMES, RAPID_LEAD_MODES, RAPID_MODES, TRADER_LEAD_MODES,
-    TRADER_MODES, get_strategy,
+    LEGACY_MODE_ALIASES, LIBRARY_MODES, MODE_TIMEFRAMES, RAPID_LEAD_MODES, RAPID_MODES,
+    TOP_VALIDATED_MODES, TRADER_LEAD_MODES, TRADER_MODES, get_strategy,
 )
 from bot.models import SUPPORTED_STRATEGY_MODES
 from bot.brokers import BrokerApiError, create_broker_client, normalize_broker_name
@@ -735,20 +735,20 @@ _DESK_PRESET_CONFIG: dict[str, dict[str, float | int | str]] = {
     "ath_morning_range_both": {"timeframe_seconds": 30},
     "chandelier_trend": {"timeframe_seconds": 15},
     "ath_internal_bar_strength": {"timeframe_seconds": 15},
-    # public trader models (sweeps e/f/g, 2026-12-17)
-    "powell_10am_po3": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 1},
-    "powell_rejection_block": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 2},
-    "doyle_supply_demand": {"timeframe_seconds": 15, "asset_class": "indices"},
-    "doyle_mmxm": {"timeframe_seconds": 15, "asset_class": "indices"},
-    "pb_patty_swing": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 1},
-    "blake_mechanical_model": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 2},
-    "aval_ote_session": {"timeframe_seconds": 15, "asset_class": "indices"},
-    "aval_ath_pullback": {"timeframe_seconds": 15, "asset_class": "indices"},
-    "mentfx_ici": {"timeframe_seconds": 15},
-    "ntg_trendline_breakout": {"timeframe_seconds": 15},
-    "ntg_50ema_trend": {"timeframe_seconds": 15},
-    "jakeryann_range_reversion": {"timeframe_seconds": 15, "asset_class": "indices"},
-    "andre_diaz_imbalance": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 1},
+    # desk setup models (public-source sweeps, 2026-12-17; generic setup names)
+    "open_ten_sweep_reclaim": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 1},
+    "ny_rejection_wick_block": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 2},
+    "zone_supply_demand_tap": {"timeframe_seconds": 15, "asset_class": "indices"},
+    "trend_ema_retest_2r": {"timeframe_seconds": 15, "asset_class": "indices"},
+    "premarket_sweep_reclaim": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 1},
+    "range40_sweep_reclaim": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 2},
+    "ote_session_retrace": {"timeframe_seconds": 15, "asset_class": "indices"},
+    "high_pullback_continuation": {"timeframe_seconds": 15, "asset_class": "indices"},
+    "impulse_correction_breakout": {"timeframe_seconds": 15},
+    "three_touch_trendline_break": {"timeframe_seconds": 15},
+    "ema50_cross_trend": {"timeframe_seconds": 15},
+    "ny_range_failed_break": {"timeframe_seconds": 15, "asset_class": "indices"},
+    "imbalance_retracement": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 1},
     # rapid setups (research_rapid.py, 2026-12-18): only PF >= 1 setups kept; every
     # preset runs the same bar size as its research (300s = 5m, 900s = 15m for ORB).
     # Risk still comes from /risk.
@@ -766,6 +766,11 @@ _DESK_PRESET_CONFIG: dict[str, dict[str, float | int | str]] = {
     # HVN absorption (order-flow research 2026-12-20): fixed 3R target, 48-bar
     # max hold, no trailing stop; risk still comes from /risk.
     "hvn_absorption": {"timeframe_seconds": 900, "cooldown_seconds": 0, "max_trades": 1000, "max_trades_per_day": 20, "loss_streak_pause": 0, "loss_streak_pause_minutes": 0, "trailing_mode": "points", "trailing_value": 0.0, "trailing_activation_mode": "points", "trailing_activation_value": 0.0, "trailing_lock_mode": "points", "trailing_lock_value": 0.0},
+    # validated top/bottom-tick setups (2026-12-21 honest research): no trail;
+    # ORB exits at 0.5R/EOD, expansion uses partial + scale-in + 4R/16 bars.
+    "orb_retest_5m": {"timeframe_seconds": 300, "cooldown_seconds": 0, "max_trades": 1000, "max_trades_per_day": 1, "loss_streak_pause": 0, "loss_streak_pause_minutes": 0, "trailing_mode": "points", "trailing_value": 0.0, "trailing_activation_mode": "points", "trailing_activation_value": 0.0, "trailing_lock_mode": "points", "trailing_lock_value": 0.0},
+    "orb_retest_momentum_5m": {"timeframe_seconds": 300, "cooldown_seconds": 0, "max_trades": 1000, "max_trades_per_day": 1, "loss_streak_pause": 0, "loss_streak_pause_minutes": 0, "trailing_mode": "points", "trailing_value": 0.0, "trailing_activation_mode": "points", "trailing_activation_value": 0.0, "trailing_lock_mode": "points", "trailing_lock_value": 0.0},
+    "expansion_thrust_15m": {"timeframe_seconds": 900, "cooldown_seconds": 0, "max_trades": 1000, "max_trades_per_day": 1, "loss_streak_pause": 0, "loss_streak_pause_minutes": 0, "trailing_mode": "points", "trailing_value": 0.0, "trailing_activation_mode": "points", "trailing_activation_value": 0.0, "trailing_lock_mode": "points", "trailing_lock_value": 0.0},
 }
 for _desk_mode, _desk_cfg in _DESK_PRESET_CONFIG.items():
     _preset: dict[str, float | int | bool | str] = {
@@ -992,6 +997,7 @@ def _strategy_mode_name(mode: str) -> str:
     return STRATEGY_MODE_NAMES.get(mode, mode)
 
 
+STRATEGY_MODE_ALIASES.update(LEGACY_MODE_ALIASES)
 STRATEGY_MODE_ALIASES.update({
     "rapid_sar": "rapid_fire_sar", "rapid_pullback": "rapid_fire_pullback",
     "vwapgamma": "vwap_gamma_fade", "orb": "orb_ma_trend",
@@ -1031,8 +1037,8 @@ _DESK_MODE_NAMES = {
     "ema_stack_atr_trail": "📈 EMA Stack Pullback + ATR Stop",
     "bollinger_5m_reversion": "🌊 Bollinger Lower-Band Reversion 5m",
     "asia_range_sweep": "🌏 Asian Range Sweep + CHoCH",
-    "silver_bullet_fvg": "🔫 Silver Bullet FVG (10-11 ET)",
-    "turtle_soup_15m": "🐢 Turtle Soup Failed Breakout 15m",
+    "silver_bullet_fvg": "🔫 NY Open FVG Retest (10-11 ET)",
+    "turtle_soup_15m": "🐢 Failed Breakout Reclaim 15m",
     "volume_breakout_15m": "📊 Price + Volume Breakout 15m",
     "macd_ema200": "⚡ MACD Pullback + EMA Trend (1h)",
     "turn_of_month": "📅 Turn-of-the-Month (Daily)",
@@ -1041,19 +1047,22 @@ _DESK_MODE_NAMES = {
     "ath_morning_range_both": "🌅 Morning Range Breakout (Both)",
     "chandelier_trend": "🕯 EMA Cross + Chandelier ATR Trail",
     "ath_internal_bar_strength": "🌙 Internal Bar Strength: Weak Close",
-    "powell_10am_po3": "⏰ Powell 10AM PO3 (NY Open)",
-    "powell_rejection_block": "🕯 Powell Rejection Block (NY AM)",
-    "doyle_supply_demand": "📦 Doyle Exchange Supply & Demand",
-    "doyle_mmxm": "🧩 Doyle Exchange ICT MMXM",
-    "pb_patty_swing": "🔔 PB Trading 9:30 Patty Swing",
-    "blake_mechanical_model": "⚙️ PB Blake Mechanical Model",
-    "aval_ote_session": "🎯 AvalTrades OTE Session Model",
-    "aval_ath_pullback": "🏔️ AvalTrades ATH Pullback",
-    "mentfx_ici": "🌊 MentFX ICI (Impulse-Correction-Impulse)",
-    "ntg_trendline_breakout": "📐 NTG Academy 3-Touch Breakout",
-    "ntg_50ema_trend": "📈 NTG Academy 50 EMA Trend",
-    "jakeryann_range_reversion": "↩️ Jake Ryan Range Reversion",
-    "andre_diaz_imbalance": "⚡ Andre Diaz 1H/4H Imbalance",
+    "open_ten_sweep_reclaim": "⏰ 10:00 ET Open Sweep & Reclaim",
+    "ny_rejection_wick_block": "🕯 NY Morning Rejection Wick Block",
+    "zone_supply_demand_tap": "📦 Supply & Demand Zone Tap",
+    "trend_ema_retest_2r": "🧩 Trend EMA Retest Continuation",
+    "premarket_sweep_reclaim": "🔔 Premarket Sweep & Reclaim",
+    "range40_sweep_reclaim": "⚙️ 40-Bar Range Sweep & Reclaim",
+    "ote_session_retrace": "🎯 Session OTE Retracement",
+    "high_pullback_continuation": "🏔️ High Pullback Continuation",
+    "impulse_correction_breakout": "🌊 Impulse-Correction-Impulse Continuation",
+    "three_touch_trendline_break": "📐 3-Touch Trendline Breakout",
+    "ema50_cross_trend": "📈 50 EMA Trend Scalp",
+    "ny_range_failed_break": "↩️ NY Range Reversion",
+    "imbalance_retracement": "⚡ 1H/4H Imbalance Retracement",
+    "orb_retest_5m": "🎯 NY Opening-Range Retest (5m, tick-trigger)",
+    "orb_retest_momentum_5m": "⚡ Opening-Range Retest Momentum Filter (5m)",
+    "expansion_thrust_15m": "🚀 Opening Expansion Thrust + Pattern Filter (15m)",
     "false_sweep_reversal": "🔪 All-Day False Sweep Reversal (5m)",
     "ifvg_inversion": "🔄 All-Day Inverse FVG Retest (5m)",
     "iob_inversion": "🧱 All-Day Inverse Order Block Retest (5m)",
@@ -1075,18 +1084,18 @@ STRATEGY_MODE_ALIASES.update({
     "turnaround": "ath_turnaround_tuesday", "morning_range": "ath_morning_range_breakout",
     "morning_range_both": "ath_morning_range_both", "chandelier": "chandelier_trend",
     "ibs": "ath_internal_bar_strength", "weak_close": "ath_internal_bar_strength",
-    "powell": "powell_10am_po3", "powell_10am": "powell_10am_po3", "po3": "powell_10am_po3",
-    "powell_rejection": "powell_rejection_block", "rejection_block": "powell_rejection_block",
-    "doyle": "doyle_supply_demand", "doyle_snd": "doyle_supply_demand", "mmxm": "doyle_mmxm",
-    "patty": "pb_patty_swing", "pb": "pb_patty_swing", "patty_swing": "pb_patty_swing",
-    "blake": "blake_mechanical_model", "blake_mech": "blake_mechanical_model",
-    "aval": "aval_ote_session", "aval_ote": "aval_ote_session", "aval_ath": "aval_ath_pullback",
-    "mentfx": "mentfx_ici", "ici": "mentfx_ici",
-    "ntg": "ntg_trendline_breakout", "ntg_breakout": "ntg_trendline_breakout",
-    "ntg_50ema": "ntg_50ema_trend", "ntg_ema": "ntg_50ema_trend",
-    "jake": "jakeryann_range_reversion", "jakeryann": "jakeryann_range_reversion",
-    "jake_ryan": "jakeryann_range_reversion",
-    "andre": "andre_diaz_imbalance", "andre_diaz": "andre_diaz_imbalance",
+    "open_sweep": "open_ten_sweep_reclaim", "open10": "open_ten_sweep_reclaim",
+    "rejection_block": "ny_rejection_wick_block", "snd_tap": "zone_supply_demand_tap",
+    "ema_retest_trend": "trend_ema_retest_2r", "premarket_sweep": "premarket_sweep_reclaim",
+    "range_sweep": "range40_sweep_reclaim", "ote": "ote_session_retrace",
+    "high_pullback": "high_pullback_continuation", "ici": "impulse_correction_breakout",
+    "trendline_break": "three_touch_trendline_break", "ema50_trend": "ema50_cross_trend",
+    "range_reversion": "ny_range_failed_break", "imbalance_retrace": "imbalance_retracement",
+    "orb_retest": "orb_retest_5m", "orb_retest_5m": "orb_retest_5m",
+    "orb_momentum": "orb_retest_momentum_5m", "orb_retest_momentum": "orb_retest_momentum_5m",
+    "orb_retest_momentum_5m": "orb_retest_momentum_5m",
+    "expansion": "expansion_thrust_15m", "expansion_thrust": "expansion_thrust_15m",
+    "expansion_thrust_15m": "expansion_thrust_15m",
 })
 
 
@@ -1203,7 +1212,7 @@ def _paper_lines(snapshot: StatusSnapshot) -> list[str]:
     if snapshot.allout_mode in {"demo", "live"}:
         lines.append(f"Trading account: <code>{_esc(snapshot.allout_account)}</code>")
     lines += [f"Scope: {_esc(snapshot.allout_scope)} | Quoted markets: {snapshot.allout_quoted}/{snapshot.allout_markets}",
-              f"Setup combinations: {snapshot.allout_slots} | Timeframes: {_esc(_allout_tfs_text(snapshot.allout_timeframes))}"]
+              f"Setup runs per scan: {snapshot.allout_slots} (live setups × markets, each on its tested bar size) | Bar sizes: {_esc(_allout_tfs_text(snapshot.allout_timeframes))}"]
     if getattr(snapshot, "allout_symbols", ()):
         lines.append(f"Symbols: {_esc(', '.join(snapshot.allout_symbols))}")
     if getattr(snapshot, "allout_max_open", 0):
@@ -2331,7 +2340,10 @@ class TelegramTradingBot:
                     InlineKeyboardButton("🧠 Trade Setups", callback_data="menu:setups"),
                 ],
                 [
+                    InlineKeyboardButton("🏆 Best Validated", callback_data="menu:best"),
                     InlineKeyboardButton("⚡ Rapid Setups", callback_data="menu:rapid"),
+                ],
+                [
                     InlineKeyboardButton("🪙 Instruments", callback_data="menu:instruments"),
                 ],
                 [
@@ -2351,7 +2363,7 @@ class TelegramTradingBot:
             [
                 [InlineKeyboardButton("⚡ AllOut · every strategy, every market", callback_data="allout:menu")],
                 [
-                    InlineKeyboardButton("🎯 Trader Models", callback_data="menu:traders"),
+                    InlineKeyboardButton("🎯 Desk Setups", callback_data="menu:traders"),
                     InlineKeyboardButton(f"📚 Library ({len(LIBRARY_MODES)})", callback_data="menu:library"),
                 ],
                 [InlineKeyboardButton("⚡ Rapid Setups", callback_data="menu:rapid")],
@@ -2445,13 +2457,50 @@ class TelegramTradingBot:
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Fast (5)", callback_data="preset:ronin_range_choch_fast")],
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Slow (13)", callback_data="preset:ronin_range_choch_slow")],
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Tight (0 buffer)", callback_data="preset:ronin_range_choch_tight")],
-                [InlineKeyboardButton("🎯 Trader Models (13)", callback_data="menu:traders")],
+                [InlineKeyboardButton("🏆 Best Validated (3)", callback_data="menu:best")],
+                [InlineKeyboardButton(f"🎯 Desk Setups ({len(TRADER_MODES)})", callback_data="menu:traders")],
                 [InlineKeyboardButton(f"📚 Public Library ({len(LIBRARY_MODES)} modes)", callback_data="menu:library")],
                 [InlineKeyboardButton("⚡ Rapid Setups (5, 5m/15m, below 2.5 gate)", callback_data="menu:rapid")],
                 [InlineKeyboardButton("🧠 More: Premium Setups", callback_data="menu:setups")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")],
             ]
         )
+
+    @staticmethod
+    def _best_menu_markup() -> InlineKeyboardMarkup:
+        rows = [
+            [InlineKeyboardButton(STRATEGY_MODE_NAMES.get(m, m), callback_data=f"preset:{m}")]
+            for m in TOP_VALIDATED_MODES
+        ]
+        rows.append([InlineKeyboardButton("⚡ AllOut (includes all 3)", callback_data="allout:menu")])
+        rows.append([InlineKeyboardButton("⬅️ Back", callback_data="menu:main")])
+        return InlineKeyboardMarkup(rows)
+
+    @staticmethod
+    def _best_menu_text() -> str:
+        lines = [
+            "🏆 BEST VALIDATED SETUPS (3)",
+            "These are the setups that passed the honest net-of-fees futures research gate. Tap one to apply its preset; risk comes from /risk.",
+            "",
+            "Tested markets: index, metal, energy and US futures proxies. FX and crypto are skipped by these modes.",
+            "",
+        ]
+        for m in TOP_VALIDATED_MODES:
+            info = get_strategy(m) or {}
+            met = info.get("metrics") or {}
+            tr = info.get("train") or {}
+            te = info.get("test") or {}
+            lines.append(
+                f"• {info.get('title') or STRATEGY_MODE_NAMES.get(m, m)}\n"
+                f"  {int(met.get('trades') or 0)} trades · WR {float(met.get('win_rate') or 0):.1f}% · "
+                f"PF {float(met.get('profit_factor') or 0):.2f} · train PF {float(tr.get('profit_factor') or 0):.2f} · "
+                f"test PF {float(te.get('profit_factor') or 0):.2f}"
+            )
+        lines += [
+            "",
+            "⚠️ Honest limits: only 60 days of 5m/15m futures data, results were selected in-sample, samples are small, and a multi-year 1h analogue failed. Live ticks, fees and partial fills can differ. Not a guarantee of profit; demo first and use small size.",
+        ]
+        return "\n".join(lines)
 
     @staticmethod
     def _trader_label(mode: str) -> str:
@@ -2474,7 +2523,7 @@ class TelegramTradingBot:
             [InlineKeyboardButton(STRATEGY_MODE_NAMES.get(m, m), callback_data=f"preset:{m}")]
             for m in LIBRARY_MODES
         ]
-        rows.append([InlineKeyboardButton("🎯 Trader Models (13)", callback_data="menu:traders")])
+        rows.append([InlineKeyboardButton("🎯 Desk Setups (13)", callback_data="menu:traders")])
         rows.append([InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")])
         return InlineKeyboardMarkup(rows)
 
@@ -2483,7 +2532,7 @@ class TelegramTradingBot:
         passed = [STRATEGY_MODE_NAMES.get(m, m) for m in TRADER_MODES if m not in TRADER_LEAD_MODES]
         leads = [STRATEGY_MODE_NAMES.get(m, m) for m in TRADER_LEAD_MODES]
         return (
-            "🎯 Trader Models (13)\n"
+            f"🎯 Desk Setups ({len(TRADER_MODES)})\n"
             "Tap a model to apply its preset. The preset sets setup, entry, stop and target only. "
             "You set the risk amount with /risk.\n\n"
             "✅ Passed tlbot backtest:\n• " + "\n• ".join(passed) + "\n\n"
@@ -2496,7 +2545,7 @@ class TelegramTradingBot:
             f"📚 Public Strategy Library ({len(LIBRARY_MODES)} live modes)\n"
             "Each mode comes from a public strategy and was backtested on tlbot cached data. "
             "The preset sets setup, entry, stop and target only. You set risk with /risk.\n\n"
-            "Tap a mode to apply. Trader models are also under 🎯 Trader Models."
+            "Tap a mode to apply. Desk setups are also under 🎯 Desk Setups."
         )
 
     @staticmethod
@@ -2510,7 +2559,7 @@ class TelegramTradingBot:
             [InlineKeyboardButton(TelegramTradingBot._rapid_label(m), callback_data=f"preset:{m}")]
             for m in RAPID_MODES
         ]
-        rows.append([InlineKeyboardButton("🎯 Trader Models (13)", callback_data="menu:traders")])
+        rows.append([InlineKeyboardButton("🎯 Desk Setups (13)", callback_data="menu:traders")])
         rows.append([InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")])
         return InlineKeyboardMarkup(rows)
 
@@ -2547,6 +2596,7 @@ class TelegramTradingBot:
 
     @staticmethod
     def _trader_lead_note(mode: str) -> str:
+        mode = LEGACY_MODE_ALIASES.get(mode, mode)
         if mode in RAPID_MODES:
             if mode in RAPID_LEAD_MODES:
                 info = get_strategy(mode) or {}
@@ -2572,7 +2622,8 @@ class TelegramTradingBot:
         return InlineKeyboardMarkup(
             [
                 [InlineKeyboardButton("⚡ AllOut", callback_data="allout:menu")],
-                [InlineKeyboardButton("🎯 Trader Models (Powell, PB, Aval, NTG, ...)", callback_data="menu:traders")],
+                [InlineKeyboardButton("🏆 Best Validated (3)", callback_data="menu:best")],
+                [InlineKeyboardButton(f"🎯 Desk Setups ({len(TRADER_MODES)})", callback_data="menu:traders")],
                 [InlineKeyboardButton(f"📚 Public Strategy Library ({len(LIBRARY_MODES)} modes)", callback_data="menu:library")],
                 [InlineKeyboardButton("⚡ Rapid Setups (5, 5m/15m, below 2.5 gate)", callback_data="menu:rapid")],
                 [InlineKeyboardButton("🔱 FVG Sweep Reclaim", callback_data="preset:ronin_fvg_reclaim")],
@@ -5122,9 +5173,10 @@ class TelegramTradingBot:
                 update,
                 "🧠 Setups & Strategies - one tap to apply.\n"
                 "A preset sets setup, entry, stop and target only. You set risk with /risk.\n\n"
-                "🎯 Trader Models - PowellTrades, PB Trading, Blake, AvalTrades, MentFX, "
-                "NTG Academy, Doyle Exchange, Jake Ryan, Andre Diaz (13)\n"
-                f"📚 Public Library - {len(LIBRARY_MODES)} backtested modes (all-day sweep/iFVG/iOB, ORB, Silver Bullet, Turtle Soup, MACD, VWAP, ...)\n"
+                f"🏆 Best Validated - the 3 setups that passed the honest futures research gate\n"
+                f"🎯 Desk Setups - {len(TRADER_MODES)} mechanical setup models (10:00 sweep, rejection block, "
+                "supply/demand, range sweep, retracements, continuation)\n"
+                f"📚 Public Library - {len(LIBRARY_MODES)} backtested modes (opening-range retest, expansion thrust + analog filter, all-day sweep/iFVG/iOB, ORB, MACD, VWAP, ...)\n"
                 "🔱 Code of Honor - Ronin FVG Sweep Reclaim and Range Sweep CHoCH (4 variants)\n"
                 "⚡ AllOut - scans every strategy x market x timeframe\n\n"
                 "Tap a button below.",
@@ -5541,6 +5593,14 @@ class TelegramTradingBot:
                 f"Preset applied: {TRAILING_PRESET_NAMES.get(preset_key, preset_key)}\n"
                 f"{self._strategy_brief(config.strategy)}",
                 reply_markup=self._strategy_menu_markup(),
+            )
+            return
+
+        if data == "menu:best":
+            await self._send_menu_message(
+                update,
+                self._best_menu_text(),
+                reply_markup=self._best_menu_markup(),
             )
             return
 

@@ -2611,6 +2611,7 @@ class CryptoPaperBrokerClient:
         *,
         account_id: str | None = None,
         symbol: str,
+        quantity: float | None = None,
     ) -> dict[str, Any]:
         with CryptoPaperBrokerClient._state_lock:
             key = self._position_key(symbol)
@@ -2624,12 +2625,34 @@ class CryptoPaperBrokerClient:
             side = pos.get("side", "buy")
             qty = float(pos.get("qty", 0.0))
             entry = float(pos.get("entry_price", last))
-            pnl = (last - entry) * qty if side == "buy" else (entry - last) * qty
+            close_qty = qty
+            if quantity is not None:
+                try:
+                    req = float(quantity)
+                except (TypeError, ValueError):
+                    req = 0.0
+                if req > 0:
+                    close_qty = min(qty, req)
+            pnl = (last - entry) * close_qty if side == "buy" else (entry - last) * close_qty
             account = CryptoPaperBrokerClient._accounts.get(self._account_name)
             if account is not None:
                 account["accountBalance"] = float(account.get("accountBalance", 0.0)) + pnl
-            CryptoPaperBrokerClient._positions.pop(key, None)
-            return {"status": "closed", "realized_pnl": pnl, "exit_price": last}
+            if close_qty >= qty - 1e-12:
+                CryptoPaperBrokerClient._positions.pop(key, None)
+                return {"status": "closed", "realized_pnl": pnl, "exit_price": last, "closed_qty": qty}
+            pos["qty"] = qty - close_qty
+            return {"status": "partial", "realized_pnl": pnl, "exit_price": last,
+                    "closed_qty": close_qty, "remaining_qty": qty - close_qty}
+
+    def close_partial_position(
+        self,
+        *,
+        account_id: str | None = None,
+        symbol: str,
+        quantity: float,
+    ) -> dict[str, Any]:
+        """Close only part of the crypto paper position (partial profit exits)."""
+        return self.close_symbol_position(account_id=account_id, symbol=symbol, quantity=quantity)
 
     def close_opposite_positions(
         self,

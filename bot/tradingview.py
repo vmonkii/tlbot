@@ -706,6 +706,29 @@ def _fetch_bars(name: str, interval: str = "15", limit: int = 180) -> list[dict[
     return out[-limit:]
 
 
+def history_ohlc(name: str, interval: str = "15", limit: int = 300) -> list[tuple[float, float, float, float, float]]:
+    """Completed real OHLC bars as (epoch_seconds, open, high, low, close)."""
+    tf_sec = {"1": 60, "5": 300, "15": 900, "30": 1800, "60": 3600}.get(str(interval), 0)
+    bars = _fetch_bars(name, interval, int(limit) + 1)
+    if not bars:
+        return []
+    if tf_sec > 0:
+        cutoff = (time.time() - tf_sec) * 1000.0
+        done = [b for b in bars if float(b.get("t", 0)) <= cutoff]
+        if done:
+            bars = done
+    out: list[tuple[float, float, float, float, float]] = []
+    for b in bars:
+        try:
+            t = float(b["t"]) / 1000.0
+            o, h, l, c = float(b["o"]), float(b["h"]), float(b["l"]), float(b["c"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if all(math.isfinite(x) and x > 0 for x in (t, o, h, l, c)) and h >= l:
+            out.append((t, o, h, l, c))
+    return out[-int(limit):]
+
+
 def history_closes(name: str, interval: str = "15", limit: int = 260) -> list[float]:
     """Completed real bar closes for seeding indicators before live ticks arrive."""
     tf_sec = {"1": 60, "5": 300, "15": 900, "30": 1800, "60": 3600}.get(str(interval), 0)

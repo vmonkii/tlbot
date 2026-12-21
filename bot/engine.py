@@ -946,10 +946,21 @@ class UserTradingEngine:
                     except Exception as exc:  # noqa: BLE001
                         self._state.last_error = str(exc)
                     await self._seed_rapid_history(float(self._last_price or 0.0))
-                    signal = self._strategy.update_price(
-                        self._last_price,
-                        event_timestamp=time.time(),
-                    )
+                    try:
+                        _tick_size, _ = _symbol_meta(self._config.strategy.symbol)
+                    except Exception:
+                        _tick_size = 0.0
+                    try:
+                        signal = self._strategy.update_price(
+                            self._last_price,
+                            event_timestamp=time.time(),
+                            tick_size=_tick_size,
+                        )
+                    except TypeError:
+                        signal = self._strategy.update_price(
+                            self._last_price,
+                            event_timestamp=time.time(),
+                        )
                     await self._adopt_broker_position(client)
                     await self._handle_position(client, signal)
                     manual = getattr(self, "_manual", None)  # chart button: (side, expires)

@@ -142,7 +142,7 @@ _add(_s(
                     "exit": "rr2", "trend": "ema200", "session": "ny_am", "max_hold": 48, "day": "skip_mon"},
 ))
 _add(_s(
-    "asia_range_sweep", "Asian Range Sweep + CHoCH (London KZ)", "liquidity sweep / ICT", "5m",
+    "asia_range_sweep", "Asian Range Sweep + CHoCH (London KZ)", "liquidity sweep", "5m",
     "https://s4u.pro/en/kill-zones-strategy ; https://crtlab.pro/tools/asian-range-statistics",
     [
         "Asian range: high/low of 20:00-00:00 ET. London killzone: 02:00-05:00 ET.",
@@ -161,9 +161,8 @@ _add(_s(
                     "entry_mode": "close", "max_hold": 60},
 ))
 _add(_s(
-    "silver_bullet_fvg", "Silver Bullet FVG (10:00-11:00 ET)", "liquidity sweep / ICT", "5m",
-    "https://greaterwaves.com/trading-strategies-tested/ict-silver-bullet ; "
-    "https://tradingedgejournal.com/blog/ict-silver-bullet-backtest",
+    "silver_bullet_fvg", "NY Open FVG Retest (10:00-11:00 ET)", "liquidity sweep", "5m",
+    "tlbot 5m sweep + FVG research (public concepts re-tested); 78-trade sweep, 2026-12-17",
     [
         "Window: 10:00-11:00 ET. Sweep a prior 20-bar swing high/low, then a 3-bar fair value gap forms against the sweep.",
         "Entry: on the retrace into the FVG edge. Stop: beyond the sweep extreme. Target: 1.5R. Max hold 48 bars. One trade per day.",
@@ -175,14 +174,14 @@ _add(_s(
         "What would kill it: choppy sessions with no displacement and repeated sweeps of both sides.",
     ],
     ["Sweep: 78 trades, win rate 47.4%, expectancy +0.074R, PF 1.25, train +0.076R, test +0.068R. Small sample; "
-     "the creator's own test of a published Silver Bullet version lost money."],
+     "public tests of the same setup also lost money after costs."],
     default_params={"win_start": "10:00", "win_end": "11:00", "sweep_n": 20, "fvg_mode": "retrace",
                     "fvg_life": 20, "buffer": 0.0, "rr": 1.5, "trend": "ema200", "day": "skip_mon",
                     "stop_mode": "sweep", "max_hold": 48},
 ))
 _add(_s(
-    "turtle_soup_15m", "Turtle Soup Failed Breakout 15m", "failed breakout / liquidity sweep", "15m",
-    "https://ainoratrading.com/learn/ict/turtle-soup ; https://wicko.ai/strategies/turtle-soup/",
+    "turtle_soup_15m", "Failed Breakout Reclaim 15m", "failed breakout / liquidity sweep", "15m",
+    "tlbot public-concept review: failed-breakout / liquidity-sweep research",
     [
         "Breakout: price makes a new 20-bar low/high, then closes back inside the old range (failed break).",
         "Entry: long on the close back above the prior low (short mirror). Stop: false-break extreme + 0.25 ATR. Target: 3R.",
@@ -484,12 +483,10 @@ _add(_s(
     status="lead",
     default_params={"side": "both", "stop_atr": 0.0},
 ))
-# ------------------------------------------------- public trader models (sweeps e/f/g)
+# ------------------------------------------- desk setup models (public-source sweeps)
 _add(_s(
-    "powell_10am_po3", "Powell Trades 10AM PO3 (NY Open)", "10AM Power of Three", "5m",
-    "https://www.marketframework.com/traders/powell-trades ; https://www.youtube.com/@Powelltrades ; "
-    "https://prepublish.ai/youtube-transcript/ZUXMPV_4bVY ; "
-    "https://agenticks.ca/community/powell-s-10-00-am-strategy-nq-futures-power-of-3-po3-d88fae1e",
+    "open_ten_sweep_reclaim", "10:00 ET Open Sweep & Reclaim (NY Open)", "10:00 open sweep reclaim", "5m",
+    "tlbot public-source review + 5m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
         "Instrument: NQ (ES for SMT check). Mark the 10:00 ET open (the 4H candle open).",
         "Setup: let the first move after 10:00 ET be the manipulation (Judas swing). It should sweep a nearby high/low or key level.",
@@ -506,13 +503,12 @@ _add(_s(
     ],
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "Sweep: 78 trades, 34.6% win rate, +0.421R, PF 1.66, positive on 100% of datasets (train +0.463R, test +0.327R). "
-     "5m cached data covers about 46 days. Bar-close approximation of Powell's discretionary model; Monte Carlo, walk-forward and deflated Sharpe were not run."],
+     "5m cached data covers about 46 days. Bar-close approximation of the 10:00 open-sweep model; Monte Carlo, walk-forward and deflated Sharpe were not run."],
     default_params={"rr": 5.0, "skip_monday": True},
 ))
 _add(_s(
-    "powell_rejection_block", "Powell Trades Rejection Block (NY AM)", "rejection block", "5m",
-    "https://www.marketframework.com/traders/powell-trades ; https://www.youtube.com/@Powelltrades ; "
-    "https://prepublish.ai/youtube-transcript/ZUXMPV_4bVY",
+    "ny_rejection_wick_block", "NY Morning Rejection Wick Block (5m)", "rejection block", "5m",
+    "tlbot public-source review + 5m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
         "Instrument: NQ/ES, NY AM session. Key opens: midnight, 9:30, 10:00 ET.",
         "Setup: a wick sweeps a prior swing high/low or key open, then the candle closes back in the opposite direction (rejection block).",
@@ -534,11 +530,10 @@ _add(_s(
     default_params={"lookback": 10, "rr": 5.0, "level_mode": "swing", "end_min": 720},
 ))
 _add(_s(
-    "doyle_supply_demand", "Doyle Exchange Supply & Demand (5m)", "supply and demand zone", "5m",
-    "https://cdn.prod.website-files.com/668852f921e36c3365b91d03/68519e7cca0e589ab5c4b06b_Doyle%20Exchange_s%20Supply%20%26%20Demand%20model.pdf ; "
-    "https://www.fxreplay.com/strategies/doyle-exchange-strategy ; https://www.youtube.com/watch?v=aD7tyzcr7Fs",
+    "zone_supply_demand_tap", "Supply & Demand Zone Tap (5m)", "supply and demand zone", "5m",
+    "tlbot public-source review + 5m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
-        "Instrument: GBPJPY on 5m in London; PDF says also test NAS100, XAUUSD, ETHUSD, EURUSD in London/NY.",
+        "Instrument: GBPJPY on 5m in London; public notes also test NAS100, XAUUSD, ETHUSD, EURUSD in London/NY.",
         "Bias: long only above the 200 EMA, short only below the 200 EMA.",
         "Zone: demand = last red candle before an impulsive move up; supply = last green candle before an impulsive move down (single candle including wicks).",
         "Setup: price wicks into the zone in line with the trend, and no candle closes inside the zone.",
@@ -556,21 +551,20 @@ _add(_s(
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "FAILED tlbot test: 319 trades, 21.0% win rate, -0.159R, PF 0.77, train -0.166R, test -0.144R. "
      "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days. "
-     "FX Replay page says 1R target while the PDF says 3R+; the PDF rule was tested."],
+     "Public sources disagree (1R vs 3R+ target); the 3R+ rule was tested."],
     status="lead",
     default_params={"impulse_atr": 2.0, "rr": 3.0, "be_at_r": 1.0},
 ))
 _add(_s(
-    "doyle_mmxm", "Doyle Exchange ICT MMXM Model (5m)", "market maker model", "5m",
-    "https://cdn.prod.website-files.com/668852f921e36c3365b91d03/68519f0b0da1f12828e1f43c_ICT%20MMXM%20Model.pdf ; "
-    "https://www.fxreplay.com/strategies/ict-mmxm-strategy",
+    "trend_ema_retest_2r", "Trend EMA Retest Continuation (5m)", "trend pullback continuation", "5m",
+    "tlbot public-source review + 5m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
         "Instrument: MES/MNQ. 1H for bias and points of interest, 5m for entries. Entries 9:30-15:00 ET.",
         "Bias: 1H 200 EMA. HTF POI: 1H FVG, BPR, or order block.",
-        "Setup: market-maker model near the HTF POI; wait for a lower-timeframe sweep and market-structure shift with a breaker + FVG.",
+        "Setup: pullback continuation near the HTF zone; wait for a lower-timeframe sweep and structure shift with a breaker + FVG.",
         "Entry: retest of the breaker/FVG. Stop: local low/high.",
         "Target: first opposing liquidity level giving 2R+ (continuation stages use 3R+).",
-        "Management: no breakeven stops in the MMXM PDF; no entry near red-folder news.",
+        "Management: no breakeven stops in the source rules; no entry near major news.",
         "Tested live proxy (bar close): EMA200 trend + 20 EMA retest and close back, 2R target; 2 trades per day.",
         "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
     ],
@@ -582,14 +576,13 @@ _add(_s(
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "FAILED tlbot test: 196 trades, 42.9% win rate, +0.116R, PF 1.23, train +0.326R, test -0.362R. "
      "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days. "
-     "MMXM is an ICT model; Doyle's S&D model is used inside it for continuation entries."],
+     "Combines a trend pullback with a supply/demand continuation entry."],
     status="lead",
     default_params={"lookback": 20, "rr": 2.0, "max_per_day": 2},
 ))
 _add(_s(
-    "pb_patty_swing", "PB Trading 9:30 Patty Swing (NQ)", "9:30 Patty Swing", "5m",
-    "https://www.marketframework.com/traders/pb-trading ; https://www.youtube.com/watch?v=4ft3bah5B4A ; "
-    "https://www.youtube.com/watch?v=_JZpdl4A92w",
+    "premarket_sweep_reclaim", "Premarket Sweep & Reclaim (NQ)", "premarket sweep reclaim", "5m",
+    "tlbot public-source review + 5m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
         "Instrument: NQ, ES for confirmation. NY morning around the 9:30 ET open; one trade a day.",
         "Setup: pre-market accumulation in the 30 minutes before 9:30, then a 9:30 manipulation toward a key level (prior high/low, unfilled 5m/15m gap), then an inversion in the opposite direction.",
@@ -612,13 +605,12 @@ _add(_s(
     default_params={"rr": 1.5, "target_mode": "rr", "end_min": 630},
 ))
 _add(_s(
-    "blake_mechanical_model", "PB Blake Mechanical Model (NQ)", "mechanical ICT model", "5m",
-    "https://www.youtube.com/watch?v=n8FqECMb-9o ; https://www.youtube.com/watch?v=9O6JU5_xTd8 ; "
-    "https://www.marketframework.com/traders/pb-trading",
+    "range40_sweep_reclaim", "40-Bar Range Sweep & Reclaim (NQ)", "range sweep reclaim", "5m",
+    "tlbot public-source review + 5m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
         "Instrument: NQ, ES for SMT. Session 9:30-11:00 ET; max 1-2 trades a day.",
         "Bias: daily/4H/1H FVG respect and the draw on liquidity; 1H 200 EMA as a simple trend filter.",
-        "Key level: unmitigated 5m+ FVG, intermediate high/low inside a gap, CISD, or rejection block.",
+        "Key level: unmitigated 5m+ FVG, intermediate high/low inside a gap, change-in-state close, or rejection block.",
         "Entry: wait for the highest-timeframe inversion (IFVG) inside the manipulation leg; enter on the body close through the IFVG.",
         "Stop: swing low/high (or body/FVG/order block).",
         "Target: 1R to 1.5R at the nearest liquidity; break-even at filled gaps or once 1R is hit.",
@@ -637,9 +629,8 @@ _add(_s(
     default_params={"lookback": 40, "rr": 2.0, "max_per_day": 2, "bias": "off"},
 ))
 _add(_s(
-    "aval_ote_session", "AvalTrades OTE Session Model (NQ/ES)", "OTE 0.705-0.79", "15m",
-    "https://www.youtube.com/watch?v=xCgOd6hn6kQ ; https://www.youtube.com/watch?v=LxN5lRj-Els ; "
-    "https://www.youtube.com/watch?v=titMR4fUOQE ; https://www.youtube.com/@AvalTrading",
+    "ote_session_retrace", "Session OTE Retracement (NQ/ES)", "0.705-0.79 retracement", "15m",
+    "tlbot public-source review + 15m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
         "Instrument: NQ (ES substitute), 15m range and 5m/1m execution. Asia and NY sessions.",
         "Setup: mark the prior session/overnight range; wait for price to retrace into the 0.705-0.79 OTE zone.",
@@ -648,6 +639,7 @@ _add(_s(
         "Target: unfilled higher-timeframe FVG, prior session liquidity, or candle bodies; tested 3R. Trail the stop and move to break-even once the 5m FVG inverts.",
         "Filter: trade with the draw on liquidity; skip if price lingers through 0.79; best when liquidity was already swept at the reversal.",
         "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
+        "Tested live proxy: bar-close sweep PF 1.98 was optimistic; the honest intrabar retest with same-bar stop-outs failed at PF 0.63. Research lead only.",
     ],
     [
         "Who is on the other side: traders entering late at equilibrium or chasing the first break.",
@@ -655,14 +647,14 @@ _add(_s(
         "What would kill it: shallow pullbacks that never reach 0.705, and strong trends that run without retracing.",
     ],
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
-     "Sweep: 1,109 trades, 48.2% win rate, +0.644R, PF 1.98, positive on 71.4% of datasets (train +0.640R, test +0.655R). "
-     "Bar-close approximation; 15m data covers about 46 days. Monte Carlo, walk-forward and deflated Sharpe were not run."],
+     "Bar-close approximation: 1,109 trades, 48.2% win rate, +0.644R, PF 1.98, positive on 71.4% of datasets. "
+     "Honest retest with intrabar H/L and same-bar stop-outs FAILED: PF 0.63. Kept as a research lead only."],
+    status="lead",
     default_params={"lookback": 12, "entry_frac": 0.705, "stop_frac": 0.79, "rr": 3.0, "session": "any", "trend": "ema200"},
 ))
 _add(_s(
-    "aval_ath_pullback", "AvalTrades All-Time-High Pullback (NQ/ES)", "ATH continuation", "15m",
-    "https://www.youtube.com/watch?v=BSW_xktA6k4 ; https://www.youtube.com/watch?v=CCfaVqu-HbU ; "
-    "https://www.youtube.com/@AvalTrading",
+    "high_pullback_continuation", "High Pullback Continuation (NQ/ES)", "high pullback continuation", "15m",
+    "tlbot public-source review + 15m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
         "Instrument: NQ and ES. Long only at all-time highs.",
         "Setup: price is near the rolling high (within 2% in the tested rule); wait for a pullback into a 1m FVG or the 20 EMA.",
@@ -685,11 +677,10 @@ _add(_s(
     default_params={"lookback": 50, "ema_n": 20, "rr": 2.0, "near_pct": 0.02},
 ))
 _add(_s(
-    "mentfx_ici", "MentFX ICI (Impulse-Correction-Impulse)", "ICI continuation", "15m",
-    "https://mentfx.com/workbook.pdf ; https://mentfx.com/wp-content/uploads/2025/07/cheatsheet.pdf ; "
-    "https://mentfx.com/wp-content/uploads/2023/12/Insider-Training-Workbook-2.pdf",
+    "impulse_correction_breakout", "Impulse-Correction-Impulse Continuation", "impulse-correction continuation", "15m",
+    "tlbot public-source review + 15m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
-        "Instrument: any liquid market; tested on indices and FX. Timeframes: 15m/1H (EVC: entry x6 validation, x10 context).",
+        "Instrument: any liquid market; tested on indices and FX. Timeframes: 15m/1H.",
         "Bias: structure/body-close trend and 200 EMA; trade with the higher-timeframe context.",
         "Setup: impulse leg, then a correction (30-60% retracement), then a second impulse in the trend direction.",
         "Entry: buy stop above the correction high (long) or sell stop below the correction low (short).",
@@ -706,14 +697,13 @@ _add(_s(
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "FAILED tlbot test: 636 trades, 18.1% win rate, -0.003R, PF 0.99, train +0.007R, test -0.028R. "
      "Kept as a research lead, not in the library. Bar-close approximation; 15m data covers about 46 days. "
-     "MentFX 50% rule and PO3 are not public rules and were not tested."],
+     "Proprietary 50% and three-phase rules are not public and were not tested."],
     status="lead",
     default_params={"imp_n": 10, "ret_min": 0.3, "ret_max": 0.6, "rr": 3.0, "be_at": 1.0, "trend": "ema200"},
 ))
 _add(_s(
-    "ntg_trendline_breakout", "NTG Academy 3-Touch Trendline Breakout", "trendline breakout", "15m",
-    "https://www.youtube.com/@ntgacademy ; https://www.youtube.com/watch?v=UPpyoh4SMpc ; "
-    "https://www.youtube.com/watch?v=atQOuU1nwBE ; https://www.patreon.com/NTGacademy",
+    "three_touch_trendline_break", "3-Touch Trendline Breakout", "trendline breakout", "15m",
+    "tlbot public-source review + 15m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
         "Instrument: XAUUSD (gold) and NAS100; 15m pattern with 1H trendline check.",
         "Setup: range/trendline with at least three touches; wait for a close and breakout beyond the level, clearing any fake-out zone.",
@@ -729,13 +719,12 @@ _add(_s(
     ],
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "Sweep: 337 trades, 37.7% win rate, +0.114R, PF 1.18, positive on 50% of datasets (train +0.134R, test +0.073R). "
-     "Bar-close approximation; 15m data covers about 46 days. Patreon-only PBO/TT models are not public and were not tested."],
+     "Bar-close approximation; 15m data covers about 46 days. Paid-only model variants are not public and were not tested."],
     default_params={"lookback": 20, "touches": 3, "buffer": 0.1, "trend": "ema50", "stop_mode": "atr", "rr": 2.0},
 ))
 _add(_s(
-    "ntg_50ema_trend", "NTG Academy 50 EMA Trend Scalp", "50 EMA trend", "5m",
-    "https://www.youtube.com/watch?v=41LJ2w-QMu8 ; https://www.youtube.com/watch?v=fKmuD3fN49k ; "
-    "https://www.youtube.com/@ntgacademy",
+    "ema50_cross_trend", "50 EMA Trend Scalp", "50 EMA trend", "5m",
+    "tlbot public-source review + 5m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
         "Instrument: XAUUSD (gold) on 5m/1m; NAS100 also used.",
         "Bias: trade with the higher-timeframe structure and the 50 EMA.",
@@ -758,9 +747,8 @@ _add(_s(
     default_params={"mode": "cross", "stop_atr": 1.5, "rr": 2.0, "exit_ema": False},
 ))
 _add(_s(
-    "jakeryann_range_reversion", "Jake Ryan Range Reversion (Order Flow Proxy)", "range reversion", "5m",
-    "https://www.youtube.com/watch?v=HUC069xkH34 ; https://www.youtube.com/watch?v=gXZ2EDu7c24 ; "
-    "https://www.youtube.com/watch?v=IKbcAVWFh9w ; https://www.youtube.com/@jakeryannn",
+    "ny_range_failed_break", "NY Range Reversion (Order-Flow Proxy)", "range reversion", "5m",
+    "tlbot public-source review + 5m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
         "Instrument: NQ (GC variant uses rejection/order blocks). NY AM session.",
         "Setup: mark the higher-timeframe range and its value-area high/low; wait for price to tap the range edge.",
@@ -781,10 +769,8 @@ _add(_s(
     default_params={"lookback": 40, "stop_atr": 1.0, "target": "2r", "session": "ny_am"},
 ))
 _add(_s(
-    "andre_diaz_imbalance", "Andre Diaz 1H/4H Imbalance Retracement", "imbalance retracement", "15m",
-    "https://www.youtube.com/@FBACAPITAL ; https://www.youtube.com/watch?v=mZlWxBgrBfY ; "
-    "https://www.youtube.com/watch?v=6cRT8SyIzWs ; https://www.youtube.com/watch?v=Ey5QT43uziI ; "
-    "https://tradingnut.com/andre-diaz ; https://www.instagram.com/iamandrediaz",
+    "imbalance_retracement", "1H/4H Imbalance Retracement", "imbalance retracement", "15m",
+    "tlbot public-source review + 15m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
         "Instrument: NAS100/NQ and US30; NY session only, entries 9:30-11:00 ET, one trade a day.",
         "Bias: trade with the prior day direction plus London session direction (short-term trend).",
@@ -943,7 +929,7 @@ _TREND_TAIL_LINE = ("Trailing exit: 0.8R behind the best price after +1R, no fix
                     "Max hold is in the rules below. All-day, no session window and no skipped weekdays.")
 _add(_s(
     "false_sweep_reversal", "All-Day False Sweep Reversal (5m)", "liquidity sweep reversal", "5m",
-    "ICT/SMC false-breakout concept; tlbot close-only 5m sweep on 33 symbols, 60 days (2026-12-18)",
+    "Liquidity-sweep false-breakout concept; tlbot close-only 5m sweep on 33 symbols, 60 days (2026-12-18)",
     [
         "Range: prior 20 completed closes (not counting the sweep bar).",
         "Long: previous close sweeps at or below the range low, current close reclaims it, closes up by 0.2 ATR and sits above EMA200.",
@@ -965,7 +951,7 @@ _add(_s(
 ))
 _add(_s(
     "ifvg_inversion", "All-Day Inverse FVG Retest (5m)", "inverse fair value gap", "5m",
-    "ICT inverse fair value gap (iFVG) concept; tlbot close-only 5m sweep on 33 symbols, 60 days (2026-12-18)",
+    "Inverse fair value gap concept; tlbot close-only 5m sweep on 33 symbols, 60 days (2026-12-18)",
     [
         "Zone: a 3-bar close-only gap of at least 0.8 ATR where closes move in steps (proxy for an FVG).",
         "Inversion: a close through the far side of the zone flips it (bullish gap broken = supply, bearish gap broken = demand).",
@@ -987,7 +973,7 @@ _add(_s(
 ))
 _add(_s(
     "iob_inversion", "All-Day Inverse Order Block Retest (5m)", "inverse order block", "5m",
-    "ICT inverse order block (iOB) concept; tlbot close-only 5m sweep on 33 symbols, 60 days (2026-12-18)",
+    "Inverse order block concept; tlbot close-only 5m sweep on 33 symbols, 60 days (2026-12-18)",
     [
         "Impulse: 3-bar close move of at least 1.0 ATR. Order block = body of the last opposite close before the impulse.",
         "Inversion: a close through the far side of the block flips it (bullish block broken = supply, bearish block broken = demand).",
@@ -1077,6 +1063,97 @@ _add(_s(
     positive_datasets_pct=73.3,
 ))
 
+# ---- validated top/bottom-tick setups from the 2026-12-21 honest research ----
+_add(_s(
+    "orb_retest_5m", "NY Opening-Range Retest (5m, tick-trigger)", "opening range retest", "5m",
+    "tlbot honest 5m US-futures research (15 markets, 60 days, 2026-12-21): tick-triggered market variant (1-tick trade-through, 0.5-tick extra slippage, range width cap 6 ATR)",
+    [
+        "Mark the 09:30-10:30 ET range high/low. Skip the day if the range is wider than 6 x ATR(14).",
+        "First 5m close outside the range between 10:30 and 11:00 ET arms the setup only if EMA50 is above EMA200 for a long (below for a short).",
+        "Pending entry is valid for the next 5m bar only. Trigger a market order after price trades 1 tick through the broken range edge back toward the range. One trade per market per day.",
+        "Stop: opposite range edge minus/plus 0.6 x ATR(14) of the breakout bar. Target: 0.5R full exit. Flat by the 16:00 ET close.",
+        "Markets: index, metal, energy and futures proxies where it was tested. FX and crypto did not pass the research tests and are skipped.",
+        "Live bot needs tick-triggered entries and ATR/range data from 5m bars; the AllOut scanner checks the pending retest on every tick.",
+    ],
+    [
+        "Who is on the other side: breakout chasers who buy the first close outside the range; the retest gives a better entry with a tight invalidation.",
+        "Why it should persist: the opening range marks the session auction; a trend-aligned break and retest often resumes after trapping late entries.",
+        "What kills it: wide choppy ranges, failed retests that slice through the range, and markets with different session structure (FX/crypto were not robust).",
+    ],
+    [
+        "Honest backtest net of fees (60 days, 15 US futures, tick-triggered market fills): 69 trades, win rate 76.8%, PF 3.13, train PF 2.77, test PF 3.73, positive on 11/15 markets, 69% of active RTH days. Limit-order version with the same filter: 82 trades, win rate 81.7%, PF 3.99, cost x3 PF 3.15.",
+        "Small 60-day sample with in-sample selection; results are not a multi-year track record. A 1h multi-year analogue failed, and FX tests failed (PF 1.22). Market-order fills with ticks/slippage can differ from the backtest. Full 0.5R exit only; no partial exits (futures whole contracts cannot split one contract).",
+    ],
+    status="library",
+    default_params={"range_start_et": 570, "range_end_et": 630, "breakout_cutoff_et": 660, "max_width_atr": 6.0,
+                    "stop_buffer_atr": 0.6, "rr": 0.5, "ema_fast": 50, "ema_slow": 200, "penetration_ticks": 1,
+                    "one_per_day": True, "eod_flat": True},
+    metrics={"trades": 69, "win_rate": 76.8, "profit_factor": 3.13, "trades_per_day": 1.38},
+    train={"trades": 34, "profit_factor": 2.77},
+    test={"trades": 16, "profit_factor": 3.73},
+    positive_datasets_pct=73.3,
+))
+_add(_s(
+    "orb_retest_momentum_5m", "Opening-Range Retest Momentum Filter (5m)", "opening range retest momentum", "5m",
+    "tlbot honest 5m US-futures research filter tester (15 markets, 60 days, 2026-12-21): selective opening-range retest with first-hour direction + ATR expansion filter",
+    [
+        "Same 09:30-10:30 ET opening range and tick-triggered retest as the base ORB retest, with two extra filters.",
+        "First-hour direction must match the breakout side (close of the 10:30 ET hour above/below the 09:30 ET open), and ATR(14) of the breakout bar must be at least 1.063 x ATR(14) 20 bars earlier.",
+        "Entry: market order after 1 tick through the range edge back toward the range; pending setup valid for the next 5m bar only. One trade per market per day.",
+        "Exit: take 33% at +0.5R, target 1.25R on the rest, and trail 0.5R after +0.5R. Stop: opposite range edge minus/plus 0.6 x ATR(14). Flat before the 16:00 ET close.",
+        "Markets: index, metal, energy and futures proxies where it was tested. FX and crypto are skipped.",
+    ],
+    [
+        "Who is on the other side: late breakout chasers trapped on the retest, now with a directional first hour and expanding volatility behind the move.",
+        "Why it should persist: opening auction ranges plus volatility expansion can produce short-term continuation on index futures; filtering for first-hour direction and ATR expansion removes many weak retests.",
+        "What kills it: choosing the best filter from a small sample can overfit; quiet or reversing sessions, and markets with different session structure (FX/crypto).",
+    ],
+    [
+        "Honest filter-tester result net of fees (60 days, 15 US futures): 63 trades, win rate 81.0%, PF 6.95, test PF 6.75. Without the ATR-expansion filter: 81 trades, win rate 79.0%, PF 4.47. The first-hour filter and ATR threshold were selected from a filter sweep on the same 60-day sample.",
+        "Small 60-day sample with in-sample filter selection; PF 6.95 is not a multi-year track record and can decay sharply. Partial exit and trailing fills on live ticks can differ from the backtest. Full-size trades on futures cannot split one contract; paper/CFD sizing can.",
+    ],
+    status="library",
+    default_params={"range_start_et": 570, "range_end_et": 630, "breakout_cutoff_et": 660, "max_width_atr": 6.0,
+                    "stop_buffer_atr": 0.6, "rr": 1.25, "partial_at_r": 0.5, "partial_fraction": 0.33,
+                    "trail_at_r": 0.5, "trail_distance_r": 0.5, "first_hour_align": True,
+                    "atr_expansion_min": 1.063, "ema_fast": 50, "ema_slow": 200, "penetration_ticks": 1,
+                    "one_per_day": True, "eod_flat": True},
+    metrics={"trades": 63, "win_rate": 81.0, "profit_factor": 6.95, "trades_per_day": 1.26},
+    test={"trades": 16, "profit_factor": 6.75},
+))
+_add(_s(
+    "expansion_thrust_15m", "Opening Expansion Thrust + Pattern Filter (15m)", "momentum expansion / pattern analog", "15m",
+    "tlbot honest 15m US-futures research (15 markets, 60 days, 2026-12-21); same-market causal analog filter + partial/scale-in exit model",
+    [
+        "Signal: weekdays 09:30-12:00 ET on completed 15m bars. Long: EMA20 > EMA50 > EMA200, 8-bar ROC > 0. Short: mirror.",
+        "Thrust bar: body at least 1.4 x ATR(14), range at least 1.5 x ATR(14), close in the top 30% of the bar for longs (bottom 30% for shorts), RSI(14) <= 80 long / >= 20 short.",
+        "Avoid-loss filter: (EMA50 - EMA200) / ATR(14) <= 0.642 at the signal close, so the bot does not chase over-extended trends.",
+        "Pattern familiarity: compare the 28-feature causal pattern vector with past bars in the same 09:30-12:00 ET window on the same market. Take 10 nearest analogs whose 16-bar outcome closed at least 1 day earlier; require mean similarity >= 0.30 and similarity-weighted win rate >= 0.45. Fewer than 10 past analogs = unfiltered warm-up.",
+        "Entry: next 15m bar open. Stop: signal bar low minus 0.15 ATR long (high plus 0.15 ATR short). Target: 4R or 16 bars. One trade per market per day.",
+        "Smart exit: close 33% at +0.5R, add 25% of base size at the next bar open after +1R, keep the rest to 4R or the 16-bar time exit. Flat by the EOD/time exit.",
+        "Markets: index, metal, energy and futures proxies where it was tested. FX and crypto are skipped. Positions need partial-close and same-side add support for the full exit model.",
+    ],
+    [
+        "Who is on the other side: late momentum chasers after a wide thrust bar; the analog filter skips thrusts that historically failed.",
+        "Why it should persist: volatility expansion with trend alignment can continue; scaling in only after +1R keeps added risk on winners.",
+        "What kills it: one-bar exhaustion, over-extended trends, and regimes unlike the analog history.",
+    ],
+    [
+        "Honest backtest net of fees (60 days, 15 US futures, same-market analog pool): 78 trades, win rate 73.1%, PF 3.92, train PF 4.64, test PF 3.58, positive on 14/15 markets, 74.5% of active days. Cross-market analog pool: 89 trades, win rate 70.8%, PF 3.70. Base rule without pattern filter: 166 trades, win rate 60.2%, PF 2.27.",
+        "Small 60-day sample with in-sample selection; not a multi-year track record. A 1h 2.4-year analogue failed (PF ~0.90-1.03; best filtered 1.9). Live familiarity uses the same-market pool only and approximates volume ratio with a neutral value; <10 past labeled analogs pass unfiltered during warm-up. Partial/scale-in fills on live ticks can differ from next-bar-open backtest fills.",
+    ],
+    status="library",
+    default_params={"session_start_et": 570, "session_end_et": 720, "body_atr": 1.4, "range_atr": 1.5,
+                    "close_frac": 0.70, "rsi_max": 80, "trend_spread_max": 0.642, "roc_bars": 8,
+                    "stop_buffer_atr": 0.15, "rr": 4.0, "max_hold_bars": 16,
+                    "partial_at_r": 0.5, "partial_fraction": 0.33, "scale_in_at_r": 1.0, "scale_in_fraction": 0.25,
+                    "analog_k": 10, "analog_fam_min": 0.30, "analog_wr_min": 0.45, "one_per_day": True},
+    metrics={"trades": 78, "win_rate": 73.1, "profit_factor": 3.92, "trades_per_day": 1.30},
+    train={"trades": 39, "profit_factor": 4.64},
+    test={"trades": 18, "profit_factor": 3.58},
+    positive_datasets_pct=93.3,
+))
+
 
 def get_strategy(mode: str) -> dict[str, Any] | None:
     base = STRATEGIES.get(mode)
@@ -1109,26 +1186,56 @@ LEAD_MODES: tuple[str, ...] = modes_with_status("lead")
 DESK_STRATEGY_MODES: tuple[str, ...] = LIBRARY_MODES
 DESK_STRATEGIES = STRATEGIES
 
-# The 13 public trader models (sweeps e/f/g, 2026-12-17). All 13 are selectable
-# in Telegram with a preset. The five that passed the sweep are library modes;
-# the eight that failed stay "lead" (warnings shown) but can be run by hand.
+# The 13 desk setup models (public-source sweeps, 2026-12-17). All are shown
+# under generic setup names with presets; no external trader names are shown.
 TRADER_MODES: tuple[str, ...] = (
-    "powell_10am_po3",
-    "powell_rejection_block",
-    "doyle_supply_demand",
-    "doyle_mmxm",
-    "pb_patty_swing",
-    "blake_mechanical_model",
-    "aval_ote_session",
-    "aval_ath_pullback",
-    "mentfx_ici",
-    "ntg_trendline_breakout",
-    "ntg_50ema_trend",
-    "jakeryann_range_reversion",
-    "andre_diaz_imbalance",
+    "open_ten_sweep_reclaim",
+    "ny_rejection_wick_block",
+    "zone_supply_demand_tap",
+    "trend_ema_retest_2r",
+    "premarket_sweep_reclaim",
+    "range40_sweep_reclaim",
+    "ote_session_retrace",
+    "high_pullback_continuation",
+    "impulse_correction_breakout",
+    "three_touch_trendline_break",
+    "ema50_cross_trend",
+    "ny_range_failed_break",
+    "imbalance_retracement",
 )
+# Old saved configs keep working internally; these slugs are never shown.
+LEGACY_MODE_ALIASES: dict[str, str] = {
+    "powell_10am_po3": "open_ten_sweep_reclaim",
+    "powell_rejection_block": "ny_rejection_wick_block",
+    "doyle_supply_demand": "zone_supply_demand_tap",
+    "doyle_mmxm": "trend_ema_retest_2r",
+    "pb_patty_swing": "premarket_sweep_reclaim",
+    "blake_mechanical_model": "range40_sweep_reclaim",
+    "aval_ote_session": "ote_session_retrace",
+    "aval_ath_pullback": "high_pullback_continuation",
+    "mentfx_ici": "impulse_correction_breakout",
+    "ntg_trendline_breakout": "three_touch_trendline_break",
+    "ntg_50ema_trend": "ema50_cross_trend",
+    "jakeryann_range_reversion": "ny_range_failed_break",
+    "andre_diaz_imbalance": "imbalance_retracement",
+}
+# Keep the honest research metrics attached to the renamed generic setups.
+for _old_mode, _new_mode in LEGACY_MODE_ALIASES.items():
+    if _old_mode in _FAMILIES and _new_mode not in _FAMILIES:
+        _FAMILIES[_new_mode] = _FAMILIES[_old_mode]
 TRADER_PASSED_MODES: tuple[str, ...] = tuple(m for m in TRADER_MODES if m in LIBRARY_MODES)
 TRADER_LEAD_MODES: tuple[str, ...] = tuple(m for m in TRADER_MODES if m in LEAD_MODES)
+
+# Smart exits / position management used by AllOut and the single engine.
+SMART_EXIT_RULES: dict[str, dict[str, float | bool]] = {
+    "orb_retest_5m": {"eod_flat": True},
+    "orb_retest_momentum_5m": {"eod_flat": True, "partial_at_r": 0.5, "partial_fraction": 0.33},
+    "expansion_thrust_15m": {
+        "partial_at_r": 0.5, "partial_fraction": 0.33,
+        "scale_in_at_r": 1.0, "scale_in_fraction": 0.25,
+        "max_hold_bars": 16, "eod_flat": False,
+    },
+}
 
 # Rapid setups (research_rapid.py): only PF >= 1.0 setups on their live bar size;
 # all are research leads because none met the PF >= 2.5 / 500+ trade gate after
@@ -1157,6 +1264,15 @@ MODE_TIMEFRAMES: dict[str, int] = {m: 300 for m in STRATEGIES}
 MODE_TIMEFRAMES.update(RAPID_TIMEFRAMES)
 MODE_TIMEFRAMES["ny_orb_1m_trail"] = 60
 MODE_TIMEFRAMES["hvn_absorption"] = 900
+MODE_TIMEFRAMES["orb_retest_5m"] = 300
+MODE_TIMEFRAMES["orb_retest_momentum_5m"] = 300
+MODE_TIMEFRAMES["expansion_thrust_15m"] = 900
+# The three setups that passed the 2026-12-21 honest futures research gate.
+TOP_VALIDATED_MODES: tuple[str, ...] = (
+    "orb_retest_5m",
+    "orb_retest_momentum_5m",
+    "expansion_thrust_15m",
+)
 for _m in ("false_sweep_reversal", "ifvg_inversion", "iob_inversion"):
     MODE_TIMEFRAMES[_m] = 300
 for _m in ("ronin_fvg_reclaim", "ronin_range_choch", "ronin_range_choch_fast",

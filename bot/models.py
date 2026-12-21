@@ -7,7 +7,7 @@ from typing import Any
 
 import requests
 
-from bot.desk_strategies import DESK_STRATEGY_MODES, RAPID_MODES, TRADER_LEAD_MODES
+from bot.desk_strategies import DESK_STRATEGY_MODES, LEGACY_MODE_ALIASES, RAPID_MODES, TRADER_LEAD_MODES
 
 log = logging.getLogger("models")
 
@@ -176,6 +176,7 @@ class StrategySettings:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "StrategySettings":
         raw_strategy_mode = str(raw.get("strategy_mode", "ronin_fvg_reclaim")).lower()
+        raw_strategy_mode = LEGACY_MODE_ALIASES.get(raw_strategy_mode, raw_strategy_mode)
         strategy_mode = (
             raw_strategy_mode
             if raw_strategy_mode in SUPPORTED_STRATEGY_MODES
