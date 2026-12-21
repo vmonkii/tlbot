@@ -398,7 +398,7 @@ class AllOutScanner:
         else:
             self.tfs = sorted(user_tfs)
         if not 1 <= len(self.tfs) <= 10 or not all(1 <= x <= 86400 for x in self.tfs):
-            raise ValueError('Choose 1–8 timeframes in the 1-second to 1-day range.')
+            raise ValueError('Choose 1–10 timeframes in the 1-second to 1-day range, or /allout tf all.')
         self.rr = float(settings.get('min_rr', 1.5))
         self.starting_balance = float(settings.get('paper_balance', 10000))
         if not 1 <= self.rr <= 10 or not 0 < self.starting_balance < 1e9:

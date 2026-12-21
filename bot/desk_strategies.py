@@ -1181,13 +1181,19 @@ def _mega_summary(mega: dict[str, Any]) -> str:
     tr = mega.get("train") or {}
     te = mega.get("test") or {}
     line = (
-        "MEGA BACKTEST (fresh, net of fees, expanded 35-market cache, 2026-12-21): "
-        f"{n:,} trades, win rate {num(mega, 'win_rate'):.1f}%, "
+        ("MEGA BACKTEST (tuned search, net of fees, expanded cache, 2026-12-21): " if mega.get("tuned")
+         else "MEGA BACKTEST (fresh, net of fees, expanded 35-market cache, 2026-12-21): ")
+        + f"{n:,} trades, win rate {num(mega, 'win_rate'):.1f}%, "
         f"expectancy {num(mega, 'expectancy'):+.3f}R, profit factor {num(mega, 'profit_factor'):.2f}, "
         f"train PF {num(tr, 'profit_factor'):.2f} ({int(num(tr, 'trades')):,} trades), "
         f"test PF {num(te, 'profit_factor'):.2f} ({int(num(te, 'trades')):,} trades), "
         f"positive on {num(mega, 'positive_datasets_pct'):.1f}% of {int(num(mega, 'datasets'))} datasets."
     )
+    if mega.get("tuned"):
+        line += (" Tuned parameters were selected on this data; train/test split is chronological 70/30. "
+                 "A live signal is a close-only approximation and may differ from the bar-based test.")
+        if mega.get("timeframe"):
+            line += f" Tested bar size: {mega['timeframe']}."
     if mega.get("target_met"):
         line += " Reached the 1,000-trade target."
     else:
@@ -1241,6 +1247,9 @@ def get_strategy(mode: str) -> dict[str, Any] | None:
         out["positive_datasets_pct"] = mega.get("positive_datasets_pct")
         out["target_met"] = bool(mega.get("target_met"))
         out["mega_backtest"] = mega
+        out["tuned"] = bool(mega.get("tuned"))
+        if mega.get("timeframe"):
+            out["timeframe"] = str(mega["timeframe"])
         if isinstance(mega.get("futures_only"), dict):
             out["futures_only"] = mega["futures_only"]
     else:
@@ -1367,6 +1376,40 @@ MODE_TIMEFRAMES["supertrend_ema200"] = 3600
 MODE_TIMEFRAMES["ath_friday_range_monday_short"] = 300
 MODE_TIMEFRAMES["crypto_evening_drift"] = 3600
 MODE_TIMEFRAMES["last_half_hour"] = 300
+# 2026-12-21 tuned cards run on the bar size used in the tuned search.
+_TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
+TUNED_MODES: tuple[str, ...] = tuple(
+    m for m, r in _MEGA_MODES.items()
+    if isinstance(r, dict) and r.get("tuned") and int(r.get("trades") or 0) >= 1000
+    and float(r.get("profit_factor") or 0.0) >= 2.0
+)
+for _m in TUNED_MODES:
+    _tf = str((_MEGA_MODES.get(_m) or {}).get("timeframe") or "").lower()
+    if _tf in _TF_SECONDS:
+        MODE_TIMEFRAMES[_m] = _TF_SECONDS[_tf]
+# The default auto mode: highest profit factor among tuned modes that reached
+# 1,000 trades and passed PF >= 2.0 in BOTH train and test. If none pass, fall
+# back to the highest tuned PF; never fake a winner.
+def _best_pf_rows(strict: bool = True) -> list[tuple[str, dict[str, Any]]]:
+    rows: list[tuple[str, dict[str, Any]]] = []
+    for _m in TUNED_MODES:
+        _r = _MEGA_MODES.get(_m) or {}
+        _tr = _r.get("train") or {}
+        _te = _r.get("test") or {}
+        if strict and (float(_tr.get("profit_factor") or 0.0) < 2.0
+                       or float(_te.get("profit_factor") or 0.0) < 2.0):
+            continue
+        rows.append((_m, _r))
+    rows.sort(key=lambda item: float(item[1].get("profit_factor") or 0.0), reverse=True)
+    return rows
+
+BEST_PF_MODES: tuple[str, ...] = tuple(m for m, _r in _best_pf_rows(True)) or tuple(
+    m for m, _r in _best_pf_rows(False)
+)
+BEST_PF_MODE: str = BEST_PF_MODES[0] if BEST_PF_MODES else "asia_range_sweep"
+# Every bar size AllOut can watch. 1s..30s are live-tick timeframes; 1m..1d
+# cover the tested bar sizes of every mode. The scanner caps custom lists at 10.
+ALL_TIMEFRAMES: tuple[int, ...] = (1, 5, 15, 30, 60, 300, 900, 3600, 14400, 86400)
 # The three setups that passed the 2026-12-21 honest futures research gate.
 TOP_VALIDATED_MODES: tuple[str, ...] = (
     "orb_retest_5m",

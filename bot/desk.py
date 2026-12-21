@@ -726,6 +726,17 @@ def seed_strategies() -> list[str]:
             mode = str(full["meta"].get("mode") or "").strip()
             if mode:
                 existing.add(mode)
+            # Refresh seeded strategy cards from the current Mega Backtest so an
+            # existing persistent disk cannot keep stale metrics or warnings.
+            if (entry.get("stage") == "library" and mode in DESK_STRATEGIES
+                    and str(full["meta"].get("seeded") or "").strip().lower() in ("true", "yes", "1")):
+                card_id = str(full["meta"].get("id") or entry.get("id") or "")
+                s = get_strategy(mode)
+                if card_id and s is not None:
+                    try:
+                        _write(entry["dir"] / "card.md", _desk_card_md(card_id, mode, s))
+                    except Exception:  # noqa: BLE001 - one bad card must not stop seeding
+                        log.debug("desk card refresh skipped: %s", entry.get("dir"), exc_info=True)
         modes, params = _active_modes()
         winners = _research_winners()
         research = _research_results()

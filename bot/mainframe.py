@@ -492,6 +492,42 @@ def backtest_payload() -> dict[str, Any]:
         out["desk"] = desk.library_cards() or []
     except Exception:  # noqa: BLE001 - the desk must never break the strategy deck
         out["desk"] = []
+    try:
+        from bot.desk_strategies import BEST_PF_MODE, BEST_PF_MODES, TUNED_MODES, get_strategy
+        out["best_pf_mode"] = BEST_PF_MODE
+        out["tuned_count"] = len(TUNED_MODES)
+        rows = []
+        for m in BEST_PF_MODES[:12]:
+            s = get_strategy(m) or {}
+            met = s.get("metrics") or {}
+            tr = s.get("train") or {}
+            te = s.get("test") or {}
+            rows.append({
+                "mode": m, "title": s.get("title") or m, "timeframe": s.get("timeframe") or "",
+                "trades": int(met.get("trades") or 0), "profit_factor": float(met.get("profit_factor") or 0.0),
+                "train_pf": float(tr.get("profit_factor") or 0.0), "test_pf": float(te.get("profit_factor") or 0.0),
+                "win_rate": float(met.get("win_rate") or 0.0),
+            })
+        out["best_pf"] = rows
+    except Exception:  # noqa: BLE001
+        out["best_pf"] = []
+    try:
+        from bot.brain import Brain
+        uid_all = _uid()
+        if uid_all is not None:
+            opts = (Brain.for_store(_ctx["store"]).settings(uid_all).get("allout") or {})
+            tfs = list(opts.get("timeframes") or [])
+            out["allout"] = {
+                "scope": str(opts.get("scope", "all")),
+                "style": str(opts.get("style", "all")),
+                "setups": list(opts.get("setups") or []),
+                "timeframes": tfs,
+                "timeframes_custom": bool(opts.get("timeframes_custom")),
+                "all_strategies": str(opts.get("scope", "all")) in {"all", "strategies"} and str(opts.get("style", "all")) == "all" and not (opts.get("setups") or []),
+                "all_timeframes": bool(opts.get("timeframes_custom")) and len(tfs) >= 10,
+            }
+    except Exception:  # noqa: BLE001
+        out["allout"] = {}
     return out
 
 

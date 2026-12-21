@@ -7,7 +7,9 @@ from typing import Any
 
 import requests
 
-from bot.desk_strategies import DESK_STRATEGY_MODES, LEGACY_MODE_ALIASES, RAPID_MODES, TRADER_LEAD_MODES
+from bot.desk_strategies import (
+    BEST_PF_MODE, DESK_STRATEGY_MODES, LEGACY_MODE_ALIASES, MODE_TIMEFRAMES, RAPID_MODES, TRADER_LEAD_MODES,
+)
 
 log = logging.getLogger("models")
 
@@ -90,14 +92,14 @@ class TradovateCredentials:
 class StrategySettings:
     symbol: str = "MESM6"
     quantity: float = 1.0
-    strategy_mode: str = "ronin_fvg_reclaim"
+    strategy_mode: str = BEST_PF_MODE
     ema_fast_period: int = 5
     ema_slow_period: int = 10
     sma_period: int = 100
     supertrend_atr_period: int = 10
     supertrend_multiplier: float = 1.5
     supertrend_use_wilder: bool = True
-    timeframe_seconds: int = 300          # 5m default (tested bar size)
+    timeframe_seconds: int = MODE_TIMEFRAMES.get(BEST_PF_MODE, 300)  # tested best-PF bar size
     min_risk_percent: float = 1.0
     max_risk_percent: float = 5.0
     max_position_size_multiplier: float = 5.0
@@ -175,12 +177,12 @@ class StrategySettings:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "StrategySettings":
-        raw_strategy_mode = str(raw.get("strategy_mode", "ronin_fvg_reclaim")).lower()
+        raw_strategy_mode = str(raw.get("strategy_mode", BEST_PF_MODE)).lower()
         raw_strategy_mode = LEGACY_MODE_ALIASES.get(raw_strategy_mode, raw_strategy_mode)
         strategy_mode = (
             raw_strategy_mode
             if raw_strategy_mode in SUPPORTED_STRATEGY_MODES
-            else "ronin_fvg_reclaim"
+            else BEST_PF_MODE
         )
         # One-time upgrade of the old generic defaults (stop 10 / target 20 pts,
         # trailing off with lock-in 1, 3-second bars). Keep every custom value.
@@ -219,7 +221,7 @@ class StrategySettings:
                 raw.get("supertrend_use_wilder", True),
                 default=True,
             ),
-            timeframe_seconds=int(raw.get("timeframe_seconds", 300)),
+            timeframe_seconds=int(raw.get("timeframe_seconds", MODE_TIMEFRAMES.get(BEST_PF_MODE, 300))),
             min_risk_percent=float(raw.get("min_risk_percent", 1.0)),
             max_risk_percent=float(raw.get("max_risk_percent", 5.0)),
             max_position_size_multiplier=float(

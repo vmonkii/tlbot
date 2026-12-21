@@ -206,8 +206,9 @@ def test_no_preset_sets_risk_amounts_or_daily_money_limits():
 
 
 def test_old_saved_mode_falls_back_to_winner():
+    from bot.desk_strategies import BEST_PF_MODE
     st = StrategySettings.from_dict({"strategy_mode": "ema_cross_sma_filter"})
-    assert st.strategy_mode == "ronin_fvg_reclaim"
+    assert st.strategy_mode == BEST_PF_MODE
 
 
 def test_range_choch_modes_fire_only_in_ny_killzone():

@@ -45,8 +45,9 @@ from bot.brain import (
     DEFAULT_ALLOUT_SLOTS, DEFAULT_ALLOUT_SYMBOLS, DEFAULT_ALLOUT_TIMEFRAMES, Brain,
 )
 from bot.desk_strategies import (
-    LEGACY_MODE_ALIASES, LIBRARY_MODES, MODE_TIMEFRAMES, RAPID_LEAD_MODES, RAPID_MODES,
-    TOP_VALIDATED_MODES, TRADER_LEAD_MODES, TRADER_MODES, get_strategy,
+    ALL_TIMEFRAMES, BEST_PF_MODE, BEST_PF_MODES, LEGACY_MODE_ALIASES, LIBRARY_MODES,
+    MODE_TIMEFRAMES, RAPID_LEAD_MODES, RAPID_MODES, TOP_VALIDATED_MODES, TRADER_LEAD_MODES,
+    TRADER_MODES, TUNED_MODES, get_strategy,
 )
 from bot.models import SUPPORTED_STRATEGY_MODES
 from bot.brokers import BrokerApiError, create_broker_client, normalize_broker_name
@@ -2360,6 +2361,10 @@ class TelegramTradingBot:
                     InlineKeyboardButton("⏹ Stop", callback_data="menu:stop"),
                 ],
                 [
+                    InlineKeyboardButton("🏆 Best PF auto (tuned)", callback_data="preset:best_pf"),
+                    InlineKeyboardButton("⚡ AllOut · all strategies + all timeframes", callback_data="allout:all"),
+                ],
+                [
                     InlineKeyboardButton("🎯 Strategy & Risk", callback_data="menu:strategy"),
                     InlineKeyboardButton("🧠 Trade Setups", callback_data="menu:setups"),
                 ],
@@ -2385,6 +2390,8 @@ class TelegramTradingBot:
     def _strategy_menu_markup() -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
             [
+                [InlineKeyboardButton(f"🏆 Best PF auto · {STRATEGY_MODE_NAMES.get(BEST_PF_MODE, BEST_PF_MODE)}", callback_data="preset:best_pf")],
+                [InlineKeyboardButton("⚡ AllOut · all strategies + all timeframes + all markets", callback_data="allout:all")],
                 [InlineKeyboardButton("⚡ AllOut · every strategy, every market", callback_data="allout:menu")],
                 [
                     InlineKeyboardButton("🎯 Desk Setups", callback_data="menu:traders"),
@@ -2476,6 +2483,7 @@ class TelegramTradingBot:
     def _presets_menu_markup() -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
             [
+                [InlineKeyboardButton(f"🏆 Best PF auto · {STRATEGY_MODE_NAMES.get(BEST_PF_MODE, BEST_PF_MODE)}", callback_data="preset:best_pf")],
                 [InlineKeyboardButton("🔱 Ronin FVG Sweep Reclaim", callback_data="preset:ronin_fvg_reclaim")],
                 [InlineKeyboardButton("🔱 Ronin Range Sweep CHoCH", callback_data="preset:ronin_range_choch")],
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Fast (5)", callback_data="preset:ronin_range_choch_fast")],
@@ -2492,17 +2500,31 @@ class TelegramTradingBot:
 
     @staticmethod
     def _best_menu_markup() -> InlineKeyboardMarkup:
-        rows = [
+        rows = [[InlineKeyboardButton(
+            f"🏆 Best PF auto · {STRATEGY_MODE_NAMES.get(BEST_PF_MODE, BEST_PF_MODE)}",
+            callback_data="preset:best_pf")]]
+        rows += [
             [InlineKeyboardButton(STRATEGY_MODE_NAMES.get(m, m), callback_data=f"preset:{m}")]
             for m in TOP_VALIDATED_MODES
         ]
-        rows.append([InlineKeyboardButton("⚡ AllOut (includes all 3)", callback_data="allout:menu")])
+        rows.append([InlineKeyboardButton("⚡ AllOut · all strategies + all timeframes", callback_data="allout:all")])
         rows.append([InlineKeyboardButton("⬅️ Back", callback_data="menu:main")])
         return InlineKeyboardMarkup(rows)
 
     @staticmethod
     def _best_menu_text() -> str:
+        _best = get_strategy(BEST_PF_MODE) or {}
+        _bm = _best.get("metrics") or {}
+        _btr = _best.get("train") or {}
+        _bte = _best.get("test") or {}
         lines = [
+            f"🏆 BEST PF AUTO · {STRATEGY_MODE_NAMES.get(BEST_PF_MODE, BEST_PF_MODE)}",
+            f"{int(_bm.get('trades') or 0):,} trades · PF {float(_bm.get('profit_factor') or 0):.2f} · "
+            f"train PF {float(_btr.get('profit_factor') or 0):.2f} · test PF {float(_bte.get('profit_factor') or 0):.2f} · "
+            f"{len(TUNED_MODES)} tuned modes reached 1,000 trades and PF 2.0+.",
+            "The bot defaults to this mode and its tested bar size. Your symbol, account and risk stay yours.",
+            "Tuned on historical data; this is not a guarantee of profit. Use small size or demo first.",
+            "",
             "🏆 FUTURES-ONLY RESEARCH PASS (3) - FRESH EXPANDED RESULTS WEAK",
             "These 3 setups passed the old net-of-fees 60-day futures gate. The fresh expanded Mega Backtest is weak on all 3 (see numbers below). Tap one to apply its preset; risk comes from /risk.",
             "",
@@ -3973,11 +3995,15 @@ class TelegramTradingBot:
             if cmd:
                 if self._manager.status(uid).running:
                     raise ValueError("Use /stop before changing the scanner setup.")
-                if cmd in {"all", "on", "market", "markets", "strategies"} and len(args) == 1:
-                    patch = {"on": True, "scope": "all" if cmd == "on" else cmd}
-                    if cmd in {"all", "on", "strategies"}:
+                if cmd in {"all", "everything", "on", "market", "markets", "strategies", "alltf"} and len(args) == 1:
+                    patch = {"on": True, "scope": "all" if cmd in {"on", "alltf"} else cmd}
+                    if cmd in {"all", "everything", "on", "strategies", "alltf"}:
                         patch.update({"style": "all", "setups": []})     # every setup, no stale picks
-                    notice = "Scanning every setup." if cmd in {"all", "on", "strategies"} else ""
+                    if cmd in {"all", "everything", "alltf"}:
+                        patch.update({"timeframes": list(ALL_TIMEFRAMES), "timeframes_custom": True})
+                        notice = "All strategies + all timeframes + all markets selected."
+                    elif cmd in {"on", "strategies"}:
+                        notice = "Scanning every setup."
                 elif cmd in {"setups", "setup"}:
                     from bot.models import SUPPORTED_STRATEGY_MODES as _M
                     names = sorted(_M)
@@ -3999,16 +4025,20 @@ class TelegramTradingBot:
                 elif cmd == "off" and len(args) == 1:
                     patch = {"on": False}
                 elif cmd in {"tf", "timeframes"}:
-                    items = re.split(r"[ ,]+", " ".join(args[1:]).strip())
-                    times = set()
-                    for item in items:
-                        match = re.fullmatch(r"(\d+)([smhd]?)", item.lower())
-                        if not match:
-                            raise ValueError("Example: /allout tf 5s 15s 1m 5m")
-                        times.add(int(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]])
-                    if not 1 <= len(times) <= 8 or not all(1 <= tf <= 86400 for tf in times):
-                        raise ValueError("Choose 1–8 timeframes between 1s and 1d.")
-                    patch = {"timeframes": sorted(times), "timeframes_custom": True}
+                    items = re.split(r"[ ,]+", " ".join(args[1:]).strip().lower())
+                    if items == ["all"]:
+                        patch = {"timeframes": list(ALL_TIMEFRAMES), "timeframes_custom": True}
+                        notice = "Scanning every supported timeframe (1s to 1d)."
+                    else:
+                        times = set()
+                        for item in items:
+                            match = re.fullmatch(r"(\d+)([smhd]?)", item.lower())
+                            if not match:
+                                raise ValueError("Example: /allout tf all  or  /allout tf 5s 15s 1m 5m")
+                            times.add(int(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]])
+                        if not 1 <= len(times) <= 10 or not all(1 <= tf <= 86400 for tf in times):
+                            raise ValueError("Choose 1–10 timeframes between 1s and 1d, or /allout tf all.")
+                        patch = {"timeframes": sorted(times), "timeframes_custom": True}
                 elif cmd == "symbols" and len(args) > 1:
                     symbols = re.split(r"[ ,]+", " ".join(args[1:]).upper().strip())
                     if symbols == ["ALL"]:
@@ -4086,16 +4116,17 @@ class TelegramTradingBot:
                 "flips the position (buy with the sell stop under it, sell with the buy stop over it) - no take-profit. "
                 "Each market risks its own share; slots limit how many markets can be open at once. "
                 "Your quantity, risk % and daily-loss limit always apply.\n\n"
-                "/allout setups list|all|<name>... · /allout tf 5s 15s 1m · /allout symbols all · /allout rr 1.5 · /allout style all|rapid|classic\n"
+                "/allout setups list|all|<name>... · /allout tf all | 5s 15s 1m · /allout symbols all · /allout rr 1.5 · /allout style all|rapid|classic\n"
                 "/allout trail on|off · /allout slots 3 · "
                 "/allout exec account|paper · /allout levels on · /fees · /brain · /run · /stop")
         if notice:
             text += "\n\n" + _esc(notice)
         exec_now = str(opts.get("exec", "account"))
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("All strategies · all markets", callback_data="allout:all")],
+            [InlineKeyboardButton("✅ All strategies · all timeframes · all markets", callback_data="allout:all")],
             [InlineKeyboardButton("All strategies", callback_data="allout:strategies"),
-             InlineKeyboardButton("All markets", callback_data="allout:markets")],
+             InlineKeyboardButton("All timeframes", callback_data="allout:alltf")],
+            [InlineKeyboardButton("All markets", callback_data="allout:markets")],
             [InlineKeyboardButton("🎯 1 setup · 1 market (current)", callback_data="allout:market")],
             [InlineKeyboardButton(("✅ " if opts.get("trail", True) else "") + "Trailing stop",
                                   callback_data="allout:trailon"),
@@ -5682,6 +5713,8 @@ class TelegramTradingBot:
 
         if data.startswith("preset:"):
             preset_name = data.split(":", 1)[1]
+            if preset_name == "best_pf":
+                preset_name = BEST_PF_MODE
             preset = STRATEGY_PRESETS.get(preset_name)
             if preset is None:
                 await self._send_menu_message(

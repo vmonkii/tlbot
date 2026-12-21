@@ -93,6 +93,16 @@ def prep_desk(d: dict[str, Any]) -> dict[str, Any]:
 
     I["rsi"] = dict(I["rsi"])
     I["rsi"][4] = R._rsi(c, 4)
+    # Extra Bollinger widths for wider tuning (derived from the existing 2-sigma base).
+    try:
+        for _bp in (20, 50):
+            _mid, _up2, _lo2, _w4 = I["bb"][(_bp, 2.0)]
+            _sd = _w4 / 4.0
+            for _s in (0.5, 0.75, 1.0, 1.25, 1.75, 2.25, 2.75):
+                if (_bp, _s) not in I["bb"]:
+                    I["bb"][(_bp, _s)] = (_mid, _mid + _s * _sd, _mid - _s * _sd, 2.0 * _s * _sd)
+    except Exception:  # noqa: BLE001
+        pass
     I["ema"] = dict(I["ema"])
     I["ema"][10] = R._ema(c, 10)
     I["vwap"] = dict(I["vwap"])
@@ -217,6 +227,30 @@ def prep_desk(d: dict[str, Any]) -> dict[str, Any]:
             lo_arr[s:e] = float(np.nanmin(lo[s:e][w]))
         preny[re_min] = (lo_arr, hi_arr)
     I["preny"] = preny
+
+    # Causal entry-filter features (all use only data available at the signal close).
+    atr14 = I["atr"][14]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rel = atr14 / np.maximum(c, 1e-12)
+        med = pd.Series(rel).rolling(120, min_periods=20).median().to_numpy(dtype=np.float64)
+        I["vol_ratio"] = rel / np.maximum(med, 1e-12)
+        ema50 = I["ema"][50]
+        ema200 = I["ema"][200]
+        prev_c = R._shift(c, 1, fill=np.nan)
+        I["trend_spread"] = (ema50 - ema200) / np.maximum(atr14, 1e-12)
+        I["ema_slope"] = (ema50 - R._shift(ema50, 10, fill=np.nan)) / np.maximum(atr14, 1e-12)
+        I["ema_dist"] = (c - ema50) / np.maximum(atr14, 1e-12)
+        I["ret1"] = (c - prev_c) / np.maximum(atr14, 1e-12)
+        I["ret3"] = (c - R._shift(c, 3, fill=np.nan)) / np.maximum(atr14, 1e-12)
+        I["ret5"] = (c - R._shift(c, 5, fill=np.nan)) / np.maximum(atr14, 1e-12)
+        # Bollinger-width regime feature (standard 20/2 band, causal rolling median).
+        try:
+            _bw = I["bb"][(20, 2.0)][3] / np.maximum(atr14, 1e-12)
+            _bwmed = pd.Series(_bw).rolling(120, min_periods=20).median().to_numpy(dtype=np.float64)
+            I["bb_width"] = _bw
+            I["bb_width_ratio"] = _bw / np.maximum(_bwmed, 1e-12)
+        except Exception:  # noqa: BLE001
+            pass
     return I
 
 
@@ -233,10 +267,14 @@ def _day_mask(I: dict[str, Any], day: str) -> np.ndarray:
     wd = I["et_wd"]
     if day == "skip_mon":
         return wd != 0
-    if day == "skip_fri":
-        return wd != 4
+    if day == "skip_tue":
+        return wd != 1
     if day == "skip_wed":
         return wd != 2
+    if day == "skip_thu":
+        return wd != 3
+    if day == "skip_fri":
+        return wd != 4
     return np.ones(len(wd), bool)
 
 
@@ -252,8 +290,89 @@ def _none_stop(n: int) -> np.ndarray:
     return np.full(n, np.nan)
 
 
+def _entry_filters(entry: np.ndarray, side: np.ndarray, I: dict[str, Any],
+                   p: dict[str, Any], ext: np.ndarray | None = None) -> np.ndarray:
+    """Optional causal entry filters. Missing params change nothing."""
+    keep = np.ones(len(entry), bool)
+    if not bool(entry.any()):
+        return keep
+    n = len(entry)
+    sd = np.asarray(side, dtype=float)
+
+    def sym(key: str, vals: np.ndarray, *, mirror: bool = True) -> np.ndarray:
+        v = np.asarray(vals, dtype=float)
+        ok = np.isfinite(v)
+        lo = p.get(key + "_min")
+        hi = p.get(key + "_max")
+        if lo is not None:
+            lo = float(lo)
+            if mirror:
+                ok &= np.where(sd > 0, v >= lo, np.where(sd < 0, v <= -lo, False))
+            else:
+                ok &= v >= lo
+        if hi is not None:
+            hi = float(hi)
+            if mirror:
+                ok &= np.where(sd > 0, v <= hi, np.where(sd < 0, v >= -hi, False))
+            else:
+                ok &= v <= hi
+        return ok
+
+    if any(k in p for k in ("vol_ratio_min", "vol_ratio_max")):
+        keep &= sym("vol_ratio", I.get("vol_ratio", np.full(n, np.nan)), mirror=False)
+    if any(k in p for k in ("trend_spread_min", "trend_spread_max")):
+        keep &= sym("trend_spread", I.get("trend_spread", np.full(n, np.nan)))
+    if any(k in p for k in ("ema_slope_min", "ema_slope_max")):
+        keep &= sym("ema_slope", I.get("ema_slope", np.full(n, np.nan)))
+    for fk in ("ret1", "ret3", "ret5", "ema_dist"):
+        if any(k in p for k in (fk + "_min", fk + "_max")):
+            keep &= sym(fk, I.get(fk, np.full(n, np.nan)), mirror=True)
+    for fk in ("bb_width", "bb_width_ratio"):
+        if any(k in p for k in (fk + "_min", fk + "_max")):
+            keep &= sym(fk, I.get(fk, np.full(n, np.nan)), mirror=False)
+    o_, h_, l_, c_ = I["o"], I["h"], I["l"], I["c"]
+    atr_ = np.maximum(I["atr"][14], 1e-12)
+    if any(k in p for k in ("body_min", "body_max")):
+        body = sd * (c_ - o_) / atr_
+        keep &= sym("body", body)
+    if any(k in p for k in ("bar_close_min", "bar_close_max")):
+        spread = np.maximum(h_ - l_, 1e-12)
+        cpos = np.where(sd > 0, (c_ - l_) / spread, np.where(sd < 0, (h_ - c_) / spread, np.nan))
+        if "bar_close_min" in p:
+            keep &= np.isfinite(cpos) & (cpos >= float(p["bar_close_min"]))
+        if "bar_close_max" in p:
+            keep &= np.isfinite(cpos) & (cpos <= float(p["bar_close_max"]))
+    if any(k in p for k in ("wick_min", "wick_max")):
+        wick = np.where(sd > 0, (np.minimum(o_, c_) - l_) / atr_,
+                        np.where(sd < 0, (h_ - np.maximum(o_, c_)) / atr_, np.nan))
+        if "wick_min" in p:
+            keep &= np.isfinite(wick) & (wick >= float(p["wick_min"]))
+        if "wick_max" in p:
+            keep &= np.isfinite(wick) & (wick <= float(p["wick_max"]))
+    if any(k in p for k in ("rsi_min", "rsi_max")):
+        rsi = I["rsi"][14]
+        if "rsi_min" in p:
+            mn = float(p["rsi_min"])
+            keep &= np.where(sd > 0, rsi >= mn, np.where(sd < 0, rsi <= 100.0 - mn, False))
+        if "rsi_max" in p:
+            mx = float(p["rsi_max"])
+            keep &= np.where(sd > 0, rsi <= mx, np.where(sd < 0, rsi >= 100.0 - mx, False))
+    if ext is not None and any(k in p for k in ("ext_min", "ext_max")):
+        keep &= sym("ext", np.where(sd > 0, ext, np.where(sd < 0, ext, np.nan)), mirror=False)
+    if p.get("et_min_min") is not None:
+        keep &= I["et_min"] >= int(p["et_min_min"])
+    if p.get("et_min_max") is not None:
+        keep &= I["et_min"] <= int(p["et_min_max"])
+    if p.get("weekdays") is not None:
+        wd = p["weekdays"]
+        if isinstance(wd, str):
+            wd = [int(x) for x in wd.split(",") if x.strip() != ""]
+        keep &= np.isin(I["et_wd"], [int(x) for x in wd])
+    return keep
+
+
 # ---------------------------------------------------------------- signals
-def build_signals(fam: str, D: dict[str, Any], I: dict[str, Any], p: dict[str, Any]):
+def _build_signals_raw(fam: str, D: dict[str, Any], I: dict[str, Any], p: dict[str, Any]):
     n = D["n"]
     o, h, lo, c = D["o"], D["h"], D["l"], D["c"]
     atr14 = I["atr"][14]
@@ -283,6 +402,12 @@ def build_signals(fam: str, D: dict[str, Any], I: dict[str, Any], p: dict[str, A
         clash = long_m & short_m
         long_m &= ~clash
         short_m &= ~clash
+        if any(k in p for k in ("ext_min", "ext_max")):
+            ext_arr = np.where(long_m, (c - hi_r) / np.maximum(atr14, 1e-12),
+                               np.where(short_m, (lo_r - c) / np.maximum(atr14, 1e-12), np.nan))
+            keep = _entry_filters(long_m | short_m, np.where(long_m, 1, np.where(short_m, -1, 0)), I, p, ext_arr)
+            long_m &= keep
+            short_m &= keep
         sm = p["stop_mode"]
         if sm == "range":
             stop[long_m] = lo_r[long_m]
@@ -328,11 +453,17 @@ def build_signals(fam: str, D: dict[str, Any], I: dict[str, Any], p: dict[str, A
         clash = long_m & short_m
         long_m &= ~clash
         short_m &= ~clash
+        if any(k in p for k in ("ext_min", "ext_max")):
+            ext_arr = np.where(long_m, (c - fhi) / np.maximum(atr14, 1e-12),
+                               np.where(short_m, (flo - c) / np.maximum(atr14, 1e-12), np.nan))
+            keep = _entry_filters(long_m | short_m, np.where(long_m, 1, np.where(short_m, -1, 0)), I, p, ext_arr)
+            long_m &= keep
+            short_m &= keep
         if p["stop_mode"] == "candle":
             stop[long_m] = flo[long_m]
             stop[short_m] = fhi[short_m]
         else:
-            mult = 1.0
+            mult = float(str(p["stop_mode"]).replace("atr", "") or 1.0)
             stop[long_m] = c[long_m] - mult * atr14[long_m]
             stop[short_m] = c[short_m] + mult * atr14[short_m]
         side[long_m] = 1
@@ -371,6 +502,12 @@ def build_signals(fam: str, D: dict[str, Any], I: dict[str, Any], p: dict[str, A
         clash = long_m & short_m
         long_m &= ~clash
         short_m &= ~clash
+        if any(k in p for k in ("ext_min", "ext_max")):
+            ext_arr = np.where(long_m, (lo_r - lo) / np.maximum(atr14, 1e-12),
+                               np.where(short_m, (h - hi_r) / np.maximum(atr14, 1e-12), np.nan))
+            keep = _entry_filters(long_m | short_m, np.where(long_m, 1, np.where(short_m, -1, 0)), I, p, ext_arr)
+            long_m &= keep
+            short_m &= keep
         sf = float(p["stop_fib"])
         tf = float(p["target_fib"])
         long_ok = np.isfinite(lo_r) & (rng_ > 0)
@@ -396,22 +533,36 @@ def build_signals(fam: str, D: dict[str, Any], I: dict[str, Any], p: dict[str, A
         exit_th = float(p["exit_th"])
         trend = p["trend"]
         trend_l = R._trend_mask(I, trend, True)
+        trend_s = R._trend_mask(I, trend, False)
         day_m = _day_mask(I, p["day"])
         long_m = I["rth"] & (I["et_min"] < 930) & (rsi < th) & trend_l & day_m
+        short_m = np.zeros(n, bool)
+        if p.get("side", "long") == "both":
+            short_m = I["rth"] & (I["et_min"] < 930) & (rsi > 100.0 - th) & trend_s & day_m
         side[long_m] = 1
-        entry = long_m
+        side[short_m] = -1
+        entry = long_m | short_m
         sa = float(p["stop_atr"])
         if sa > 0:
             stop[long_m] = c[long_m] - sa * atr14[long_m]
+            stop[short_m] = c[short_m] + sa * atr14[short_m]
         else:
             risk_arr = np.full(n, np.nan)
-            risk_arr[long_m] = 1.5 * atr14[long_m]
+            risk_arr[entry] = 1.5 * atr14[entry]
         cfg.update({
-            "tp_mode": "none", "exit_long": rsi > exit_th,
+            "tp_mode": "none", "exit_long": rsi > exit_th, "exit_short": rsi < 100.0 - exit_th,
             "time_exit": (I["et_min"] >= 945) | I["eod"],
-            "max_hold": int(p["max_hold"]), "max_trades_day": 0,
+            "max_hold": int(p.get("max_hold", 32)), "max_trades_day": 0,
             "warmup": max(rp + 6, 60, _trend_warmup(trend)),
         })
+        rr_ = p.get("rr")
+        if rr_ is not None and float(rr_) > 0:
+            cfg["tp_mode"] = "rr"
+            cfg["rr"] = float(rr_)
+        tr_atr = float(p.get("trail_atr", 0.0) or 0.0)
+        if tr_atr > 0:
+            cfg["trail_atr"] = tr_atr
+            cfg["trail_after_r"] = float(p.get("trail_after", 1.0) or 0.0)
         return entry, side, stop, tp, risk_arr, cfg
 
     if fam == "vwap_sd2_reversion":
@@ -435,6 +586,10 @@ def build_signals(fam: str, D: dict[str, Any], I: dict[str, Any], p: dict[str, A
         clash = long_m & short_m
         long_m &= ~clash
         short_m &= ~clash
+        if p.get("dev_max") is not None:
+            dmx = float(p["dev_max"])
+            long_m &= z >= -dmx
+            short_m &= z <= dmx
         sa = float(p["stop_atr"])
         stop[long_m] = c[long_m] - sa * atr14[long_m]
         stop[short_m] = c[short_m] + sa * atr14[short_m]
@@ -446,9 +601,9 @@ def build_signals(fam: str, D: dict[str, Any], I: dict[str, Any], p: dict[str, A
             cfg["exit_short"] = c < mean
         else:
             cfg["tp_mode"] = "rr"
-            cfg["rr"] = 1.5 if p["target"] == "rr1.5" else 2.0
+            cfg["rr"] = float(p.get("rr") or (str(p["target"]).replace("rr", "") or 2.0))
         cfg.update({
-            "max_hold": int(p["max_hold"]), "max_trades_day": 0,
+            "max_hold": int(p.get("max_hold", 24)), "max_trades_day": 0,
             "warmup": max(vp + 6, 60),
         })
         return entry, side, stop, tp, risk_arr, cfg
@@ -458,30 +613,65 @@ def build_signals(fam: str, D: dict[str, Any], I: dict[str, Any], p: dict[str, A
         bs = float(p["bb_std"])
         mid, up, lower, _width = I["bb"][(bp, bs)]
         prev_c = R._shift(c, 1, fill=c[0])
-        if p["confirm"] == "close":
+        rsi14 = I["rsi"][14]
+        conf = p["confirm"]
+        if conf == "close":
             buy = c < lower
+            short_buy = c > up
+        elif conf == "rsi":
+            buy = (c < lower) & (rsi14 < 35)
+            short_buy = (c > up) & (rsi14 > 65)
+        elif conf == "engulf":
+            buy = (c < lower) & (c > o) & (c > prev_c)
+            short_buy = (c > up) & (c < o) & (c < prev_c)
         else:
             buy = (lo < lower) & (c > prev_c)
+            short_buy = (h > up) & (c < prev_c)
         trend = p["trend"]
         trend_l = R._trend_mask(I, trend, True)
+        trend_s = R._trend_mask(I, trend, False)
         sess = _session_mask(I, p["session"])
         dm = _day_mask(I, p["day"])
-        long_m = buy & trend_l & sess & dm
+        side_mode = p.get("side", "long")
+        if side_mode in ("both", "short"):
+            short_m = short_buy & trend_s & sess & dm
+        else:
+            short_m = np.zeros(n, bool)
+        if side_mode == "short":
+            long_m = np.zeros(n, bool)
+        else:
+            long_m = buy & trend_l & sess & dm
+        if any(k in p for k in ("ext_min", "ext_max")):
+            ext_arr = np.where(long_m, (lower - c) / np.maximum(atr14, 1e-12),
+                               np.where(short_m, (c - up) / np.maximum(atr14, 1e-12), np.nan))
+            keep = _entry_filters(long_m | short_m, np.where(long_m, 1, np.where(short_m, -1, 0)), I, p, ext_arr)
+            long_m &= keep
+            short_m &= keep
         side[long_m] = 1
-        entry = long_m
+        side[short_m] = -1
+        entry = long_m | short_m
         sa = float(p["stop_atr"])
         if sa > 0:
             stop[long_m] = c[long_m] - sa * atr14[long_m]
+            stop[short_m] = c[short_m] + sa * atr14[short_m]
         else:
             risk_arr = np.full(n, np.nan)
-            risk_arr[long_m] = 2.0 * atr14[long_m]
+            risk_arr[entry] = 2.0 * atr14[entry]
         if p["exit"] == "mid":
             cfg["exit_long"] = c > mid
+            cfg["exit_short"] = c < mid
+        elif p["exit"] == "opposite":
+            cfg["exit_long"] = c > up
+            cfg["exit_short"] = c < lower
         else:
             cfg["tp_mode"] = "rr"
-            cfg["rr"] = 1.5 if p["exit"] == "rr1.5" else 2.0
+            cfg["rr"] = float(p.get("rr") or (str(p["exit"]).replace("rr", "") or 2.0))
+        tr_atr = float(p.get("trail_atr", 0.0) or 0.0)
+        if tr_atr > 0:
+            cfg["trail_atr"] = tr_atr
+            cfg["trail_after_r"] = float(p.get("trail_after", 1.0) or 0.0)
         cfg.update({
-            "max_hold": int(p["max_hold"]), "max_trades_day": 0,
+            "max_hold": int(p.get("max_hold", 48)), "max_trades_day": 0,
             "warmup": max(bp + 6, 60, _trend_warmup(trend)),
         })
         return entry, side, stop, tp, risk_arr, cfg
@@ -514,10 +704,12 @@ def build_signals(fam: str, D: dict[str, Any], I: dict[str, Any], p: dict[str, A
         entry = long_m | short_m
         if p["target"] != "none":
             cfg["tp_mode"] = "rr"
-            cfg["rr"] = 2.0 if p["target"] == "2R" else 3.0
+            tgt_s = str(p["target"]).upper().replace("R", "")
+            cfg["rr"] = float(p.get("rr") or (tgt_s if tgt_s else 3.0))
         cfg.update({
-            "max_hold": int(p["max_hold"]), "max_trades_day": 0,
-            "trail_atr": float(p["trail_atr"]), "trail_after_r": float(p["trail_after"]),
+            "max_hold": int(p.get("max_hold", 96)), "max_trades_day": 0,
+            "trail_atr": float(p.get("trail_atr", 0.0)),
+            "trail_after_r": float(p.get("trail_after", 0.0)),
             "warmup": 210,
         })
         return entry, side, stop, tp, risk_arr, cfg
@@ -548,17 +740,46 @@ def build_signals(fam: str, D: dict[str, Any], I: dict[str, Any], p: dict[str, A
         side[long_m] = 1
         side[short_m] = -1
         entry = long_m | short_m
+        if any(k in p for k in ("ext_min", "ext_max")):
+            ext_arr = np.where(long_m, (c - hi_n) / np.maximum(atr14, 1e-12),
+                               np.where(short_m, (lo_n - c) / np.maximum(atr14, 1e-12), np.nan))
+            keep = _entry_filters(entry, side, I, p, ext_arr)
+            long_m &= keep
+            short_m &= keep
+            entry = long_m | short_m
+            side = np.where(entry, side, 0).astype(np.int8)
         cfg["exit_long"] = c < lo_m
         cfg["exit_short"] = c > hi_m
+        if float(p.get("rr", 0.0) or 0.0) > 0:
+            cfg["tp_mode"] = "rr"
+            cfg["rr"] = float(p["rr"])
         if p["eod"]:
             cfg["time_exit"] = I["eod"]
         cfg.update({
-            "max_hold": int(p["max_hold"]), "max_trades_day": 0,
+            "max_hold": int(p.get("max_hold", 96)), "max_trades_day": 0,
             "warmup": max(n_, mn, 60) + 2 + _trend_warmup(trend),
         })
         return entry, side, stop, tp, risk_arr, cfg
 
     raise ValueError(f"unknown family {fam}")
+
+
+def build_signals(fam: str, D: dict[str, Any], I: dict[str, Any], p: dict[str, Any]):
+    """Raw strategy signals plus optional causal generic entry filters."""
+    entry, side, stop, tp, risk_arr, cfg = _build_signals_raw(fam, D, I, p)
+    if any(k in p for k in ("vol_ratio_min", "vol_ratio_max", "trend_spread_min",
+                            "trend_spread_max", "ema_slope_min", "ema_slope_max",
+                            "ret1_min", "ret1_max", "ret3_min", "ret3_max",
+                            "ret5_min", "ret5_max", "ema_dist_min", "ema_dist_max",
+                            "bb_width_min", "bb_width_max", "bb_width_ratio_min", "bb_width_ratio_max",
+                            "body_min", "body_max", "bar_close_min", "bar_close_max",
+                            "wick_min", "wick_max",
+                            "rsi_min", "rsi_max", "et_min_min", "et_min_max", "weekdays")):
+        keep = _entry_filters(entry, side, I, p)
+        if not keep.all():
+            entry = entry & keep
+            side = np.where(entry, side, 0).astype(np.int8)
+    return entry, side, stop, tp, risk_arr, cfg
 
 
 # ---------------------------------------------------------------- simulation
@@ -580,6 +801,7 @@ def simulate_variant(
     max_hold = int(cfg.get("max_hold", 120))
     trail_atr = float(cfg.get("trail_atr", 0.0) or 0.0)
     trail_after = float(cfg.get("trail_after_r", 1.0) or 0.0)
+    be_at = float(cfg.get("be_at_r", 0.0) or 0.0)
     tp_mode = cfg.get("tp_mode", "none")
     rr = float(cfg.get("rr", 0.0) or 0.0)
     time_exit = cfg.get("time_exit")
@@ -648,7 +870,7 @@ def simulate_variant(
         exit_price = float(c[end])
         reason = "time"
 
-        if trail_atr > 0:
+        if trail_atr > 0 or be_at > 0:
             sl_cur = sl0 if has_stop else math.nan
             stop_on = has_stop
             best_px = e
@@ -692,29 +914,39 @@ def simulate_variant(
                 if s > 0:
                     if h[j] > best_px:
                         best_px = float(h[j])
-                    if not active and best_px >= e + trail_after * rk:
-                        active = True
-                    if active:
-                        cand = best_px - trail_atr * atr_v
-                        if stop_on:
-                            if cand > sl_cur:
-                                sl_cur = cand
-                        else:
-                            sl_cur = cand
+                    if be_at > 0 and best_px >= e + be_at * rk:
+                        if not stop_on or sl_cur < e:
+                            sl_cur = e
                             stop_on = True
+                    if trail_atr > 0:
+                        if not active and best_px >= e + trail_after * rk:
+                            active = True
+                        if active:
+                            cand = best_px - trail_atr * atr_v
+                            if stop_on:
+                                if cand > sl_cur:
+                                    sl_cur = cand
+                            else:
+                                sl_cur = cand
+                                stop_on = True
                 else:
                     if lo[j] < best_px:
                         best_px = float(lo[j])
-                    if not active and best_px <= e - trail_after * rk:
-                        active = True
-                    if active:
-                        cand = best_px + trail_atr * atr_v
-                        if stop_on:
-                            if cand < sl_cur:
-                                sl_cur = cand
-                        else:
-                            sl_cur = cand
+                    if be_at > 0 and best_px <= e - be_at * rk:
+                        if not stop_on or sl_cur > e:
+                            sl_cur = e
                             stop_on = True
+                    if trail_atr > 0:
+                        if not active and best_px <= e - trail_after * rk:
+                            active = True
+                        if active:
+                            cand = best_px + trail_atr * atr_v
+                            if stop_on:
+                                if cand < sl_cur:
+                                    sl_cur = cand
+                            else:
+                                sl_cur = cand
+                                stop_on = True
             if not hit:
                 exit_price = float(c[end])
                 exit_j = end

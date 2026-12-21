@@ -40,6 +40,14 @@ DESK_OUT = ROOT / "data" / "mega_backtest_desk.json"
 TRADER_OUT = ROOT / "data" / "mega_backtest_trader.json"
 SPECIAL_OUT = ROOT / "data" / "mega_backtest_special.json"
 MERGED_OUT = ROOT / "data" / "mega_backtest_results.json"
+# 2026-12-21 tuned search results (1,000 trades, PF >= 2) override the older
+# fixed-parameter reruns for the modes they cover. Uncovered modes keep the
+# honest older Mega Backtest numbers; nothing is invented.
+TUNED_FILES = [
+    ROOT / "data" / "tune_desk_a.json",
+    ROOT / "data" / "tune_desk_b.json",
+    ROOT / "data" / "tune_desk_cd.json",
+]
 DESK_STATE = Path("/tmp/mega_desk_state.json")
 
 METHOD = (
@@ -79,10 +87,32 @@ def merge_results() -> tuple[dict[str, Any], list[str]]:
         for mode, result in (data.get("modes") or {}).items():
             if mode in expected and isinstance(result, dict) and int(result.get("trades") or 0) > 0:
                 modes[mode] = result
+    tuned: list[str] = []
+    for path in TUNED_FILES:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            print(f"merge: skip unreadable tuned file {path.name}: {exc}", flush=True)
+            continue
+        for mode, result in (data.get("modes") or {}).items():
+            if mode in expected and isinstance(result, dict) and int(result.get("trades") or 0) > 0:
+                tuned_result = dict(result)
+                tuned_result["tuned"] = True
+                tuned_result["tuned_group"] = data.get("group") or path.stem
+                tuned_result["tuned_generated_at"] = data.get("generated_at") or ""
+                tuned_result["note"] = (
+                    (tuned_result.get("note") or "")
+                    + " 2026-12-21 tuned search result (net of fees, 70/30 train/test)."
+                ).strip()
+                modes[mode] = tuned_result
+                tuned.append(mode)
     out = {
         "generated_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
         "target_trades": 1000,
         "method": METHOD,
+        "tuned_modes": sorted(set(tuned)),
         "modes": {m: modes[m] for m in expected if m in modes},
     }
     tmp = MERGED_OUT.with_suffix(".json.tmp")

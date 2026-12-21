@@ -97,7 +97,7 @@ def test_promoted_research_cards_are_live_with_weak_warnings():
     expected_tf = {
         "pre_ny_range_fade": 300, "rsi2_15m_pullback": 900,
         "vwap_sd2_reversion": 300, "donchian20_trail": 900,
-        "supertrend_ema200": 3600, "ath_friday_range_monday_short": 300,
+        "supertrend_ema200": 3600, "ath_friday_range_monday_short": 86400,
         "crypto_evening_drift": 3600, "last_half_hour": 300,
     }
     for mode, tf in expected_tf.items():

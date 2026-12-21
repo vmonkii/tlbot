@@ -1197,6 +1197,9 @@ function renderStrategies(){
     if (BT && BT.generated_at) bits.push('generated ' + String(BT.generated_at).slice(0, 19) + ' UTC');
     const dkCount = (BT && Array.isArray(BT.desk)) ? BT.desk.length : ((DK && DK.counts && DK.counts.library) || 0);
     if (dkCount) bits.push(dkCount + ' desk library');
+    if (BT && BT.tuned_count) bits.push(BT.tuned_count + ' tuned PF 2+ modes');
+    if (BT && BT.best_pf_mode) bits.push('best PF default: ' + String(BT.best_pf_mode).replace(/_/g, ' '));
+    if (BT && BT.allout && BT.allout.all_strategies && BT.allout.all_timeframes) bits.push('AllOut: all strategies + all timeframes');
     bits.push('net of fees · train/test split');
     meta.textContent = bits.join(' · ');
   }
@@ -1209,11 +1212,19 @@ function renderStrategies(){
     return Object.assign({}, w, d && d.card_id ? {desk_card_id: d.card_id} : {});
   });
   const mergedNames = new Set(merged.map(w => String(w.name || '').toLowerCase()));
+  if (BT && BT.best_pf_mode) {
+    const bestRow = deskLib.find(d => d && String(d.name || '').toLowerCase() === String(BT.best_pf_mode).toLowerCase());
+    if (bestRow && !mergedNames.has(String(bestRow.name).toLowerCase())) {
+      merged.unshift(Object.assign({}, bestRow, {tuned: true}));
+      mergedNames.add(String(bestRow.name).toLowerCase());
+    }
+  }
   deskLib.forEach(d => {
     if (d && d.name && !mergedNames.has(String(d.name).toLowerCase())) {
       merged.push(Object.assign({}, d, {rank: merged.length + 1}));
     }
   });
+  merged.forEach((w, i) => { if (!w.rank) w.rank = i + 1; });
   if (winEl) {
     if (!merged.length) {
       winEl.innerHTML = '<div class="card"><div class="empty">Backtest research is not ready yet. The five Code of Honor winners will appear here.</div></div>';
