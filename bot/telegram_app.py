@@ -4051,6 +4051,13 @@ class TelegramTradingBot:
                     patch = {"exec": target}
                     notice = ("AllOut will fire real orders on the active account." if target == "account"
                               else "AllOut will only simulate: no orders are sent.")
+                elif cmd in {"minpf", "min_pf", "pf"} and len(args) == 2:
+                    val = float(args[1])
+                    if not (0 <= val <= 10):
+                        raise ValueError("Min PF must be between 0 and 10 (0 = keep all).")
+                    patch = {"min_pf": val}
+                    notice = ("Keeping every setup." if val <= 0
+                              else f"Only firing setups with Mega Backtest PF >= {val:g}.")
                 elif cmd == "rr" and len(args) == 2 and 1 <= float(args[1]) <= 10:
                     patch = {"min_rr": float(args[1])}
                 elif cmd == "style" and len(args) == 2 and args[1].lower() in {"rapid", "classic", "all"}:
@@ -4105,6 +4112,7 @@ class TelegramTradingBot:
         text = (f"<b>⚡ AllOut</b> · {'Armed' if opts.get('on') else 'Off'}\n"
                 f"🎯 Fires on: {target}\n"
                 f"Scope: {_esc(opts.get('scope'))} | Style: {_esc(opts.get('style', 'all'))} | R:R ≥ {opts['min_rr']:g} after costs\n"
+                f"Min PF: {float(opts.get('min_pf', 0.0) or 0.0):g} (0 = keep all setups)\n"
                 f"Trailing stop: {'on (rides behind price)' if opts.get('trail', True) else 'off (fixed at entry)'}"
                 f" | Slots: {opts.get('slots', DEFAULT_ALLOUT_SLOTS)}\n"
                 f"Timeframes: {_esc(tfs_text)}\nSymbols: {_esc(symbols)}\n"
@@ -4116,7 +4124,7 @@ class TelegramTradingBot:
                 "flips the position (buy with the sell stop under it, sell with the buy stop over it) - no take-profit. "
                 "Each market risks its own share; slots limit how many markets can be open at once. "
                 "Your quantity, risk % and daily-loss limit always apply.\n\n"
-                "/allout setups list|all|<name>... · /allout tf all | 5s 15s 1m · /allout symbols all · /allout rr 1.5 · /allout style all|rapid|classic\n"
+                "/allout setups list|all|<name>... · /allout tf all | 5s 15s 1m · /allout symbols all · /allout rr 1.5 · /allout minpf 1 · /allout style all|rapid|classic\n"
                 "/allout trail on|off · /allout slots 3 · "
                 "/allout exec account|paper · /allout levels on · /fees · /brain · /run · /stop")
         if notice:

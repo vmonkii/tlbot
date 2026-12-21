@@ -84,7 +84,7 @@ DEFAULT_ALLOUT_SYMBOLS: list[str] = [
 # the rapid ORB. AllOut also maps every mode to its own bar size internally.
 DEFAULT_ALLOUT_TIMEFRAMES: list[int] = [60, 300, 900]
 DEFAULT_ALLOUT_SLOTS: int = 10
-ALLOUT_DEFAULTS_VERSION: int = 2
+ALLOUT_DEFAULTS_VERSION: int = 3
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "adapt": True,                 # risk scaling + session skipping + benching (data-gated)
@@ -107,6 +107,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "levels_error": "",
     "allout": {
         "min_rr": 1.5,
+        "min_pf": 0.0,
         "paper_balance": 10000.0,
         "on": True,                # armed by default: load an account and press Run
         "style": "all",            # all = every setup except always-in flip | rapid = flip + fast setups | classic = every strategy

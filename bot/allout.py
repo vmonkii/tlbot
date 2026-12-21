@@ -361,6 +361,7 @@ class AllOutScanner:
         self.style = str(settings.get('style', 'all')).lower()
         if self.style not in STYLES:
             self.style = 'all'
+        self.min_pf = float(settings.get('min_pf', 0.0) or 0.0)
         picks = tuple(dict.fromkeys(
             LEGACY_MODE_ALIASES.get(m, m) for m in (settings.get('setups') or [])
             if LEGACY_MODE_ALIASES.get(m, m) in SUPPORTED_STRATEGY_MODES))
@@ -375,6 +376,26 @@ class AllOutScanner:
                 self.modes = MODES
         else:
             self.modes = (config.strategy.strategy_mode,)
+        # Min profit-factor filter: drop setups whose honest Mega Backtest PF is
+        # below the user's threshold (0 = keep everything). Setups with no known
+        # PF (Code of Honor / rapid) are always kept.
+        if self.min_pf and self.min_pf > 0:
+            try:
+                from bot.desk_strategies import get_strategy as _gs
+                def _pf(m: str):
+                    info = _gs(m)
+                    if not info:
+                        return None
+                    try:
+                        return float((info.get('metrics') or {}).get('profit_factor'))
+                    except (TypeError, ValueError):
+                        return None
+                filtered = tuple(m for m in self.modes
+                                 if (_pf(m) is None) or (_pf(m) >= self.min_pf))
+                if filtered:
+                    self.modes = filtered
+            except Exception:  # noqa: BLE001 - never break scanning on a filter error
+                pass
         self.flip_enabled = any(m in ALWAYS_IN_MODES for m in self.modes)
         self.setups = 0               # setups seen on the last scan pass
         self._seeded: set[str] = set()
