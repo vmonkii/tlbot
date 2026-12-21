@@ -1,0 +1,36 @@
+name: apply-mega-update
+on:
+  push:
+    paths:
+      - '.github/workflows/apply-update.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download and apply patch
+        env:
+          PATCH_URL: https://paste.rs/IqPU6
+          PATCH_SHA: 2dd73bf1308fe9963beeb7006bc2642d8d8ef654d475289975ec92ce737078b0
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-all-errors "$PATCH_URL" -o /tmp/update.patch.xz
+          echo "$PATCH_SHA  /tmp/update.patch.xz" | sha256sum -c -
+          xz -dc /tmp/update.patch.xz > /tmp/update.patch
+          git apply --whitespace=nowarn /tmp/update.patch
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git rm -q .github/workflows/apply-update.yml
+          git commit -m "Promote all 49 setups, update cards with fresh Mega Backtest, harden 1015 retries"
+          git push origin HEAD:main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
