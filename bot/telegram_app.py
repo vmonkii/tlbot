@@ -229,13 +229,13 @@ STRATEGY_MODE_NAMES = {
     "orderflow_delta_divergence": "🌊 Delta Divergence (est. 52-60%)",
     "orderflow_stacked_imbalance": "📶 Stacked Imbalance (est. 45-55%)",
     "confluence_master": "👑 Confluence Master (est. 62-72%, fewer trades)",
-    # rapid setups (research_rapid.py): only PF >= 1.0 setups kept, on the bar size
-    # the live preset runs; every label states that it is below the 2.5 gate
-    "rapid_orb_ny": "⚠️ Rapid NY ORB 15m · PF 2.00 < 2.5 gate (109 trades)",
-    "rapid_vwap_reversion": "⚠️ Rapid VWAP Z-Fade 5m · PF 1.21 < 2.5 gate (368 trades)",
-    "rapid_fx_vwap_fade": "⚠️ Rapid FX VWAP Fade 5m · PF 2.23 < 2.5 gate (348 trades)",
-    "rapid_rsi2_scalp": "⚠️ Rapid RSI(2) Scalp 5m · PF 1.11 < 2.5 gate (164 trades)",
-    "rapid_zscore_scalp": "⚠️ Rapid Z-Score Scalp 5m · PF 1.17 < 2.5 gate (341 trades)",
+    # rapid setups (research_rapid.py): live library strategies (experimental) on
+    # the bar size the preset runs; honest labels flag the weak PF.
+    "rapid_orb_ny": "⚡ Rapid NY ORB 15m · PF 0.83 (weak edge, 1,000 trades)",
+    "rapid_vwap_reversion": "⚡ Rapid VWAP Z-Fade 5m · PF 0.44 (weak edge, 1,000 trades)",
+    "rapid_fx_vwap_fade": "⚡ Rapid FX VWAP Fade 5m · PF 1.25 (weak edge, 1,000 trades)",
+    "rapid_rsi2_scalp": "⚡ Rapid RSI(2) Scalp 5m · PF 0.19 (weak edge, 1,000 trades)",
+    "rapid_zscore_scalp": "⚡ Rapid Z-Score Scalp 5m · PF 0.28 (weak edge, 1,000 trades)",
 }
 STRATEGY_MODE_ALIASES.update({
     "rapid_orb": "rapid_orb_ny", "rapid_orb_ny": "rapid_orb_ny", "ny_orb": "rapid_orb_ny",
@@ -749,6 +749,16 @@ _DESK_PRESET_CONFIG: dict[str, dict[str, float | int | str]] = {
     "ema50_cross_trend": {"timeframe_seconds": 15},
     "ny_range_failed_break": {"timeframe_seconds": 15, "asset_class": "indices"},
     "imbalance_retracement": {"timeframe_seconds": 15, "asset_class": "indices", "max_trades_per_day": 1},
+    # promoted research-only setups now live as selectable library modes;
+    # MODE_TIMEFRAMES sets the tested bar size for each one below.
+    "pre_ny_range_fade": {"timeframe_seconds": 300, "max_trades_per_day": 1},
+    "rsi2_15m_pullback": {"timeframe_seconds": 900, "max_trades_per_day": 1},
+    "vwap_sd2_reversion": {"timeframe_seconds": 300, "max_trades_per_day": 1},
+    "donchian20_trail": {"timeframe_seconds": 900, "max_trades_per_day": 1},
+    "supertrend_ema200": {"timeframe_seconds": 3600, "max_trades_per_day": 1},
+    "ath_friday_range_monday_short": {"timeframe_seconds": 300, "max_trades_per_day": 1},
+    "crypto_evening_drift": {"timeframe_seconds": 3600, "max_trades_per_day": 1},
+    "last_half_hour": {"timeframe_seconds": 300, "max_trades_per_day": 1},
     # rapid setups (research_rapid.py, 2026-12-18): only PF >= 1 setups kept; every
     # preset runs the same bar size as its research (300s = 5m, 900s = 15m for ORB).
     # Risk still comes from /risk.
@@ -1047,6 +1057,14 @@ _DESK_MODE_NAMES = {
     "ath_morning_range_both": "🌅 Morning Range Breakout (Both)",
     "chandelier_trend": "🕯 EMA Cross + Chandelier ATR Trail",
     "ath_internal_bar_strength": "🌙 Internal Bar Strength: Weak Close",
+    "pre_ny_range_fade": "🌙 Pre-NY Range Fade (US100 5m)",
+    "rsi2_15m_pullback": "📉 RSI(2) 15m Pullback",
+    "vwap_sd2_reversion": "📍 VWAP SD2 Reversion (Long)",
+    "donchian20_trail": "🚀 Donchian 55 Breakout + Channel Exit",
+    "supertrend_ema200": "📈 Supertrend + EMA200 (1h)",
+    "ath_friday_range_monday_short": "📅 Friday Range Monday Short",
+    "crypto_evening_drift": "🌆 Crypto Evening Drift (1h)",
+    "last_half_hour": "🕒 Last-Half-Hour Momentum",
     "open_ten_sweep_reclaim": "⏰ 10:00 ET Open Sweep & Reclaim",
     "ny_rejection_wick_block": "🕯 NY Morning Rejection Wick Block",
     "zone_supply_demand_tap": "📦 Supply & Demand Zone Tap",
@@ -1091,6 +1109,12 @@ STRATEGY_MODE_ALIASES.update({
     "high_pullback": "high_pullback_continuation", "ici": "impulse_correction_breakout",
     "trendline_break": "three_touch_trendline_break", "ema50_trend": "ema50_cross_trend",
     "range_reversion": "ny_range_failed_break", "imbalance_retrace": "imbalance_retracement",
+    "pre_ny_fade": "pre_ny_range_fade", "pre_ny": "pre_ny_range_fade",
+    "rsi2_pullback": "rsi2_15m_pullback", "vwap_sd2": "vwap_sd2_reversion",
+    "donchian20": "donchian20_trail", "donchian_trail": "donchian20_trail",
+    "supertrend200": "supertrend_ema200", "supertrend_ema": "supertrend_ema200",
+    "friday_range": "ath_friday_range_monday_short", "monday_short": "ath_friday_range_monday_short",
+    "evening_drift": "crypto_evening_drift", "last_30": "last_half_hour",
     "orb_retest": "orb_retest_5m", "orb_retest_5m": "orb_retest_5m",
     "orb_momentum": "orb_retest_momentum_5m", "orb_retest_momentum": "orb_retest_momentum_5m",
     "orb_retest_momentum_5m": "orb_retest_momentum_5m",
@@ -2340,7 +2364,7 @@ class TelegramTradingBot:
                     InlineKeyboardButton("🧠 Trade Setups", callback_data="menu:setups"),
                 ],
                 [
-                    InlineKeyboardButton("🏆 Best Validated", callback_data="menu:best"),
+                    InlineKeyboardButton("🏆 Futures-Only Pass (3)", callback_data="menu:best"),
                     InlineKeyboardButton("⚡ Rapid Setups", callback_data="menu:rapid"),
                 ],
                 [
@@ -2457,10 +2481,10 @@ class TelegramTradingBot:
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Fast (5)", callback_data="preset:ronin_range_choch_fast")],
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Slow (13)", callback_data="preset:ronin_range_choch_slow")],
                 [InlineKeyboardButton("🔱 Ronin CHoCH · Tight (0 buffer)", callback_data="preset:ronin_range_choch_tight")],
-                [InlineKeyboardButton("🏆 Best Validated (3)", callback_data="menu:best")],
+                [InlineKeyboardButton("🏆 Futures-Only Pass (3)", callback_data="menu:best")],
                 [InlineKeyboardButton(f"🎯 Desk Setups ({len(TRADER_MODES)})", callback_data="menu:traders")],
                 [InlineKeyboardButton(f"📚 Public Library ({len(LIBRARY_MODES)} modes)", callback_data="menu:library")],
-                [InlineKeyboardButton("⚡ Rapid Setups (5, 5m/15m, below 2.5 gate)", callback_data="menu:rapid")],
+                [InlineKeyboardButton("⚡ Rapid Setups (5 live modes, 5m/15m, weak edge)", callback_data="menu:rapid")],
                 [InlineKeyboardButton("🧠 More: Premium Setups", callback_data="menu:setups")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")],
             ]
@@ -2479,8 +2503,8 @@ class TelegramTradingBot:
     @staticmethod
     def _best_menu_text() -> str:
         lines = [
-            "🏆 BEST VALIDATED SETUPS (3)",
-            "These are the setups that passed the honest net-of-fees futures research gate. Tap one to apply its preset; risk comes from /risk.",
+            "🏆 FUTURES-ONLY RESEARCH PASS (3) - FRESH EXPANDED RESULTS WEAK",
+            "These 3 setups passed the old net-of-fees 60-day futures gate. The fresh expanded Mega Backtest is weak on all 3 (see numbers below). Tap one to apply its preset; risk comes from /risk.",
             "",
             "Tested markets: index, metal, energy and US futures proxies. FX and crypto are skipped by these modes.",
             "",
@@ -2498,6 +2522,7 @@ class TelegramTradingBot:
             )
         lines += [
             "",
+            "⚠️ Fresh Mega Backtest (expanded 35-market cache, net of fees, 70/30 train/test): none of the three reached 1,000 trades; expanded-universe PF is 0.96, 1.10 and 1.71. Their futures-only subset (~70 days) still holds PF 2.72, 7.59 and 3.85 on only 77, 48 and 79 trades.",
             "⚠️ Honest limits: only 60 days of 5m/15m futures data, results were selected in-sample, samples are small, and a multi-year 1h analogue failed. Live ticks, fees and partial fills can differ. Not a guarantee of profit; demo first and use small size.",
         ]
         return "\n".join(lines)
@@ -2529,22 +2554,32 @@ class TelegramTradingBot:
 
     @staticmethod
     def _traders_menu_text() -> str:
-        passed = [STRATEGY_MODE_NAMES.get(m, m) for m in TRADER_MODES if m not in TRADER_LEAD_MODES]
-        leads = [STRATEGY_MODE_NAMES.get(m, m) for m in TRADER_LEAD_MODES]
-        return (
-            f"🎯 Desk Setups ({len(TRADER_MODES)})\n"
+        passed = [STRATEGY_MODE_NAMES.get(m, m) for m in TRADER_MODES]
+        text = (
+            f"🎯 Desk Setups ({len(TRADER_MODES)} live strategies)\n"
             "Tap a model to apply its preset. The preset sets setup, entry, stop and target only. "
             "You set the risk amount with /risk.\n\n"
-            "✅ Passed tlbot backtest:\n• " + "\n• ".join(passed) + "\n\n"
-            "⚠️ Research leads (rules complete, backtest failed; use small size):\n• " + "\n• ".join(leads)
+            "✅ Live strategies:\n• " + "\n• ".join(passed)
         )
+        if TRADER_LEAD_MODES:
+            leads = [STRATEGY_MODE_NAMES.get(m, m) for m in TRADER_LEAD_MODES]
+            text += (
+                "\n\n⚠️ Weak backtests (experimental; use small size):\n• "
+                + "\n• ".join(leads)
+            )
+        else:
+            text += ("\n\n⚠️ Backtest strength differs by strategy: check each card warning. "
+                     "Weak or failed backtests are live experimental strategies - use small size.")
+        return text
 
     @staticmethod
     def _library_menu_text() -> str:
         return (
             f"📚 Public Strategy Library ({len(LIBRARY_MODES)} live modes)\n"
             "Each mode comes from a public strategy and was backtested on tlbot cached data. "
-            "The preset sets setup, entry, stop and target only. You set risk with /risk.\n\n"
+            "Previously research-only setups are included as live experimental strategies; "
+            "check each card warning. The preset sets setup, entry, stop and target only. "
+            "You set risk with /risk.\n\n"
             "Tap a mode to apply. Desk setups are also under 🎯 Desk Setups."
         )
 
@@ -2566,17 +2601,18 @@ class TelegramTradingBot:
     @staticmethod
     def _rapid_menu_text() -> str:
         lines = [
-            "⚡ RAPID SETUPS (5 kept · all below the 2.5 gate)",
+            "⚡ RAPID SETUPS (5 live strategies · weak backtests)",
             "Tap a setup to apply its preset. The preset sets setup, entry, stop and target only. "
             "You set the risk amount with /risk.",
             "",
-            "Setups with PF below 1.0 were removed. Only positive-PF setups are listed. "
-            "None of the 5 passed the PF 2.5 / 500+ trade gate with train AND test PF >= 2.0.",
+            "All 5 are live library strategies (experimental). Fresh Mega Backtest (expanded 35-market "
+            "cache, net of fees): 4 of 5 lose money after fees, and none passed the PF 2.5 / 500+ trade "
+            "gate with train AND test PF >= 2.0. Use tiny size or skip.",
             "Every preset runs the same bar size as the research: 5m for ES/NQ/GC/CL and "
             "EURUSD/GBPUSD, 15m for the NY Open ORB.",
             "",
-            "⚠️ All 5 are research leads below the 2.5 gate. Use small size.",
-            "Live-timeframe sweep numbers (real data, net of fees, 70/30 train/test):",
+            "⚠️ All 5 are below the 2.5 gate: weak backtest, experimental. Use small size.",
+            "Fresh Mega Backtest numbers (expanded universe, net of fees, 70/30 train/test):",
         ]
         for m in RAPID_MODES:
             info = get_strategy(m) or {}
@@ -2588,7 +2624,7 @@ class TelegramTradingBot:
             tf = info.get("timeframe") or ""
             title = info.get("title") or STRATEGY_MODE_NAMES.get(m, m)
             lines.append(
-                f"• {title} — live {tf} bars, PF {pf:.2f}, {n} trades "
+                f"• {title} — live {tf} bars, PF {pf:.2f}, {n:,} trades "
                 f"(train {float(tr.get('profit_factor') or 0.0):.2f}, "
                 f"test {float(te.get('profit_factor') or 0.0):.2f}) — below 2.5 gate"
             )
@@ -2602,17 +2638,25 @@ class TelegramTradingBot:
                 info = get_strategy(mode) or {}
                 tf = info.get("timeframe") or "tested"
                 return (
-                    f"\n\n⚠️ Below the PF 2.5 gate: rapid research lead, not a validated edge. "
+                    f"\n\n⚠️ Below the PF 2.5 gate: live strategy with a weak backtest. "
                     f"The research and this preset both run {tf} bars. "
-                    "Use small size. Risk amount comes from /risk."
+                    "Experimental - use small size. Risk amount comes from /risk."
                 )
             return "\n\nℹ️ Rapid setup passed the PF 2.5 / 500+ trade gate. Risk amount comes from /risk."
         if mode in TRADER_LEAD_MODES:
             return (
-                "\n\n⚠️ Research lead: the rules are complete, but this model failed the tlbot "
-                "backtest gate. Use small size. Risk amount comes from /risk."
+                "\n\n⚠️ Weak backtest: live experimental strategy. "
+                "Use small size. Risk amount comes from /risk."
             )
         if mode in TRADER_MODES:
+            return "\n\nℹ️ Risk amount comes from /risk; the preset sets setup, entry, stop and target only."
+        if mode in LIBRARY_MODES:
+            info = get_strategy(mode) or {}
+            weak = any("experimental" in str(w).lower() or "failed" in str(w).lower()
+                       for w in (info.get("warnings") or []))
+            if weak:
+                return ("\n\n⚠️ Live experimental strategy with a weak/failed backtest. "
+                        "Use small size. Risk amount comes from /risk.")
             return "\n\nℹ️ Risk amount comes from /risk; the preset sets setup, entry, stop and target only."
         return ""
 
@@ -2622,10 +2666,10 @@ class TelegramTradingBot:
         return InlineKeyboardMarkup(
             [
                 [InlineKeyboardButton("⚡ AllOut", callback_data="allout:menu")],
-                [InlineKeyboardButton("🏆 Best Validated (3)", callback_data="menu:best")],
+                [InlineKeyboardButton("🏆 Futures-Only Pass (3)", callback_data="menu:best")],
                 [InlineKeyboardButton(f"🎯 Desk Setups ({len(TRADER_MODES)})", callback_data="menu:traders")],
                 [InlineKeyboardButton(f"📚 Public Strategy Library ({len(LIBRARY_MODES)} modes)", callback_data="menu:library")],
-                [InlineKeyboardButton("⚡ Rapid Setups (5, 5m/15m, below 2.5 gate)", callback_data="menu:rapid")],
+                [InlineKeyboardButton("⚡ Rapid Setups (5 live modes, 5m/15m, weak edge)", callback_data="menu:rapid")],
                 [InlineKeyboardButton("🔱 FVG Sweep Reclaim", callback_data="preset:ronin_fvg_reclaim")],
                 [InlineKeyboardButton("🔱 Range Sweep CHoCH", callback_data="preset:ronin_range_choch")],
                 [InlineKeyboardButton("🔱 Range Sweep CHoCH · Fast (5)", callback_data="preset:ronin_range_choch_fast")],
@@ -5173,7 +5217,7 @@ class TelegramTradingBot:
                 update,
                 "🧠 Setups & Strategies - one tap to apply.\n"
                 "A preset sets setup, entry, stop and target only. You set risk with /risk.\n\n"
-                f"🏆 Best Validated - the 3 setups that passed the honest futures research gate\n"
+                f"🏆 Futures-Only Pass - 3 setups that passed the old 60-day futures gate; fresh expanded Mega Backtest is weak (see menu)\n"
                 f"🎯 Desk Setups - {len(TRADER_MODES)} mechanical setup models (10:00 sweep, rejection block, "
                 "supply/demand, range sweep, retracements, continuation)\n"
                 f"📚 Public Library - {len(LIBRARY_MODES)} backtested modes (opening-range retest, expansion thrust + analog filter, all-day sweep/iFVG/iOB, ORB, MACD, VWAP, ...)\n"

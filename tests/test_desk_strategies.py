@@ -34,14 +34,17 @@ def _ts(y: int, m: int, d: int, hh: int, mm: int) -> float:
 
 def test_catalog_counts_and_modes():
     assert len(STRATEGIES) == 49
-    assert len(LIBRARY_MODES) == 27
-    assert len(LEAD_MODES) == 17
+    # All 49 cards are now live library strategies: the 17 old leads and 5
+    # rapid setups were promoted instead of removed.
+    assert len(LIBRARY_MODES) == 49
+    assert len(LEAD_MODES) == 0
     assert len(RAPID_MODES) == 5
-    assert set(LIBRARY_MODES) | set(LEAD_MODES) | set(RAPID_MODES) == set(STRATEGIES)
-    assert len(TRADER_MODES) == 13 and len(TRADER_LEAD_MODES) == 9
-    assert set(LIBRARY_MODES) <= set(SUPPORTED_STRATEGY_MODES)
-    assert set(TRADER_LEAD_MODES) <= set(SUPPORTED_STRATEGY_MODES)
-    assert not ((set(LEAD_MODES) - set(TRADER_LEAD_MODES)) & set(SUPPORTED_STRATEGY_MODES))
+    assert set(LIBRARY_MODES) == set(STRATEGIES)
+    assert set(RAPID_MODES) <= set(LIBRARY_MODES)
+    assert len(TRADER_MODES) == 13 and len(TRADER_LEAD_MODES) == 0
+    assert set(LIBRARY_MODES) == set(SUPPORTED_STRATEGY_MODES) - set(COH_MODE_PARAMS)
+    assert set(TRADER_MODES) <= set(LIBRARY_MODES)
+    assert not (set(LEAD_MODES) & set(SUPPORTED_STRATEGY_MODES))
     for mode in LIBRARY_MODES:
         s = get_strategy(mode)
         assert s and s["status"] in ("library", "near_pass")
@@ -50,25 +53,23 @@ def test_catalog_counts_and_modes():
         assert s["source"] and s["rules"] and s["why"] and s["warnings"]
         assert mode in STRATEGY_PRESETS and mode in STRATEGY_MODE_NAMES
         assert _normalize_strategy_mode(mode) == mode
-    for mode in LEAD_MODES:
+        assert StrategySettings.from_dict({"strategy_mode": mode}).strategy_mode == mode
+    # Promoted trader/desk models keep their honest warnings and live proxies.
+    for mode in TRADER_MODES:
         s = get_strategy(mode)
-        assert s and s["status"] == "lead"
-        assert s["metrics"]["trades"] > 0
-        assert s["warnings"]
-        if mode in TRADER_LEAD_MODES:
-            assert mode in STRATEGY_PRESETS and mode in STRATEGY_MODE_NAMES
-            assert _normalize_strategy_mode(mode) == mode
-            assert any("No exact public performance stats" in w for w in s["warnings"])
-            assert any("Tested live proxy" in r for r in s["rules"])
-    # Rapid setups: only PF >= 1.0 setups on their live bar size; honest gate label.
+        assert s and s["status"] == "library"
+        assert any("No exact public performance stats" in w for w in s["warnings"])
+        assert s["rules"]
+    # Rapid setups: only PF >= 1.0 setups kept, on their live bar size; now live
+    # library strategies with an honest weak-edge warning (none passed 2.5 gate).
     assert RAPID_PASSED_MODES == ()
     assert RAPID_LEAD_MODES == RAPID_MODES
     for mode in RAPID_MODES:
         s = get_strategy(mode)
-        assert s and s["status"] == "rapid"
+        assert s and s["status"] == "library"
         assert s["metrics"]["trades"] > 0
-        assert s["metrics"]["profit_factor"] >= 1.0
         assert s["train"]["trades"] > 0 and s["test"]["trades"] > 0
+        assert s["warnings"] and s["warnings"][0].startswith("MEGA BACKTEST")
         assert s["params"] and s["rules"] and s["why"] and s["warnings"]
         assert any("below the PF 2.5" in w for w in s["warnings"])
         assert any(f"Live preset uses {s['timeframe']} bars" in w for w in s["warnings"])
@@ -79,10 +80,41 @@ def test_catalog_counts_and_modes():
         assert s["timeframe"] == ("15m" if mode == "rapid_orb_ny" else "5m")
         assert RAPID_TIMEFRAMES[mode] == expect_tf
         assert STRATEGY_PRESETS[mode]["timeframe_seconds"] == expect_tf
+        assert "weak edge" in STRATEGY_MODE_NAMES[mode]
     for gone in ("rapid_sweep_reclaim", "rapid_donchian_breakout", "rapid_macd_momentum",
                  "rapid_rsi_trend", "rapid_s15_vwap_fade"):
         assert gone not in STRATEGIES and gone not in STRATEGY_PRESETS
         assert gone not in STRATEGY_MODE_NAMES
+
+
+def test_promoted_research_cards_are_live_with_weak_warnings():
+    from bot.desk_strategies import MODE_TIMEFRAMES
+    from bot.telegram_app import TelegramTradingBot
+
+    assert LEAD_MODES == ()
+    assert TRADER_LEAD_MODES == ()
+    assert RAPID_LEAD_MODES == RAPID_MODES
+    expected_tf = {
+        "pre_ny_range_fade": 300, "rsi2_15m_pullback": 900,
+        "vwap_sd2_reversion": 300, "donchian20_trail": 900,
+        "supertrend_ema200": 3600, "ath_friday_range_monday_short": 300,
+        "crypto_evening_drift": 3600, "last_half_hour": 300,
+    }
+    for mode, tf in expected_tf.items():
+        info = get_strategy(mode)
+        assert info and info["status"] == "library"
+        assert MODE_TIMEFRAMES[mode] == tf
+        assert STRATEGY_PRESETS[mode]["timeframe_seconds"] == tf
+        assert info["warnings"]
+        assert mode in LIBRARY_MODES
+    for mode in TRADER_MODES:
+        info = get_strategy(mode)
+        assert info["status"] == "library"
+        assert "research lead" not in " ".join(info["warnings"]).lower()
+    for text in (TelegramTradingBot._rapid_menu_text(), TelegramTradingBot._traders_menu_text(),
+                 TelegramTradingBot._library_menu_text()):
+        assert "research lead" not in text.lower()
+    assert "49" in TelegramTradingBot._library_menu_text()
 
 
 def test_active_modes_and_card_markdown():
@@ -100,8 +132,78 @@ def test_active_modes_and_card_markdown():
 def test_desk_close_signal_short_input_is_safe():
     settings = StrategySettings(strategy_mode="orb15_breakout", timeframe_seconds=15)
     assert _desk_close_signal("orb15_breakout", [100.0], 1.0, _ts(2026, 12, 17, 14, 0), settings) is None
-    for mode in tuple(dict.fromkeys(LIBRARY_MODES + TRADER_LEAD_MODES + RAPID_MODES)):
+    for mode in LIBRARY_MODES:
         assert _desk_close_signal(mode, [100.0, 100.1], 1.0, _ts(2026, 12, 17, 14, 0), settings) is None
+
+
+def test_every_card_mode_is_selectable_and_handles_warm_input():
+    assert set(STRATEGIES) <= set(SUPPORTED_STRATEGY_MODES)
+    assert len(STRATEGIES) == len(LIBRARY_MODES) == 49
+    settings = StrategySettings(strategy_mode="orb15_breakout", timeframe_seconds=15)
+    warm = [100.0 + 0.05 * i + (0.4 if i % 11 == 0 else 0.0) for i in range(260)]
+    for mode in STRATEGIES:
+        assert mode in LIBRARY_MODES
+        assert mode in STRATEGY_PRESETS and mode in STRATEGY_MODE_NAMES
+        assert _normalize_strategy_mode(mode) == mode
+        sig = _desk_close_signal(mode, warm, 1.0, _ts(2026, 12, 17, 14, 0), settings)
+        assert sig is None or (
+            isinstance(sig, tuple) and len(sig) == 4 and sig[0] in (-1, 1)
+            and isinstance(sig[1], (int, float)) and sig[1] > 0
+            and (sig[2] is None or isinstance(sig[2], (int, float)))
+            and isinstance(sig[3], str) and sig[3]
+        )
+
+
+def test_promoted_research_modes_fire_close_signals():
+    from zoneinfo import ZoneInfo
+
+    st = StrategySettings()
+    # pre-NY range fade: sweep below the prior range then close back inside.
+    pre = [90 + 0.05 * i for i in range(100)] + [108 + 0.4 * ((i % 4) - 1.5) for i in range(160)]
+    sig = _desk_close_signal("pre_ny_range_fade", pre + [107.3, 107.9], 1.0,
+                             _ts(2026, 12, 17, 14, 0), st)
+    assert sig is not None and sig[0] == 1 and sig[3].startswith("Pre-NY range fade")
+
+    # RSI(2) pullback: oversold RSI(4) with price still above EMA100.
+    rsi_path = [100 + 0.05 * i for i in range(120)] + [105.5, 105.0, 104.7, 104.8]
+    sig = _desk_close_signal("rsi2_15m_pullback", rsi_path, 0.5,
+                             _ts(2026, 12, 17, 15, 0), st)
+    assert sig is not None and sig[0] == 1 and "EMA100" in sig[3]
+
+    # VWAP SD2 reversion: close below lower band then close back above.
+    vwap_path = [100.0] * 100 + [99.0, 100.0]
+    sig = _desk_close_signal("vwap_sd2_reversion", vwap_path, 1.0,
+                             _ts(2026, 12, 17, 7, 0), st)
+    assert sig is not None and sig[0] == 1 and "lower band" in sig[3]
+
+    # Donchian 55 breakout in the 13:00-16:00 UTC session.
+    sig = _desk_close_signal("donchian20_trail", [100 + 0.01 * i for i in range(60)] + [101.0], 1.0,
+                             _ts(2026, 12, 17, 14, 0), st)
+    assert sig is not None and sig[0] == 1 and sig[2] is None
+
+    # Supertrend warm input is handled without error; a flip is trend-gated.
+    st_path = [100 + 0.05 * i for i in range(250)] + [112, 110, 108, 106, 104, 102, 100, 98, 96]
+    sig = _desk_close_signal("supertrend_ema200", st_path, 1.0,
+                             _ts(2026, 12, 17, 14, 0), st)
+    assert sig is None or sig[0] in (-1, 1)
+
+    # Friday range Monday short: Monday's first RTH bar inside Friday's range.
+    ts_mon = datetime(2026, 12, 21, 9, 35, tzinfo=ZoneInfo("America/New_York")).timestamp()
+    sig = _desk_close_signal("ath_friday_range_monday_short", [100.0, 101.0], 10.0, ts_mon, st,
+                             prev_rth=(105.0, 95.0), day_open=100.0)
+    assert sig is not None and sig[0] == -1 and sig[2] < sig[1]
+
+    # Crypto evening drift: long at 22:00 UTC.
+    sig = _desk_close_signal("crypto_evening_drift", [100.0, 101.0], 1.0,
+                             _ts(2026, 12, 17, 22, 0), st)
+    assert sig is not None and sig[0] == 1 and "22:00 UTC" in sig[3]
+
+    # Last-half-hour momentum: direction of the first half-hour at 15:30 ET.
+    ts_l30 = datetime(2026, 12, 17, 15, 30, tzinfo=ZoneInfo("America/New_York")).timestamp()
+    sig = _desk_close_signal("last_half_hour", [99.0, 101.0], 1.0, ts_l30, st, day_open=100.0)
+    assert sig is not None and sig[0] == 1 and "15:30 ET" in sig[3]
+    sig = _desk_close_signal("last_half_hour", [101.0, 99.0], 1.0, ts_l30, st, day_open=100.0)
+    assert sig is not None and sig[0] == -1
 
 
 def test_orb15_and_turn_of_month_signals():
@@ -178,25 +280,19 @@ def test_rapid_close_signals_fire():
     assert orb_sig is not None and orb_sig[0] == 1
 
 
-def test_rapid_cards_match_live_timeframe_research_results():
-    data = json.loads((Path(__file__).resolve().parent.parent / "data"
-                       / "rapid_research_results.json").read_text(encoding="utf-8"))
-    mapping = {
-        "rapid_orb_ny": ("futures", "orb"),
-        "rapid_vwap_reversion": ("futures", "vwap_fade"),
-        "rapid_fx_vwap_fade": ("fx", "vwap_fade"),
-        "rapid_rsi2_scalp": ("futures", "rsi_scalp"),
-        "rapid_zscore_scalp": ("futures", "zscalp"),
-    }
-    for mode, (scope, fam) in mapping.items():
+def test_rapid_cards_match_mega_backtest_results():
+    mega = json.loads((Path(__file__).resolve().parent.parent / "data"
+                       / "mega_backtest_results.json").read_text(encoding="utf-8"))["modes"]
+    for mode in RAPID_MODES:
         s = get_strategy(mode)
-        m = data["scopes"][scope][fam]["top"][0]["per_timeframe"][s["timeframe"]]
-        assert s["metrics"]["trades"] == m["all"]["trades"]
-        assert abs(s["metrics"]["profit_factor"] - m["all"]["profit_factor"]) < 0.01
+        m = mega[mode]
+        assert s["metrics"]["trades"] == m["trades"]
+        assert abs(s["metrics"]["profit_factor"] - m["profit_factor"]) < 1e-3
         assert s["train"]["trades"] == m["train"]["trades"]
-        assert abs(s["train"]["profit_factor"] - m["train"]["profit_factor"]) < 0.01
+        assert abs(s["train"]["profit_factor"] - m["train"]["profit_factor"]) < 1e-3
         assert s["test"]["trades"] == m["test"]["trades"]
-        assert abs(s["test"]["profit_factor"] - m["test"]["profit_factor"]) < 0.01
+        assert abs(s["test"]["profit_factor"] - m["test"]["profit_factor"]) < 1e-3
+        assert bool(s["target_met"]) == bool(m["target_met"])
 
 
 def test_rapid_history_is_seeded_at_preset_timeframe(monkeypatch):
@@ -249,19 +345,20 @@ def _hvn_test_bars(prices: list[float], signal_bar: tuple[float, float, float, f
 
 
 def test_hvn_absorption_card_and_preset():
-    data = json.loads((Path(__file__).resolve().parent.parent / "data"
-                       / "orderflow_research_results.json").read_text(encoding="utf-8"))
+    mega = json.loads((Path(__file__).resolve().parent.parent / "data"
+                       / "mega_backtest_results.json").read_text(encoding="utf-8"))["modes"]
     s = get_strategy("hvn_absorption")
-    fin = data["final"]
+    fin = mega["hvn_absorption"]
     assert s["status"] == "library" and s["timeframe"] == "15m"
-    assert s["metrics"]["trades"] == fin["all"]["trades"]
-    assert abs(s["metrics"]["profit_factor"] - fin["all"]["profit_factor"]) < 1e-3
-    assert abs(s["metrics"]["expectancy"] - fin["all"]["expectancy"]) < 1e-3
+    assert s["metrics"]["trades"] == fin["trades"]
+    assert abs(s["metrics"]["profit_factor"] - fin["profit_factor"]) < 1e-3
+    assert abs(s["metrics"]["expectancy"] - fin["expectancy"]) < 1e-3
     assert s["train"]["trades"] == fin["train"]["trades"]
     assert abs(s["train"]["profit_factor"] - fin["train"]["profit_factor"]) < 1e-3
     assert s["test"]["trades"] == fin["test"]["trades"]
     assert abs(s["test"]["profit_factor"] - fin["test"]["profit_factor"]) < 1e-3
     assert abs(s["positive_datasets_pct"] - fin["positive_datasets_pct"]) < 0.01
+    assert s["target_met"] is False and "Did NOT reach the 1,000-trade target" in s["warnings"][0]
     preset = STRATEGY_PRESETS["hvn_absorption"]
     assert preset["timeframe_seconds"] == 900
     assert preset["trailing_mode"] == "points" and preset["trailing_value"] == 0.0
@@ -388,7 +485,26 @@ def test_top_validated_modes_are_selectable_and_in_best_menu():
         assert STRATEGY_PRESETS[mode]["timeframe_seconds"] == MODE_TIMEFRAMES[mode]
         info = get_strategy(mode) or {}
         assert info.get("status") == "library"
-        assert info["metrics"]["profit_factor"] >= 2.2 and info["warnings"]
+        mega = info["mega_backtest"]
+        assert info["target_met"] is False
+        assert abs(info["metrics"]["profit_factor"] - mega["profit_factor"]) < 1e-3
+        assert mega["futures_only"]["profit_factor"] >= 2.2
+        assert "Did NOT reach the 1,000-trade target" in info["warnings"][0]
+        assert "Futures-only subset" in info["warnings"][0]
+        assert info["warnings"]
+    # Every one of the 49 cards carries the fresh Mega Backtest first.
+    mega_all = json.loads((Path(__file__).resolve().parent.parent / "data"
+                           / "mega_backtest_results.json").read_text(encoding="utf-8"))["modes"]
+    assert set(mega_all) == set(STRATEGIES)
+    for mode in LIBRARY_MODES:
+        info = get_strategy(mode)
+        m = mega_all[mode]
+        assert info["metrics"]["trades"] == m["trades"]
+        assert abs(info["metrics"]["profit_factor"] - m["profit_factor"]) < 1e-3
+        assert info["target_met"] == bool(m["target_met"])
+        assert info["warnings"][0].startswith("MEGA BACKTEST")
+        if not m["target_met"]:
+            assert "Did NOT reach the 1,000-trade target" in info["warnings"][0]
     text = TelegramTradingBot._best_menu_text()
     assert "60 days" in text and "not a guarantee" in text.lower()
 

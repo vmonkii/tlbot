@@ -146,9 +146,13 @@ def test_rapid_presets_run_researched_timeframes_and_are_below_gate():
         TelegramTradingBot._apply_strategy_preset(st, STRATEGY_PRESETS[mode])
         assert st.timeframe_seconds == tf
         s = get_strategy(mode)
-        assert s["metrics"]["profit_factor"] >= 1.0
+        # Honest fresh Mega Backtest: card metrics must match the result,
+        # even when PF is below 1.0 (all 5 rapid modes are below the 2.5 gate).
+        assert s["metrics"]["profit_factor"] < 2.5
+        assert s["warnings"] and s["warnings"][0].startswith("MEGA BACKTEST")
         assert {"300": "5m", "900": "15m"}[str(tf)] == s["timeframe"]
-        assert "2.5 gate" in STRATEGY_MODE_NAMES[mode]
+        assert "weak edge" in STRATEGY_MODE_NAMES[mode]
+        assert s["status"] == "library"
         assert any("below the PF 2.5" in w for w in s["warnings"])
 
 

@@ -113,7 +113,30 @@ def _tl_rate_limit_kind(exc: Exception) -> str:
     return "HTTP 429"
 
 
+def _tl_retry_after_seconds(exc: Exception) -> float | None:
+    """Honor a numeric Retry-After header when TradeLocker/Cloudflare sends one."""
+    _status, _low, resp = _tl_inspect_error(exc)
+    headers = getattr(resp, "headers", None) if resp is not None else None
+    if not headers:
+        return None
+    raw = None
+    try:
+        raw = headers.get("Retry-After") or headers.get("retry-after")
+    except Exception:  # noqa: BLE001
+        raw = None
+    if raw is None:
+        return None
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return min(value, 3600.0)
+
+
 def _tl_wait_for_slot(fn_name: str) -> None:
+    """Space TradeLocker calls with a shared gate; never busy-spin on a block."""
     bucket = _tl_bucket_for(fn_name)
     interval = _TL_BUCKET_INTERVAL.get(bucket, _TL_BUCKET_INTERVAL["default"])
     while True:
@@ -127,7 +150,7 @@ def _tl_wait_for_slot(fn_name: str) -> None:
                 _TL_NEXT_SLOT_AT["_global"] = now + _TL_GLOBAL_INTERVAL
                 _TL_NEXT_SLOT_AT[bucket] = now + interval
                 return
-        time.sleep(min(max(wait, 0.01), 0.25))
+        time.sleep(min(max(wait, 0.05), 0.5))
 
 
 class BrokerClient(Protocol):
@@ -760,10 +783,16 @@ class TradeLockerBrokerClient:
                 return fn(*args, **kwargs)
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
-                if not isinstance(exc, BrokerApiError) and _tl_is_rate_limit_error(exc):
-                    raise BrokerApiError(
-                        f"TradeLocker {_tl_rate_limit_kind(exc)}; retrying on the next scan."
-                    ) from exc
+                if _tl_is_rate_limit_error(exc):
+                    retry_after = _tl_retry_after_seconds(exc)
+                    wait_note = (f"; broker asks to wait ~{int(math.ceil(retry_after))}s"
+                                 if retry_after else "")
+                    err = BrokerApiError(
+                        f"TradeLocker {_tl_rate_limit_kind(exc)}; broker-side rate limit"
+                        f"{wait_note}; retrying on the next scan."
+                    )
+                    err.retry_after = retry_after   # type: ignore[attr-defined]
+                    raise err from exc
                 if attempt >= max_attempts or not self._is_transient_tl_error(exc):
                     raise
                 time.sleep(delay_seconds)

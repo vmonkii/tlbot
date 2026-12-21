@@ -35,7 +35,7 @@ def _move_out_of_library(pipe, card_id: str, dest: str) -> None:
 def test_layout_seeds_active_strategies_once(pipe):
     b = desk.board()
     assert b["ok"]
-    assert b["counts"]["library"] == 32
+    assert b["counts"]["library"] == 54
     assert {r["name"] for r in b["library"]} == set(desk._active_modes()[0])
     assert (pipe / "4-validate" / "waiting").is_dir()
     assert (pipe / "parked").is_dir() and (pipe / "retired").is_dir()
@@ -174,7 +174,7 @@ def test_holdout_pass_returns_card_to_library(pipe, monkeypatch):
     assert res["ok"]
     moved = list((pipe / "7-library").glob("Q-0003-*"))
     assert moved and "→ 7-library" in (moved[0] / "log.md").read_text(encoding="utf-8")
-    assert desk.board()["counts"]["library"] == 32
+    assert desk.board()["counts"]["library"] == 54
 
 
 def test_scout_needs_sources_and_writes_lead(pipe, monkeypatch):
@@ -265,7 +265,7 @@ def test_board_survives_bad_card(pipe, monkeypatch):
     monkeypatch.setattr(desk, "_card_info", flaky)
     b = desk.board()
     assert b["ok"] is True
-    assert b["counts"]["library"] == 31
+    assert b["counts"]["library"] == 53
     assert all(r["card_id"] != "Q-0001" for r in b["library"])
 
 

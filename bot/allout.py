@@ -15,6 +15,7 @@ import collections
 import dataclasses
 import logging
 import math
+import random
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -128,8 +129,9 @@ LEVEL_MAP = {'gex_call_wall': 'call_wall', 'gex_put_wall': 'put_wall',
 QUOTE_INTERVAL = 0.75
 LEVEL_TTL = 900
 ERROR_TTL = 90.0      # an error stays visible this long (longer than a dashboard refresh), unless a position is orphaned
-RATE_LIMIT_MIN_BACKOFF = 20.0   # first broker rate-limit pause (seconds)
-RATE_LIMIT_MAX_BACKOFF = 180.0  # cap for exponential backoff
+RATE_LIMIT_MIN_BACKOFF = 30.0   # first broker rate-limit pause before jitter (seconds)
+RATE_LIMIT_MAX_BACKOFF = 300.0  # cap for exponential backoff (seconds)
+RATE_LIMIT_JITTER = (0.8, 1.2)  # +/-20% so retries do not line up with the broker's window
 RATE_LIMIT_HINTS = ('cloudflare 1015', '1015 block', 'error 1015', '1015', '429', 'too many requests',
                     'rate limit', 'rate-limit', 'ratelimit', 'cooling down')
 log = logging.getLogger(__name__)
@@ -508,27 +510,45 @@ class AllOutScanner:
     def _rate_limited(self, now: float | None = None) -> bool:
         return float(now if now is not None else time.time()) < getattr(self, '_rate_limited_until', 0.0)
 
+    @staticmethod
+    def _rate_limit_text(seconds: float) -> str:
+        """One clean status line; 1015 is a throttle at the broker edge, not an app failure."""
+        wait = max(1, int(math.ceil(float(seconds))))
+        return (f'Broker-side rate limit (Cloudflare 1015). Paused ~{wait}s; '
+                'AllOut will retry automatically.')
+
     def _note_rate_limit(self, now: float | None = None) -> float:
-        """Pause broker calls with exponential backoff; one clean note, no error spam."""
+        """Pause broker calls with jittered exponential backoff; one clean note, no spam."""
         now = float(now if now is not None else time.time())
         if now < self._rate_limited_until:
             return self._rate_limited_until - now
         self._rl_count = int(getattr(self, '_rl_count', 0)) + 1
-        delay = min(RATE_LIMIT_MAX_BACKOFF, RATE_LIMIT_MIN_BACKOFF * (2 ** min(self._rl_count - 1, 4)))
-        self._rate_limited_until = now + delay
-        self._rl_note = (f'Broker rate limit (Cloudflare 1015). Paused ~{int(round(delay))}s; '
-                         'AllOut will retry automatically.')
+        base = min(RATE_LIMIT_MAX_BACKOFF,
+                   RATE_LIMIT_MIN_BACKOFF * (2 ** min(self._rl_count - 1, 4)))
+        jitter = random.uniform(*RATE_LIMIT_JITTER)
+        delay = round(min(RATE_LIMIT_MAX_BACKOFF, max(1.0, base * jitter)), 1)
+        self._rate_limited_until = max(self._rate_limited_until, now + delay)
+        delay = self._rate_limited_until - now
+        self._rl_note = self._rate_limit_text(delay)
+        if self._is_rate_limit(getattr(self, '_error', '')):
+            self._error = ''
         self.skip = self._rl_note
         return delay
 
     def _note_broker_ok(self) -> None:
-        if time.time() >= getattr(self, '_rate_limited_until', 0.0):
-            self._rl_count = 0
+        """A real broker call succeeded: reset the backoff counter and clear the rate note."""
+        self._rl_count = 0
+        self._rate_limited_until = 0.0
+        if self._is_rate_limit(getattr(self, '_error', '')):
+            self._error = ''
+        if getattr(self, '_rl_note', '') and self.skip == self._rl_note:
+            self.skip = ''
+        self._rl_note = ''
 
     @property
     def last_error(self) -> str:
         if self._rate_limited() and not getattr(self, 'orphans', None):
-            return getattr(self, '_rl_note', '') or 'Broker rate limit; paused and retrying automatically.'
+            return getattr(self, '_rl_note', '') or self._rate_limit_text(self._rate_limited_until - time.time())
         if self._error and (self.orphans or time.time() - self._error_ts < ERROR_TTL):
             return self._error
         return ''
@@ -566,7 +586,10 @@ class AllOutScanner:
                 payload = await asyncio.to_thread(caller, ['get_all_instruments'])
                 rows = [_trim_instrument_row(r) for r in _records_from_any(payload)
                         if isinstance(r, dict)]
-            except Exception:
+                self._note_broker_ok()
+            except Exception as exc:
+                if self._is_rate_limit(exc):
+                    self._note_rate_limit()
                 rows = []
         if rows:
             self._inst_rows = rows
@@ -580,9 +603,11 @@ class AllOutScanner:
             (US100.PRO, USTEC.PRO ...)  4 the broker's own per-symbol lookup,
             accepted only if the row it returns carries one of those names.
         """
-        if self._client is None:
+        if self._client is None or self._rate_limited():
             return None
         rows = await self._load_instruments()
+        if self._rate_limited():
+            return None
         fields = ('symbol', 'name', 'instrument', 'tradableInstrumentName')
         key = symbol.upper()
         base, dot, suffix = key.partition('.')
@@ -612,6 +637,8 @@ class AllOutScanner:
             for row in rows:
                 if any(self._squash(row.get(f, '')) == target for f in fields):
                     return row
+        if self._rate_limited():
+            return None
         spec_fn = getattr(self._client, '_resolve_symbol_spec', None)   # 4) broker lookup, verified
         if callable(spec_fn):
             try:
@@ -656,6 +683,8 @@ class AllOutScanner:
             return hit[0]
         for pair, invert in ((ccy + 'USD', False), ('USD' + ccy, True)):
             for name in dict.fromkeys((pair + suffix, pair)):
+                if self._rate_limited():
+                    return hit[0] if hit else None
                 try:
                     px = await self._quote(self._client, name)
                 except Exception:
@@ -684,13 +713,19 @@ class AllOutScanner:
             v = 0.0
         if v > 0:
             return v
+        if self._rate_limited():
+            return None
         spec_fn = getattr(self._client, 'contract_spec', None)
         if callable(spec_fn):
             try:
                 spec = await asyncio.to_thread(spec_fn, symbol)
+                self._note_broker_ok()
                 self.__dict__.setdefault('_specs', {})[symbol] = spec
                 return float(spec['value_per_point'])
-            except Exception:
+            except Exception as exc:
+                if self._is_rate_limit(exc):
+                    self._note_rate_limit()
+                    return None
                 pass  # e.g. USDJPY needs a price: use the conversion path below
         if self._client is None or not callable(getattr(self._client, '_call_first', None)):
             return catalog
@@ -1062,7 +1097,9 @@ class AllOutScanner:
         entry = self._finite_number(row.get('entry_price')) or 0.0
         try:
             price = await self._quote(client, symbol)
-        except Exception:
+        except Exception as exc:
+            if self._is_rate_limit(exc):
+                raise
             price = 0.0
         if not (math.isfinite(price) and price > 0):
             price = entry
@@ -1147,6 +1184,7 @@ class AllOutScanner:
         if callable(lister):
             try:
                 rows = await asyncio.to_thread(lister, account_id=self.config.account_id)
+                self._note_broker_ok()
             except Exception as exc:
                 if self._is_rate_limit(exc):
                     self._note_rate_limit(now)
@@ -1160,9 +1198,15 @@ class AllOutScanner:
             for symbol in list(self.markets):
                 if symbol in self.positions:
                     continue
+                if self._rate_limited():
+                    break
                 try:
                     known, qty, side, entry = await self._broker_position(symbol)
-                except Exception:
+                    self._note_broker_ok()
+                except Exception as exc:
+                    if self._is_rate_limit(exc):
+                        self._note_rate_limit()
+                        break
                     continue
                 if known and qty > 0 and side != 0:
                     rows.append({'symbol': symbol, 'qty': qty,
@@ -1170,9 +1214,14 @@ class AllOutScanner:
         for row in rows:
             if not isinstance(row, dict):
                 continue
+            if self._rate_limited():
+                break
             try:
                 trade = await self._adopt_open_position(client, row, now)
             except Exception as exc:
+                if self._is_rate_limit(exc):
+                    self._note_rate_limit()
+                    break
                 self.last_error = f'Could not manage an open position: {self._why(exc)}'
                 continue
             if trade is not None and trade.symbol not in self.positions:
@@ -1236,6 +1285,7 @@ class AllOutScanner:
             if self._is_rate_limit(exc):
                 self._note_rate_limit(now)
             return
+        self._note_broker_ok()
         if value is not None and math.isfinite(value) and value > 0:
             self._balance = value
 
@@ -1287,10 +1337,11 @@ class AllOutScanner:
             return None
         try:
             _known, held, _s, _e = await self._broker_position(symbol)
+            self._note_broker_ok()
         except Exception as exc:
             if self._is_rate_limit(exc):
                 self._note_rate_limit()
-                self.skip = f'{symbol}: broker rate limit; entry skipped until the pause ends.'
+                self.skip = self._rl_note or self._rate_limit_text(RATE_LIMIT_MIN_BACKOFF)
                 return None
             self.skip = f'{symbol}: could not read the account position ({self._why(exc)}); entry skipped.'
             self._failed_until[symbol] = time.time() + 10
@@ -1309,6 +1360,10 @@ class AllOutScanner:
                 allowed = float(await asyncio.to_thread(
                     lambda: cap(symbol, float(price), float(trade.stop), float(trade.risk_money), float(qty), **extra)))
             except Exception as exc:  # no broker specs = no order
+                if self._is_rate_limit(exc):
+                    self._note_rate_limit()
+                    self.skip = self._rl_note or self._rate_limit_text(RATE_LIMIT_MIN_BACKOFF)
+                    return None
                 self.skip = f'{symbol}: could not size to risk ({self._why(exc)}).'
                 self._failed_until[symbol] = time.time() + 60
                 return None
@@ -1323,6 +1378,9 @@ class AllOutScanner:
             from bot.margin import cap_qty_by_margin, margin_per_unit
             self._balance_ts = 0.0
             await self._refresh_balance(time.time())
+            if self._rate_limited():
+                self.skip = self._rl_note or self._rate_limit_text(RATE_LIMIT_MIN_BACKOFF)
+                return None
             ts, tv = _symbol_meta(symbol)
             mpu = await asyncio.to_thread(
                 margin_per_unit, symbol, float(price), tv / ts if ts > 0 else 1.0,
@@ -1335,8 +1393,14 @@ class AllOutScanner:
                 self.skip = f'{symbol}: free margin cannot cover the minimum size.'
                 self._failed_until[symbol] = time.time() + 30
                 return None
-        except Exception:
-            pass
+        except Exception as exc:
+            if self._is_rate_limit(exc):
+                self._note_rate_limit()
+                self.skip = self._rl_note or self._rate_limit_text(RATE_LIMIT_MIN_BACKOFF)
+                return None
+        if self._rate_limited():
+            self.skip = self._rl_note or self._rate_limit_text(RATE_LIMIT_MIN_BACKOFF)
+            return None
         whole = self.markets.get(symbol) == 'futures' and not own_margin  # CFD lots are fractional
         qty = float(math.floor(qty)) if whole else math.floor(qty * 100 + 1e-9) / 100
         if qty <= 0:
@@ -1350,7 +1414,7 @@ class AllOutScanner:
             rate_limited = self._is_rate_limit(exc) or self._is_rate_limit(reason)
             if rate_limited:
                 self._note_rate_limit()
-                self.skip = f'{symbol} {trade.mode}: broker rate limit; entry skipped until the pause ends.'
+                self.skip = self._rl_note or f'{symbol} {trade.mode}: broker rate limit; entry skipped until the pause ends.'
                 return None
             self.last_error = f'{symbol}: order rejected ({reason}).'
             low = reason.lower()
@@ -1366,18 +1430,37 @@ class AllOutScanner:
             self.skip = f'{symbol} {trade.mode}: order rejected by the broker ({reason}).{hint}'
             return None
         entry, filled = price, qty
+        self._note_broker_ok()
         if callable(getattr(self._client, 'get_open_position', None)):
             confirmed: tuple[float, float] | None = None
+            confirmation_limited = False
             deadline = time.monotonic() + 4.0
             while time.monotonic() < deadline and confirmed is None:
+                if self._rate_limited():
+                    confirmation_limited = True
+                    break
                 try:
                     _k, got, got_side, got_entry = await self._broker_position(symbol)
-                except Exception:
+                    self._note_broker_ok()
+                except Exception as exc:
+                    if self._is_rate_limit(exc):
+                        self._note_rate_limit()
+                        confirmation_limited = True
+                        break
                     got = 0.0
                 if got > 0 and got_side == trade.side:
                     confirmed = (got, got_entry)
                 else:
                     await asyncio.sleep(0.15)
+            if confirmation_limited:
+                # The order may be filled, but the broker is throttling reads.
+                # Never flatten blind or drop the symbol: adoption re-checks the
+                # account after the automatic pause ends.
+                self.last_error = (f'{symbol}: order sent; fill check delayed by the broker-side rate limit. '
+                                   'AllOut will re-check the account automatically after the pause.')
+                self._failed_until[symbol] = (self._rate_limited_until or time.time()) + 2.0
+                self.skip = self._rl_note or self.last_error
+                return None
             if confirmed is None:
                 # Order state unknown: never leave an untracked position behind.
                 try:
@@ -1389,7 +1472,6 @@ class AllOutScanner:
                 return None
             filled, fill_price = confirmed
             entry = fill_price if fill_price > 0 else price
-        self._note_broker_ok()
         scale = filled / trade.qty if trade.qty > 0 else 1.0
         return replace(trade, entry=entry, qty=filled, base_qty=filled, cost=trade.cost * scale,
                        risk_money=trade.risk_money * scale)
@@ -1401,6 +1483,7 @@ class AllOutScanner:
             return
         try:
             known, qty, side, _entry = await self._broker_position(p.symbol)
+            self._note_broker_ok()
         except Exception as exc:
             if self._is_rate_limit(exc):
                 self._note_rate_limit(now)
@@ -1461,6 +1544,7 @@ class AllOutScanner:
             try:
                 await asyncio.to_thread(closer, account_id=self.config.account_id,
                                         symbol=p.symbol, quantity=qty)
+                self._note_broker_ok()
             except Exception as exc:
                 p.partial_done = False
                 if self._is_rate_limit(exc):
@@ -1560,6 +1644,7 @@ class AllOutScanner:
             return False
         try:
             result = await self._broker_flatten(p.symbol, p.side, p.qty)
+            self._note_broker_ok()
         except Exception as exc:
             if self._is_rate_limit(exc):
                 self._note_rate_limit(now)
@@ -1677,6 +1762,7 @@ class AllOutScanner:
                     quantity=p.qty, stop_loss_price=p.stop)
                 p.sent_stop = p.stop
                 self._stop_sync_ts = now
+                self._note_broker_ok()
             except Exception as exc:      # the local stop still protects the position
                 self._stop_sync_ts = now
                 if self._is_rate_limit(exc):
@@ -1692,6 +1778,7 @@ class AllOutScanner:
             result = await asyncio.to_thread(
                 modifier, account_id=self.config.account_id, symbol=p.symbol,
                 side=int(p.side), new_stop_price=float(p.stop))
+            self._note_broker_ok()
             if isinstance(result, dict) and result.get('modified') is False:
                 if result.get('skipped_worse'):
                     p.sent_stop = p.stop   # the broker's stop is already as tight or tighter
@@ -1748,7 +1835,7 @@ class AllOutScanner:
         if self._stop.is_set():
             return          # a stop request ends the scan
         if self._rate_limited(now):
-            self.skip = self._rl_note or 'Broker rate limit; paused and retrying automatically.'
+            self.skip = self._rl_note or self._rate_limit_text(self._rate_limited_until - now)
             return
         brain_settings = self.brain._settings_cached(self.uid)
         if brain_settings.get('auto_levels') and now >= self._level_due.get(symbol, 0.0):
@@ -2083,10 +2170,14 @@ class AllOutScanner:
         for call in ((symbol, max(self.tfs), want), (symbol, want), (symbol,)):
             try:
                 series = await asyncio.to_thread(getter, *call)
+                self._note_broker_ok()
                 break
             except TypeError:
                 continue
-            except Exception:
+            except Exception as exc:
+                if self._is_rate_limit(exc):
+                    self._note_rate_limit()
+                    return
                 await self._seed_public(symbol, price)
                 self._seeded.add(symbol)
                 return
@@ -2358,8 +2449,13 @@ class AllOutScanner:
         if not callable(checker):
             return False
         try:
-            return bool(await asyncio.to_thread(checker, symbol))
-        except Exception:
+            result = bool(await asyncio.to_thread(checker, symbol))
+            self._note_broker_ok()
+            return result
+        except Exception as exc:
+            if self._is_rate_limit(exc):
+                self._note_rate_limit()
+                raise
             return False
 
     def _pause_closed_market(self, symbol: str) -> float:
@@ -2373,6 +2469,9 @@ class AllOutScanner:
             symbol, side, risk, rr, label, queued = self.chart_queue.popleft()
             if time.time() - queued > 180:
                 continue                      # stale: the bar it fired on is long gone
+            if self._rate_limited():
+                self.chart_queue.appendleft((symbol, side, risk, rr, label, queued))
+                return                        # retry the chart setup after the pause
             word = 'LONG' if side > 0 else 'SHORT'
             # The market list can rename a ticker while the setup waits in the queue
             # (XAU/USD -> XAUUSD ...). Resolve it again so an old spelling never crashes.
@@ -2388,7 +2487,16 @@ class AllOutScanner:
             try:
                 why = await self._take_chart(client, symbol, side, risk, rr, label)
             except Exception as exc:
+                if self._is_rate_limit(exc):
+                    self._note_rate_limit()
+                    self.chart_queue.appendleft((symbol, side, risk, rr, label, queued))
+                    return
                 why = f'failed ({self._why(exc)})'
+            if self._rate_limited() and why:
+                # Do not spam Telegram for a broker throttle: keep the setup
+                # queued and let the automatic retry take it after the pause.
+                self.chart_queue.appendleft((symbol, side, risk, rr, label, queued))
+                return
             if why:
                 low = why.lower()
                 if any(w in low for w in ('market is closed', 'market closed', 'trading is not allowed', 'market is probably closed')):
@@ -2415,6 +2523,8 @@ class AllOutScanner:
             return 'already in a trade on it.'
         if len(self.positions) >= self.max_open:
             return f'all {self.max_open} slot(s) are in use.'
+        if self._rate_limited(now):
+            return self._rl_note or self._rate_limit_text(RATE_LIMIT_MIN_BACKOFF)
         closed_until = self._closed_until.get(symbol, 0.0)
         if now < closed_until:
             return 'market is closed; AllOut paused this market until it opens.'
@@ -2489,19 +2599,27 @@ class AllOutScanner:
         """
         now = time.time()
         if self._rate_limited(now):
-            remaining = max(1, int(math.ceil(self._rate_limited_until - now)))
-            self.skip = f'Broker rate limit (Cloudflare 1015). Paused ~{remaining}s; retrying automatically.'
+            self.skip = self._rate_limit_text(self._rate_limited_until - now)
             return
         await self._drain_chart_queue(client)
+        if self._rate_limited():
+            return
         now = time.time()
         await self._adopt_open_positions(client, now)
+        if self._rate_limited(now):
+            return
         self.setups = 0
         held = [s for s in self.positions if now >= self._failed_until.get(s, 0.0)]
         for symbol in held:                       # open trades are never queued behind the scan
+            if self._rate_limited():
+                break
             try:
                 price = await self._quote(client, symbol)
                 await self._tick(symbol, price, time.time())
             except Exception as exc:
+                if self._is_rate_limit(exc):
+                    self._note_rate_limit()
+                    break
                 self.last_error = f'{symbol}: quote failed ({self._why(exc)}).'
                 self._failed_until[symbol] = time.time() + 2
         self._release_manage_only()
@@ -2524,6 +2642,9 @@ class AllOutScanner:
                     await self._seed(client, symbol, price)
                     await self._tick(symbol, price, time.time())
                 except Exception as exc:
+                    if self._is_rate_limit(exc):
+                        self._note_rate_limit()
+                        return
                     self.last_error = f'{symbol}: scan failed ({self._why(exc)}).'
                     self._failed_until[symbol] = time.time() + 10
 

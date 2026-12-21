@@ -18,6 +18,7 @@ from typing import Any
 
 _ROOT = Path(__file__).resolve().parent.parent
 _RESULTS_PATH = _ROOT / "data" / "desk_research_results.json"
+_MEGA_PATH = _ROOT / "data" / "mega_backtest_results.json"
 
 
 def _load_results() -> dict[str, Any]:
@@ -28,8 +29,18 @@ def _load_results() -> dict[str, Any]:
         return {}
 
 
+def _load_mega() -> dict[str, Any]:
+    try:
+        data = json.loads(_MEGA_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 _RESULTS = _load_results()
 _FAMILIES: dict[str, Any] = _RESULTS.get("families") or {}
+_MEGA = _load_mega()
+_MEGA_MODES: dict[str, Any] = _MEGA.get("modes") or {}
 
 
 def _s(mode: str, title: str, family: str, timeframe: str, source: str, rules: list[str],
@@ -251,7 +262,10 @@ _add(_s(
     default_params={"entry_day": -1, "exit_day": 2, "trend": "sma50", "stop": "atr2.0",
                     "season": "nov_apr", "max_hold": 80},
 ))
-# --------------------------------------------------------------------- leads
+# ------------------------------------------- promoted research-only setups
+# These cards were originally research leads. They are now live library
+# strategies (experimental) so every researched setup is selectable; the
+# honest weak/failed backtest numbers stay on each card.
 _add(_s(
     "pre_ny_range_fade", "Pre-NY Range Fade (US100 5m)", "session range fade", "5m",
     "https://anas1412.github.io/orb-mt5/nqfade.html",
@@ -265,8 +279,8 @@ _add(_s(
         "What would kill it: trend days that break the range and keep going.",
     ],
     ["FAILED tlbot 2026 test: 1,327 trades, expectancy -0.055R, PF 0.80, train -0.061R, test -0.039R. "
-     "Kept as a research lead, not in the library."],
-    status="lead",
+     "Now a live library strategy (experimental; weak or failed backtest - use small size)."],
+    status="library",
     default_params={"range_end": 780, "win_end": 1080, "stop_fib": 0.25, "target_fib": 0.5,
                     "day": "skip_wed", "trend": "ema200", "entry_start": 870},
 ))
@@ -283,8 +297,8 @@ _add(_s(
         "What would kill it: trending down days where oversold stays oversold.",
     ],
     ["FAILED tlbot 2026 test: 133 trades, expectancy -0.036R, PF 0.91, train +0.053R, test -0.249R. "
-     "Kept as a research lead, not in the library."],
-    status="lead",
+     "Now a live library strategy (experimental; weak or failed backtest - use small size)."],
+    status="library",
     default_params={"rsi_p": 4, "entry_th": 10, "exit_th": 70, "trend": "ema100",
                     "stop_atr": 0.0, "max_hold": 32, "day": "all"},
 ))
@@ -301,8 +315,8 @@ _add(_s(
         "What would kill it: trend days that stay below the lower band.",
     ],
     ["FAILED tlbot 2026 test: 300 trades, expectancy -0.061R, PF 0.91, train -0.078R, test -0.029R. "
-     "Kept as a research lead, not in the library."],
-    status="lead",
+     "Now a live library strategy (experimental; weak or failed backtest - use small size)."],
+    status="library",
     default_params={"vp": 100, "dev": 2.5, "confirm": "close_up", "stop_atr": 1.5,
                     "target": "rr2.0", "session": "london", "max_hold": 24, "side": "long"},
 ))
@@ -319,8 +333,8 @@ _add(_s(
         "What would kill it: range-bound markets and whipsaw breakouts.",
     ],
     ["FAILED out-of-sample: 2,100 trades, expectancy +0.233R overall, PF 1.26, positive datasets 57.4%, "
-     "but train +0.372R vs test -0.126R. Kept as a research lead, not in the library."],
-    status="lead",
+     "but train +0.372R vs test -0.126R. Now a live library strategy (experimental; weak or failed backtest - use small size)."],
+    status="library",
     default_params={"n": 55, "exit_n": 20, "stop_mode": "atr1.0", "trend": "off",
                     "session": "ny_am", "eod": False, "buffer": 0.25, "max_hold": 96},
 ))
@@ -337,8 +351,8 @@ _add(_s(
         "What would kill it: choppy markets that flip Supertrend repeatedly.",
     ],
     ["FAILED tlbot 2026 sweep: 6,249 trades, win rate 50.9%, expectancy -0.017R, PF 0.95, pos 31.2%. "
-     "Kept as a research lead, not in the library."],
-    status="lead",
+     "Now a live library strategy (experimental; weak or failed backtest - use small size)."],
+    status="library",
     default_params={"atr_p": 21, "mult": 3.5, "trend": "ema200", "target": "none", "trail": "atr2.0"},
 ))
 
@@ -443,8 +457,8 @@ _add(_s(
         "What would kill it: Monday strength that reclaims Friday's high.",
     ],
     ["FAILED tlbot test: only 10 trades on NQ/ES 5m, 0% win rate, expectancy -0.052R. "
-     "Kept as a research lead, not in the library."],
-    status="lead",
+     "Now a live library strategy (experimental; weak or failed backtest - use small size)."],
+    status="library",
     default_params={"stop_atr": 0.05, "target_atr": 0.75},
 ))
 _add(_s(
@@ -461,8 +475,8 @@ _add(_s(
         "What would kill it: fees and slippage; the published edge was gross of costs.",
     ],
     ["FAILED tlbot test: 1,250 trades, win rate 47.1%, expectancy -0.058R, PF 0.81, 20% of datasets positive. "
-     "Kept as a research lead, not in the library."],
-    status="lead",
+     "Now a live library strategy (experimental; weak or failed backtest - use small size)."],
+    status="library",
     default_params={"start_hour": 22, "hold_hours": 2, "stop_atr": 0.0, "trend": "off"},
 ))
 _add(_s(
@@ -479,8 +493,8 @@ _add(_s(
         "What would kill it: the effect has weakened in liquid index products since 2022.",
     ],
     ["FAILED tlbot test: 96 trades, win rate 47.9%, expectancy +0.010R, PF 1.01, 50% of datasets positive. "
-     "Kept as a research lead, not in the library."],
-    status="lead",
+     "Now a live library strategy (experimental; weak or failed backtest - use small size)."],
+    status="library",
     default_params={"side": "both", "stop_atr": 0.0},
 ))
 # ------------------------------------------- desk setup models (public-source sweeps)
@@ -525,8 +539,8 @@ _add(_s(
     ],
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "FAILED tlbot test: 98 trades, 23.5% win rate, +0.080R, PF 1.10, train -0.033R, test +0.336R. "
-     "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days."],
-    status="lead",
+     "Now a live library strategy (experimental; weak or failed backtest - use small size). Bar-close approximation; 5m data covers about 46 days."],
+    status="library",
     default_params={"lookback": 10, "rr": 5.0, "level_mode": "swing", "end_min": 720},
 ))
 _add(_s(
@@ -550,9 +564,9 @@ _add(_s(
     ],
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "FAILED tlbot test: 319 trades, 21.0% win rate, -0.159R, PF 0.77, train -0.166R, test -0.144R. "
-     "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days. "
+     "Now a live library strategy (experimental; weak or failed backtest - use small size). Bar-close approximation; 5m data covers about 46 days. "
      "Public sources disagree (1R vs 3R+ target); the 3R+ rule was tested."],
-    status="lead",
+    status="library",
     default_params={"impulse_atr": 2.0, "rr": 3.0, "be_at_r": 1.0},
 ))
 _add(_s(
@@ -575,9 +589,9 @@ _add(_s(
     ],
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "FAILED tlbot test: 196 trades, 42.9% win rate, +0.116R, PF 1.23, train +0.326R, test -0.362R. "
-     "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days. "
+     "Now a live library strategy (experimental; weak or failed backtest - use small size). Bar-close approximation; 5m data covers about 46 days. "
      "Combines a trend pullback with a supply/demand continuation entry."],
-    status="lead",
+    status="library",
     default_params={"lookback": 20, "rr": 2.0, "max_per_day": 2},
 ))
 _add(_s(
@@ -600,8 +614,8 @@ _add(_s(
     ],
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "FAILED tlbot test: 82 trades, 37.8% win rate, -0.086R, PF 0.86, positive on 0% of datasets. "
-     "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days."],
-    status="lead",
+     "Now a live library strategy (experimental; weak or failed backtest - use small size). Bar-close approximation; 5m data covers about 46 days."],
+    status="library",
     default_params={"rr": 1.5, "target_mode": "rr", "end_min": 630},
 ))
 _add(_s(
@@ -624,8 +638,8 @@ _add(_s(
     ],
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "FAILED tlbot test: 162 trades, 34.0% win rate, -0.021R, PF 0.97, train -0.085R, test +0.117R. "
-     "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days."],
-    status="lead",
+     "Now a live library strategy (experimental; weak or failed backtest - use small size). Bar-close approximation; 5m data covers about 46 days."],
+    status="library",
     default_params={"lookback": 40, "rr": 2.0, "max_per_day": 2, "bias": "off"},
 ))
 _add(_s(
@@ -639,7 +653,7 @@ _add(_s(
         "Target: unfilled higher-timeframe FVG, prior session liquidity, or candle bodies; tested 3R. Trail the stop and move to break-even once the 5m FVG inverts.",
         "Filter: trade with the draw on liquidity; skip if price lingers through 0.79; best when liquidity was already swept at the reversal.",
         "Risk amount is set in the bot; this card defines only setup, entry, stop and target.",
-        "Tested live proxy: bar-close sweep PF 1.98 was optimistic; the honest intrabar retest with same-bar stop-outs failed at PF 0.63. Research lead only.",
+        "Tested live proxy: bar-close sweep PF 1.98 was optimistic; the honest intrabar retest with same-bar stop-outs failed at PF 0.63. Now a live library strategy (experimental; failed honest retest - use small size).",
     ],
     [
         "Who is on the other side: traders entering late at equilibrium or chasing the first break.",
@@ -648,8 +662,8 @@ _add(_s(
     ],
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "Bar-close approximation: 1,109 trades, 48.2% win rate, +0.644R, PF 1.98, positive on 71.4% of datasets. "
-     "Honest retest with intrabar H/L and same-bar stop-outs FAILED: PF 0.63. Kept as a research lead only."],
-    status="lead",
+     "Honest retest with intrabar H/L and same-bar stop-outs FAILED: PF 0.63. Now a live library strategy (experimental; failed honest retest - use small size)."],
+    status="library",
     default_params={"lookback": 12, "entry_frac": 0.705, "stop_frac": 0.79, "rr": 3.0, "session": "any", "trend": "ema200"},
 ))
 _add(_s(
@@ -672,8 +686,8 @@ _add(_s(
     ],
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "FAILED tlbot test: 649 trades, 30.2% win rate, -0.159R, PF 0.78, positive on 0% of datasets. "
-     "Kept as a research lead, not in the library. Bar-close approximation; 15m data covers about 46 days."],
-    status="lead",
+     "Now a live library strategy (experimental; weak or failed backtest - use small size). Bar-close approximation; 15m data covers about 46 days."],
+    status="library",
     default_params={"lookback": 50, "ema_n": 20, "rr": 2.0, "near_pct": 0.02},
 ))
 _add(_s(
@@ -696,9 +710,9 @@ _add(_s(
     ],
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "FAILED tlbot test: 636 trades, 18.1% win rate, -0.003R, PF 0.99, train +0.007R, test -0.028R. "
-     "Kept as a research lead, not in the library. Bar-close approximation; 15m data covers about 46 days. "
+     "Now a live library strategy (experimental; weak or failed backtest - use small size). Bar-close approximation; 15m data covers about 46 days. "
      "Proprietary 50% and three-phase rules are not public and were not tested."],
-    status="lead",
+    status="library",
     default_params={"imp_n": 10, "ret_min": 0.3, "ret_max": 0.6, "rr": 3.0, "be_at": 1.0, "trend": "ema200"},
 ))
 _add(_s(
@@ -742,8 +756,8 @@ _add(_s(
     ],
     ["No exact public performance stats found; the numbers shown are tlbot's own sweep. "
      "FAILED tlbot test: 1,465 trades, 34.5% win rate, +0.010R, PF 1.015, train -0.021R, test +0.084R. "
-     "Kept as a research lead, not in the library. Bar-close approximation; 5m data covers about 46 days."],
-    status="lead",
+     "Now a live library strategy (experimental; weak or failed backtest - use small size). Bar-close approximation; 5m data covers about 46 days."],
+    status="library",
     default_params={"mode": "cross", "stop_atr": 1.5, "rr": 2.0, "exit_ema": False},
 ))
 _add(_s(
@@ -821,11 +835,11 @@ _add(_s(
     ],
     ["The first 30 minutes carry the overnight imbalance; a range break with the EMA200 trend often follows through.",
      "Fails on chop days that break both sides of the range."],
-    ["Rapid lead: below the PF 2.5 gate. Live preset uses 15m bars. Sweep on ES/NQ/GC/CL 15m: "
+    ["Rapid setup in live library (experimental): below the PF 2.5 gate. Live preset uses 15m bars. Sweep on ES/NQ/GC/CL 15m: "
      "109 trades, 61.5% win rate, +0.278R, PF 2.00, positive on 100% of datasets (train PF 2.00, "
      "81 trades; test PF 1.97, 28 trades). Only 109 trades (below 500) and PF below 2.5. "
-     "Research lead only; use small size."],
-    status="rapid",
+     "Now a live library strategy (experimental; weak backtest - use small size)."],
+    status="library",
     default_params={"xmin": 30, "cutoff": 660, "trend": 200, "stop": "range", "rr": 2.0, "hold_min": 390},
     metrics={"trades": 109, "win_rate": 61.5, "expectancy": 0.278, "profit_factor": 1.995, "total_r": 30.3, "trades_per_day": 0.39},
     train={"trades": 81, "profit_factor": 2.0},
@@ -844,11 +858,11 @@ _add(_s(
     ],
     ["Stretched moves away from the mean often snap back in liquid index futures.",
      "Trend days can keep price pinned away from the mean; the EMA200 filter and ATR stop limit damage."],
-    ["Rapid lead: below the PF 2.5 gate. Live preset uses 5m bars. Sweep on ES/NQ/GC/CL 5m: 368 trades, "
+    ["Rapid setup in live library (experimental): below the PF 2.5 gate. Live preset uses 5m bars. Sweep on ES/NQ/GC/CL 5m: 368 trades, "
      "43.8% win rate, +0.120R, PF 1.21, positive on 75% of datasets (train PF 1.31, 264 trades; "
      "test PF 0.96, 104 trades — test below 1). PF below 2.5 and the test split lost money; "
-     "research lead only. Use small size."],
-    status="rapid",
+     "experimental live strategy - use small size."],
+    status="library",
     default_params={"n": 50, "z": 1.5, "trend": 200, "k": 2.0, "rr": 2.0, "hold": 10},
     metrics={"trades": 368, "win_rate": 43.8, "expectancy": 0.120, "profit_factor": 1.207, "total_r": 44.1, "trades_per_day": 1.31},
     train={"trades": 264, "profit_factor": 1.314},
@@ -867,11 +881,11 @@ _add(_s(
     ],
     ["FX ranges around its mean in quiet sessions; a 2.5-sigma stretch with a turn often reverts to the mean.",
      "Tiny stops make R large and noisy; a single wide winner moves the result. Use small size."],
-    ["Rapid lead: below the PF 2.5 and 500-trade gates. Live preset uses 5m bars. Sweep on EURUSD/GBPUSD 5m: "
+    ["Rapid setup in live library (experimental): below the PF 2.5 and 500-trade gates. Live preset uses 5m bars. Sweep on EURUSD/GBPUSD 5m: "
      "348 trades, 19.5% win rate, +3.253R, PF 2.23, positive on 100% of datasets (train PF 2.33, 228 trades; "
      "test PF 1.85, 120 trades). Only 348 trades and PF below 2.5. Mean target with tiny ATR stop creates "
-     "large R outliers. Research lead only; use small size."],
-    status="rapid",
+     "large R outliers. Now a live library strategy (experimental; weak backtest - use small size)."],
+    status="library",
     default_params={"n": 100, "z": 2.5, "trend": 0, "k": 1.0, "target": "mean", "hold": 20},
     metrics={"trades": 348, "win_rate": 19.5, "expectancy": 3.253, "profit_factor": 2.231, "total_r": 1131.9, "trades_per_day": 2.14},
     train={"trades": 228, "profit_factor": 2.335},
@@ -889,11 +903,11 @@ _add(_s(
     ],
     ["Short-term exhaustion snaps back; a wide stop and small target aim for a high win rate.",
      "One big adverse move erases several small wins; needs a hard stop and discipline."],
-    ["Rapid lead: below the PF 2.5 gate. Live preset uses 5m bars. Sweep on ES/NQ/GC/CL 5m: "
+    ["Rapid setup in live library (experimental): below the PF 2.5 gate. Live preset uses 5m bars. Sweep on ES/NQ/GC/CL 5m: "
      "164 trades, 68.9% win rate, +0.034R, PF 1.11, positive on 75% of datasets (train PF 1.13, "
      "116 trades; test PF 1.07, 48 trades). Below 500 trades and PF below 2.5. "
-     "Research lead only; use small size."],
-    status="rapid",
+     "Now a live library strategy (experimental; weak backtest - use small size)."],
+    status="library",
     default_params={"rsip": 2, "thr": 10, "k": 3.0, "rr": 0.5, "hold": 10},
     metrics={"trades": 164, "win_rate": 68.9, "expectancy": 0.034, "profit_factor": 1.112, "total_r": 5.5, "trades_per_day": 0.58},
     train={"trades": 116, "profit_factor": 1.132},
@@ -911,11 +925,11 @@ _add(_s(
     ],
     ["A 2.5-sigma stretch with a turn often mean-reverts; small target aims for a high win rate.",
      "Low reward-to-risk; a few large losses can outweigh many small wins."],
-    ["Rapid lead: below the PF 2.5 gate. Live preset uses 5m bars. Sweep on ES/NQ/GC/CL 5m: "
+    ["Rapid setup in live library (experimental): below the PF 2.5 gate. Live preset uses 5m bars. Sweep on ES/NQ/GC/CL 5m: "
      "341 trades, 71.3% win rate, +0.049R, PF 1.17, positive on 50% of datasets (train PF 1.11, "
      "242 trades; test PF 1.32, 99 trades). Below 500 trades and PF below 2.5. "
-     "Research lead only; use small size."],
-    status="rapid",
+     "Now a live library strategy (experimental; weak backtest - use small size)."],
+    status="library",
     default_params={"n": 50, "z": 2.5, "k": 3.0, "rr": 0.5, "hold": 20},
     metrics={"trades": 341, "win_rate": 71.3, "expectancy": 0.049, "profit_factor": 1.165, "total_r": 16.6, "trades_per_day": 1.22},
     train={"trades": 242, "profit_factor": 1.111},
@@ -1155,19 +1169,88 @@ _add(_s(
 ))
 
 
+def _mega_summary(mega: dict[str, Any]) -> str:
+    """One honest card warning line built from the fresh Mega Backtest result."""
+    def num(d: Any, key: str, default: float = 0.0) -> float:
+        try:
+            return float((d or {}).get(key, default))
+        except Exception:  # noqa: BLE001
+            return default
+
+    n = int(num(mega, "trades"))
+    tr = mega.get("train") or {}
+    te = mega.get("test") or {}
+    line = (
+        "MEGA BACKTEST (fresh, net of fees, expanded 35-market cache, 2026-12-21): "
+        f"{n:,} trades, win rate {num(mega, 'win_rate'):.1f}%, "
+        f"expectancy {num(mega, 'expectancy'):+.3f}R, profit factor {num(mega, 'profit_factor'):.2f}, "
+        f"train PF {num(tr, 'profit_factor'):.2f} ({int(num(tr, 'trades')):,} trades), "
+        f"test PF {num(te, 'profit_factor'):.2f} ({int(num(te, 'trades')):,} trades), "
+        f"positive on {num(mega, 'positive_datasets_pct'):.1f}% of {int(num(mega, 'datasets'))} datasets."
+    )
+    if mega.get("target_met"):
+        line += " Reached the 1,000-trade target."
+    else:
+        line += (f" Did NOT reach the 1,000-trade target: only {n:,} trades exist on the available data "
+                 "(true sample, not a 1,000-trade result).")
+    fo = mega.get("futures_only")
+    if isinstance(fo, dict) and fo:
+        ftr = fo.get("train") or {}
+        fte = fo.get("test") or {}
+        line += (
+            f" Futures-only subset (~70 days, live-gated universe): {int(num(fo, 'trades')):,} trades, "
+            f"WR {num(fo, 'win_rate'):.1f}%, PF {num(fo, 'profit_factor'):.2f}, "
+            f"train PF {num(ftr, 'profit_factor'):.2f}, test PF {num(fte, 'profit_factor'):.2f} "
+            "(also below 1,000 trades)."
+        )
+    return line
+
+
+# Apply the fresh Mega Backtest to every card without removing any card. The
+# old research notes are kept below the fresh line but marked as superseded, so
+# stale optimistic numbers cannot read as current results.
+for _mode, _mega in _MEGA_MODES.items():
+    _base = STRATEGIES.get(_mode)
+    if not _base or not isinstance(_mega, dict):
+        continue
+    _base["default_params"] = _mega.get("params") or _base.get("default_params") or {}
+    _base["default_metrics"] = dict(_mega)
+    _base["default_train"] = _mega.get("train") or {}
+    _base["default_test"] = _mega.get("test") or {}
+    _base["default_positive_datasets_pct"] = _mega.get("positive_datasets_pct")
+    _base["default_target_met"] = bool(_mega.get("target_met"))
+    _old_warnings = list(_base.get("warnings") or [])
+    _base["warnings"] = [_mega_summary(_mega)] + [
+        "Earlier research note (superseded by the fresh Mega Backtest above): " + str(w)
+        for w in _old_warnings
+    ]
+
+
 def get_strategy(mode: str) -> dict[str, Any] | None:
     base = STRATEGIES.get(mode)
     if base is None:
         return None
     out = dict(base)
     fam = _FAMILIES.get(mode) or {}
-    out["params"] = fam.get("params") or base.get("default_params") or {}
-    out["metrics"] = fam.get("all") or base.get("default_metrics") or {}
-    out["train"] = fam.get("train") or base.get("default_train") or {}
-    out["test"] = fam.get("test") or base.get("default_test") or {}
-    out["positive_datasets_pct"] = (fam.get("positive_datasets_pct")
-                                    if fam.get("positive_datasets_pct") is not None
-                                    else base.get("default_positive_datasets_pct"))
+    mega = _MEGA_MODES.get(mode) or {}
+    if mega:
+        out["params"] = mega.get("params") or fam.get("params") or base.get("default_params") or {}
+        out["metrics"] = {k: v for k, v in mega.items() if k not in ("train", "test", "futures_only", "params")}
+        out["train"] = mega.get("train") or {}
+        out["test"] = mega.get("test") or {}
+        out["positive_datasets_pct"] = mega.get("positive_datasets_pct")
+        out["target_met"] = bool(mega.get("target_met"))
+        out["mega_backtest"] = mega
+        if isinstance(mega.get("futures_only"), dict):
+            out["futures_only"] = mega["futures_only"]
+    else:
+        out["params"] = fam.get("params") or base.get("default_params") or {}
+        out["metrics"] = fam.get("all") or base.get("default_metrics") or {}
+        out["train"] = fam.get("train") or base.get("default_train") or {}
+        out["test"] = fam.get("test") or base.get("default_test") or {}
+        out["positive_datasets_pct"] = (fam.get("positive_datasets_pct")
+                                        if fam.get("positive_datasets_pct") is not None
+                                        else base.get("default_positive_datasets_pct"))
     out["passed"] = fam.get("passed")
     out["sweep"] = {k: fam.get(k) for k in ("params", "train", "test", "positive_datasets_pct", "passed") if k in fam}
     return out
@@ -1237,11 +1320,19 @@ SMART_EXIT_RULES: dict[str, dict[str, float | bool]] = {
     },
 }
 
-# Rapid setups (research_rapid.py): only PF >= 1.0 setups on their live bar size;
-# all are research leads because none met the PF >= 2.5 / 500+ trade gate after
-# real fees in train AND test. RAPID_TIMEFRAMES is the tested/live bar size in
-# seconds; presets and AllOut use it so a mode never runs on untested bars.
-RAPID_MODES: tuple[str, ...] = modes_with_status("rapid")
+# Rapid setups (research_rapid.py): kept as live library strategies after the
+# 2026-12-21 fresh Mega Backtest (expanded universe, net of fees). 4 of 5 now
+# show PF below 1.0 and none met the PF >= 2.5 / 500+ trade gate in train AND
+# test; cards stay selectable with honest warnings. RAPID_MODES stays an explicit
+# tuple for the rapid submenu/all-out style; RAPID_TIMEFRAMES is the tested/live bar
+# size in seconds so a mode never runs on untested bars.
+RAPID_MODES: tuple[str, ...] = (
+    "rapid_orb_ny",
+    "rapid_vwap_reversion",
+    "rapid_fx_vwap_fade",
+    "rapid_rsi2_scalp",
+    "rapid_zscore_scalp",
+)
 RAPID_TIMEFRAMES: dict[str, int] = {
     "rapid_orb_ny": 900,
     "rapid_vwap_reversion": 300,
@@ -1267,6 +1358,15 @@ MODE_TIMEFRAMES["hvn_absorption"] = 900
 MODE_TIMEFRAMES["orb_retest_5m"] = 300
 MODE_TIMEFRAMES["orb_retest_momentum_5m"] = 300
 MODE_TIMEFRAMES["expansion_thrust_15m"] = 900
+# Promoted research-only setups now run on the bar size their card tested.
+MODE_TIMEFRAMES["pre_ny_range_fade"] = 300
+MODE_TIMEFRAMES["rsi2_15m_pullback"] = 900
+MODE_TIMEFRAMES["vwap_sd2_reversion"] = 300
+MODE_TIMEFRAMES["donchian20_trail"] = 900
+MODE_TIMEFRAMES["supertrend_ema200"] = 3600
+MODE_TIMEFRAMES["ath_friday_range_monday_short"] = 300
+MODE_TIMEFRAMES["crypto_evening_drift"] = 3600
+MODE_TIMEFRAMES["last_half_hour"] = 300
 # The three setups that passed the 2026-12-21 honest futures research gate.
 TOP_VALIDATED_MODES: tuple[str, ...] = (
     "orb_retest_5m",

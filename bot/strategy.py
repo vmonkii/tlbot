@@ -715,6 +715,122 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
             return _short(max(prices[-6:]) + 0.1 * atr, 3.0, "Imbalance retracement short")
         return None
 
+    # ---- promoted research-only setups (close-only live approximations) ----
+    if mode == "pre_ny_range_fade":
+        utc_min = utc.hour * 60 + utc.minute
+        if wd == 2 or not (810 <= utc_min < 1200) or len(prices) < 30:
+            return None
+        e200 = _ema(200)
+        if e200 is None:
+            return None
+        # 00:00-13:00 UTC range proxy: up to the prior 156 completed 5m closes,
+        # excluding the sweep bar and the current close.
+        span = min(156, len(prices) - 2)
+        hist = prices[-(span + 2):-2]
+        rng_hi, rng_lo = max(hist), min(hist)
+        rng = rng_hi - rng_lo
+        if rng <= 0:
+            return None
+        if prev < rng_lo and c > rng_lo and c > e200:
+            stop = rng_lo - 0.25 * rng
+            target = rng_lo + 0.5 * rng
+            if stop < c < target:
+                return 1, stop, target, "Pre-NY range fade long: sweep below range, close back inside"
+        if prev > rng_hi and c < rng_hi and c < e200:
+            stop = rng_hi + 0.25 * rng
+            target = rng_hi - 0.5 * rng
+            if target < c < stop:
+                return -1, stop, target, "Pre-NY range fade short: sweep above range, close back inside"
+        return None
+
+    if mode == "rsi2_15m_pullback":
+        if not (570 <= minute < 930) or len(prices) < 100:
+            return None
+        e100 = _ema(100)
+        if e100 is None:
+            return None
+        r4 = rsi(prices, 4)
+        if r4 is not None and r4 < 10 and c > e100:
+            return _long(c - 2.0 * atr, 2.0, "RSI(2) pullback long: RSI(4) below 10 above EMA100")
+        return None
+
+    if mode == "vwap_sd2_reversion":
+        if not (120 <= minute < 300) or len(prices) < 102:
+            return None
+        mean = _sma(100)
+        prev_mean = sma(prices[:-1], 100) if len(prices) > 100 else None
+        if mean is None or prev_mean is None:
+            return None
+        sd = pstdev(prices[-100:])
+        prev_sd = pstdev(prices[-101:-1])
+        if sd <= 0 or prev_sd <= 0:
+            return None
+        prev_lower = prev_mean - 2.5 * prev_sd
+        lower = mean - 2.5 * sd
+        if prev < prev_lower and c > lower and c > prev:
+            return _long(c - 1.5 * atr, 2.0, "VWAP SD2 reversion long: close back above lower band")
+        return None
+
+    if mode == "donchian20_trail":
+        if not (13 <= utc.hour < 16) or len(prices) < 56:
+            return None
+        prior_hi = max(prices[-56:-1])
+        prior_lo = min(prices[-56:-1])
+        buf = 0.25 * atr
+        note_tail = "(no fixed target; preset trailing stop manages the exit)"
+        if c > prior_hi + buf:
+            return 1, c - 1.0 * atr, None, "Donchian 55 breakout long " + note_tail
+        if c < prior_lo - buf:
+            return -1, c + 1.0 * atr, None, "Donchian 55 breakout short " + note_tail
+        return None
+
+    if mode == "supertrend_ema200":
+        if len(prices) < 40:
+            return None
+        e200 = _ema(200)
+        if e200 is None:
+            return None
+        lines, dirs = supertrend_from_closes(prices, 21, 3.5, use_wilder=True)
+        if not lines or not dirs:
+            return None
+        cur_line = lines[-1]
+        cur_dir = dirs[-1]
+        prev_dir = next((d for d in reversed(dirs[:-1]) if d != 0), 0)
+        if cur_line is None or cur_dir == 0:
+            return None
+        if cur_dir > 0 and prev_dir < 0 and c > e200:
+            stop = cur_line if cur_line < c else c - 2.0 * atr
+            return 1, stop, None, "Supertrend flip long above EMA200 (no fixed target)"
+        if cur_dir < 0 and prev_dir > 0 and c < e200:
+            stop = cur_line if cur_line > c else c + 2.0 * atr
+            return -1, stop, None, "Supertrend flip short below EMA200 (no fixed target)"
+        return None
+
+    if mode == "ath_friday_range_monday_short":
+        if wd != 0 or prev_rth is None or day_open is None or not (575 <= minute < 580):
+            return None
+        f_hi, f_lo = prev_rth
+        if f_hi <= f_lo or not (f_lo <= day_open <= f_hi):
+            return None
+        atr_use = max(float(atr), c * 0.001)
+        stop = c + 0.05 * atr_use
+        target = c - 0.75 * atr_use
+        return -1, stop, target, "Friday range Monday short: Monday first RTH bar closes"
+
+    if mode == "crypto_evening_drift":
+        if utc.hour != 22 or utc.minute != 0:
+            return None
+        # Entry at 22:00 UTC; the published 2-hour exit is approximated by a 1R
+        # target and a 2 ATR safety stop (the study tested 0 and 2 ATR stops).
+        return _long(c - 2.0 * atr, 1.0, "Crypto evening drift long: 22:00 UTC (2h exit approximated)")
+
+    if mode == "last_half_hour":
+        if day_open is None or not (930 <= minute < 935) or c == day_open:
+            return None
+        if c > day_open:
+            return _long(c - 1.0 * atr, 0.5, "Last-half-hour momentum long: first half-hour up (15:30 ET)")
+        return _short(c + 1.0 * atr, 0.5, "Last-half-hour momentum short: first half-hour down (15:30 ET)")
+
     # ---- rapid setups (close-only live proxies of research_rapid.py) ----
     if mode == "rapid_orb_ny":
         if orb is None or skip_mon or minute < 600 or minute >= 660:

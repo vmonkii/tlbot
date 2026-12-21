@@ -673,12 +673,17 @@ def _desk_card_md(card_id: str, mode: str, s: dict[str, Any]) -> str:
         lines.append("None.")
     lines += ["", "## Hypothesis", "", f"{s.get('family', 'public')} setup on {tf}.", "", "## Why it should work", ""]
     lines += [f"- {w}" for w in (s.get("why") or [])]
+    tr = s.get("train") or {}
+    te = s.get("test") or {}
     lines += ["", "## Evidence in the source", "", f"Source: {s['source']}", "",
-              "tlbot sweep (net of fees, 70/30 chronological train/test):", "", "```yaml",
+              "Fresh Mega Backtest (net of fees, expanded 35-market cache, 70/30 chronological train/test):", "", "```yaml",
               f"trades: {m.get('trades', 0)}",
+              f"target_met: {bool(s.get('target_met'))}",
               f"win_rate: {m.get('win_rate', 0.0)}",
               f"expectancy: {m.get('expectancy', 0.0)}",
               f"profit_factor: {m.get('profit_factor', 0.0)}",
+              f"train_profit_factor: {tr.get('profit_factor', 0.0)}",
+              f"test_profit_factor: {te.get('profit_factor', 0.0)}",
               f"total_r: {m.get('total_r', 0.0)}",
               f"max_dd: {m.get('max_dd', 0.0)}",
               f"positive_datasets_pct: {s.get('positive_datasets_pct', 0.0)}",
@@ -688,11 +693,18 @@ def _desk_card_md(card_id: str, mode: str, s: dict[str, Any]) -> str:
     lines += ["", "## Parameters", "", "| Parameter | Default |", "|---|---|"]
     for k in sorted(params):
         lines.append(f"| {k} | {params[k]} |")
-    baseline = ("near-pass (see warnings); seeded as a watchlist card" if s.get("status") == "near_pass"
-                else "passed tlbot sweep (net of fees, train/test)")
+    pf = float(m.get("profit_factor") or 0.0)
+    n = int(m.get("trades") or 0)
+    if s.get("status") == "near_pass":
+        baseline = "near-pass (see warnings); seeded as a watchlist card"
+    elif not s.get("target_met") or pf < 1.0:
+        baseline = (f"weak/failed in the fresh Mega Backtest: PF {pf:.2f} over {n:,} trades"
+                    + ("" if s.get("target_met") else "; 1,000-trade target not reached") + " (see warnings)")
+    else:
+        baseline = f"positive PF {pf:.2f} over {n:,} trades; still experimental (see warnings)"
     lines += [
         "", "## Stage record", "",
-        "- **R. Idea:** public strategy adopted from the source above; gate R passed on the sweep.",
+        "- **R. Idea:** public strategy adopted from the source above; live library card (experimental where the fresh backtest is weak).",
         "- **B. Build:** live mode exists in `bot/strategy.py` and `bot/models.py` (close-only approximation).",
         "- **C. Verify:** covered by `tests/test_desk_strategies.py`.",
         f"- **V1. Baseline:** {baseline}.",

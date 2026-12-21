@@ -86,7 +86,9 @@ def test_default_allout_routes_symbols_per_broker(tmp_path):
         "SPX500", "US100", "US30", "BTCUSD", "ETHUSD", "SOLUSD",
         "EURUSD", "GBPUSD", "USDJPY", "XAUUSD",
     ]
-    assert tl.max_open == 10 and tl.tfs == [60, 300, 900]
+    from bot.desk_strategies import MODE_TIMEFRAMES
+    assert tl.max_open == 10
+    assert tl.tfs == sorted({MODE_TIMEFRAMES.get(m, 300) for m in tl.modes})
     assert tl.resolve_market("NAS100.PRO") == "US100"
     assert tl.resolve_market("MES1") == "SPX500"
     assert tl.resolve_market("GOLD") == "XAUUSD"
@@ -129,8 +131,10 @@ def test_custom_allout_timeframes_are_scanned_by_every_setup(tmp_path):
     plain = AllOutScanner(1, cfg, Brain(tmp_path / "plain.db"),
                           {"exec": "paper", "scope": "all", "style": "all",
                            "symbols": ["ETHUSDT"]})
+    from bot.desk_strategies import MODE_TIMEFRAMES
     assert plain.custom_tfs is False
-    assert plain.tfs == list(DEFAULT_ALLOUT_TIMEFRAMES)
+    assert plain.tfs == sorted({MODE_TIMEFRAMES.get(m, 300) for m in plain.modes})
+    assert {60, 300, 900} <= set(plain.tfs)
     assert plain._modes_for_tf(1) == ()
     assert plain._modes_for_tf(900) == tuple(
         m for m in plain.modes if MODE_TIMEFRAMES.get(m, 900) == 900)
@@ -474,3 +478,230 @@ def test_scan_runs_a_quote_attempt_even_after_rate_limit(tmp_path):
 
 async def _async_noop(*args, **kwargs):
     return None
+
+
+# ---------------------------------------------------------------- rate-limit hardening
+
+def test_rate_limit_backoff_grows_with_jitter_and_cap(tmp_path, monkeypatch):
+    import time
+
+    import bot.allout as allout
+
+    sc = _real_allout_scanner(tmp_path)
+    now = time.time()
+    monkeypatch.setattr(allout.random, "uniform", lambda lo, hi: 1.0)
+    delays = [sc._note_rate_limit(now + i * 1000.0) for i in range(6)]
+    assert delays == [30.0, 60.0, 120.0, 240.0, 300.0, 300.0]
+    assert sc._rl_count == 6
+    assert "Broker-side rate limit (Cloudflare 1015)" in sc.skip
+    assert "retry automatically" in sc.skip.lower()
+    assert "Cloudflare 1015" in sc.last_error
+
+    # Jitter bounds: +/-20% around the base, never above the 300s cap.
+    sc2 = _real_allout_scanner(tmp_path / "lo")
+    monkeypatch.setattr(allout.random, "uniform", lambda lo, hi: lo)
+    assert sc2._note_rate_limit(now) == 24.0
+    sc3 = _real_allout_scanner(tmp_path / "hi")
+    monkeypatch.setattr(allout.random, "uniform", lambda lo, hi: hi)
+    assert sc3._note_rate_limit(now) == 36.0
+    for i in range(4):
+        last = sc3._note_rate_limit(now + (i + 1) * 1000.0)
+    assert 240.0 <= last <= 300.0
+    assert sc3._rate_limited_until - (now + 4 * 1000.0) <= 300.0
+
+
+def test_rate_limit_note_is_suppressed_during_pause(tmp_path, monkeypatch):
+    import time
+
+    import bot.allout as allout
+
+    sc = _real_allout_scanner(tmp_path)
+    monkeypatch.setattr(allout.random, "uniform", lambda lo, hi: 1.0)
+    base = time.time()
+    first = sc._note_rate_limit(base)
+    assert first == 30.0
+    note = sc.skip
+    # Repeated failures during the pause do not grow the counter or change the text.
+    assert sc._note_rate_limit(base + 5.0) == 25.0
+    assert sc._note_rate_limit(base + 10.0) == 20.0
+    assert sc._rl_count == 1
+    assert sc.skip == note
+    assert sc.last_error == note
+    # Time passing alone is NOT a successful broker call: the next failure grows.
+    assert sc._note_rate_limit(base + 100.0) == 60.0
+    assert sc._rl_count == 2
+
+
+def test_backoff_resets_only_after_successful_broker_call(tmp_path, monkeypatch):
+    import time
+
+    import bot.allout as allout
+
+    sc = _real_allout_scanner(tmp_path)
+    monkeypatch.setattr(allout.random, "uniform", lambda lo, hi: 1.0)
+    base = time.time()
+    sc._note_rate_limit(base)
+    sc._note_rate_limit(base + 100.0)
+    assert sc._rl_count == 2
+    # Pause elapsed, but no broker succeeded yet.
+    assert sc._rate_limited(base + 400.0) is False
+    assert sc._rl_count == 2
+    sc._note_broker_ok()
+    assert sc._rl_count == 0
+    assert sc._rate_limited_until == 0.0
+    assert sc._rl_note == ""
+    assert "Cloudflare 1015" not in sc.skip
+    # Next limit starts again at the 30s base.
+    assert sc._note_rate_limit(base + 900.0) == 30.0
+
+
+def test_quote_and_open_and_close_pause_without_looping(tmp_path, monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    import bot.allout as allout
+    from bot.brokers import BrokerApiError
+
+    sc = _real_allout_scanner(tmp_path)
+    monkeypatch.setattr(allout.random, "uniform", lambda lo, hi: 1.0)
+    err = BrokerApiError("TradeLocker Cloudflare 1015 block; broker-side rate limit; retrying on the next scan.")
+    calls = []
+
+    class Client:
+        def get_last_price(self, symbol):
+            calls.append(symbol)
+            raise err
+
+        def get_open_position(self, **kwargs):
+            calls.append("position")
+            raise err
+
+    sc._client = Client()
+
+    async def run():
+        with pytest.raises(BrokerApiError):
+            await sc._quote(sc._client, "EURUSD")
+        assert sc._rate_limited()
+        assert calls == ["EURUSD"]
+        # While paused no broker call is attempted (no busy loop or spam).
+        with pytest.raises(BrokerApiError):
+            await sc._quote(sc._client, "EURUSD")
+        assert calls == ["EURUSD"]
+        assert "Broker-side rate limit" in sc.skip
+        assert sc._rl_count == 1
+
+        # Entry path pauses cleanly without sending an order.
+        sc._rate_limited_until = 0.0
+        sc._rl_count = 0
+        trade = SimpleNamespace(symbol="EURUSD", mode="orb15_breakout", qty=0.01, stop=1.09,
+                                target=1.12, risk_money=1.0, side=-1, cost=0.0,
+                                risk_percent=1.0)
+        assert await sc._open_real(trade, 1.10, time.time()) is None
+        assert sc._rate_limited()
+        assert sc._rl_count == 1
+        assert calls[-1] == "position"
+        assert "Broker-side rate limit" in sc.skip
+
+        # Close path leaves the position tracked and pauses instead of dropping it.
+        sc._rate_limited_until = 0.0
+        sc._rl_count = 0
+        pos = SimpleNamespace(symbol="EURUSD", mode="orb15_breakout", qty=0.01, side=1,
+                              entry=1.10, stop=1.09, target=None, trail=0.0, sent_stop=0.0,
+                              best=1.10, activate=0.0, lock=0.0)
+        sc.positions["EURUSD"] = pos
+        sc._close_retry_at = 0.0
+        assert await sc._close(pos, 1.10, time.time(), "stop") is False
+        assert sc.positions.get("EURUSD") is pos
+        assert sc._rate_limited()
+
+    asyncio.run(run())
+
+
+def test_rate_limit_call_sites_pause_and_chart_requeues(tmp_path, monkeypatch):
+    import time
+
+    import bot.allout as allout
+    from bot.brokers import BrokerApiError
+
+    sc = _real_allout_scanner(tmp_path)
+    sc.running = True
+    said = []
+    sc.notify = said.append
+    monkeypatch.setattr(allout.random, "uniform", lambda lo, hi: 1.0)
+    err = BrokerApiError("TradeLocker Cloudflare 1015 block; broker-side rate limit; retrying on the next scan.")
+
+    class Client:
+        def get_last_price(self, symbol):
+            raise err
+
+        def list_open_positions(self, **kwargs):
+            raise err
+
+        def market_is_closed(self, symbol):
+            raise err
+
+    async def run():
+        # Adoption and balance refresh pause instead of crashing.
+        await sc._adopt_open_positions(Client(), time.time())
+        assert sc._rate_limited()
+        sc._rate_limited_until = 0.0
+        sc._rl_count = 0
+        async def _bal_fail():
+            raise err
+        sc._fetch_balance = lambda: (_ for _ in ()).throw(err)
+        sc._balance_ts = 0.0
+        await sc._refresh_balance(time.time())
+        assert sc._rate_limited()
+
+        # A chart setup stays queued for the automatic retry and sends no Telegram error.
+        sc._rate_limited_until = 0.0
+        sc._rl_count = 0
+        sc._client = Client()
+        sc.chart_queue.append(("EURUSD", 1, 0.005, 2.0, "EUR/USD", time.time()))
+        await sc._drain_chart_queue(sc._client)
+        assert len(sc.chart_queue) == 1
+        assert said == []
+        assert sc._rate_limited()
+
+        # Scan returns immediately during the pause and never calls the broker.
+        sc._rate_limited_until = time.time() + 25
+        calls = []
+        orig = Client.get_last_price
+        Client.get_last_price = lambda self, symbol: calls.append(symbol) or 1.1
+        await sc._scan(Client())
+        assert calls == []
+        assert "Paused ~" in sc.skip and "Cloudflare 1015" in sc.skip
+
+    asyncio.run(run())
+
+
+def test_tradelocker_rate_limit_mapping_and_retry_after():
+    import math
+
+    from types import SimpleNamespace
+
+    from bot.brokers import TradeLockerBrokerClient, BrokerApiError, _tl_is_rate_limit_error, _tl_retry_after_seconds
+
+    class Boom(Exception):
+        def __init__(self):
+            self.response = SimpleNamespace(status_code=403,
+                                            headers={"Retry-After": "45"},
+                                            text="<html>Attention Required! error code: 1015</html>")
+
+    exc = Boom()
+    assert _tl_is_rate_limit_error(exc)
+    assert _tl_retry_after_seconds(exc) == 45.0
+    dummy = SimpleNamespace(_call_max_attempts=3, _call_retry_delay=0.01,
+                            _is_transient_tl_error=lambda e: False)
+
+    def fail():
+        raise exc
+
+    with pytest.raises(BrokerApiError) as got:
+        TradeLockerBrokerClient._call_with_retry(dummy, fail)
+    msg = str(got.value)
+    assert "Cloudflare 1015" in msg
+    assert "broker-side rate limit" in msg
+    assert "wait ~45s" in msg
+    assert "retrying on the next scan" in msg
+    assert got.value.retry_after == 45.0
