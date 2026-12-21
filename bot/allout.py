@@ -1350,7 +1350,7 @@ class AllOutScanner:
             await asyncio.sleep(0.15)
         return 'unverified'
 
-    async def _open_real(self, trade: PaperTrade, price: float, now: float) -> PaperTrade | None:
+    async def _open_real(self, trade: PaperTrade, price: float, now: float, allow_add: bool = False) -> PaperTrade | None:
         """Send the entry to the active account. Returns the trade as actually filled, or None."""
         symbol = trade.symbol
         if self._rate_limited():
@@ -1367,7 +1367,7 @@ class AllOutScanner:
             self.skip = f'{symbol}: could not read the account position ({self._why(exc)}); entry skipped.'
             self._failed_until[symbol] = time.time() + 10
             return None
-        if held > 0:
+        if held > 0 and not allow_add:
             self.skip = f'{symbol}: a position AllOut did not open is already on this account; leaving it alone.'
             self._failed_until[symbol] = time.time() + 60
             return None
@@ -2025,7 +2025,52 @@ class AllOutScanner:
             return
         best = max(eligible, key=lambda item: item[0])[1]
         async with self._entry_lock:      # several markets finish a pass at once
-            if symbol in self.positions or len(self.positions) >= self.max_open:
+            existing = self.positions.get(symbol)
+            # Opposite side: the higher-timeframe setup wins.
+            if existing is not None and best.side != existing.side:
+                if best.tf <= existing.tf:
+                    self.skip = (f'{symbol}: existing {existing.tf}m trade outranks '
+                                 f'{best.tf}m setup; keeping current side.')
+                    return
+                # New setup is on a higher timeframe: close the current trade first.
+                closed_ok = await self._close(existing, price, now, 'higher_tf_flip')
+                if not closed_ok:
+                    self.skip = f'{symbol}: could not close the current trade to flip; keeping it.'
+                    return
+                existing = None
+            # Same side: scale in, only if margin allows (like every other entry).
+            if existing is not None and best.side == existing.side:
+                # Smartest (tightest) stop among the two setups, then tighten a
+                # bit more so the combined risk stays inside the budget.
+                if best.side > 0:
+                    smart_stop = max(existing.stop, best.stop)
+                    tightened = price - 0.9 * (price - smart_stop)
+                else:
+                    smart_stop = min(existing.stop, best.stop)
+                    tightened = price + 0.9 * (smart_stop - price)
+                if not math.isfinite(tightened) or tightened <= 0 or tightened == price:
+                    tightened = smart_stop
+                # Margin check for the extra size (real accounts).
+                if self.plan.real:
+                    add_trade = dataclasses.replace(best, stop=tightened, qty=best.qty)
+                    filled = await self._open_real(add_trade, price, now, allow_add=True)
+                    if filled is None:
+                        return
+                # Farther take-profit.
+                if existing.target is not None and best.target is not None:
+                    new_target = (max(existing.target, best.target) if best.side > 0
+                                  else min(existing.target, best.target))
+                else:
+                    new_target = existing.target if existing.target is not None else best.target
+                existing.qty += best.qty
+                existing.stop = tightened
+                existing.target = new_target
+                existing.risk_money += best.risk_money
+                existing.note = (existing.note + ' + ' + best.mode).strip(' +')
+                self.position_price = price
+                self.skip = ''
+                return
+            if len(self.positions) >= self.max_open:
                 return
             if self.plan.real:
                 best = await self._open_real(best, price, now)
