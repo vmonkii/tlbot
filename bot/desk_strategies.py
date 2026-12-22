@@ -521,6 +521,29 @@ _add(_s(
     default_params={"rr": 5.0, "skip_monday": True},
 ))
 _add(_s(
+    "ny_nr7_orb", "NY NR7 Opening Range Breakout (15m)", "opening range breakout", "5m/15m",
+    "Toby Crabel (1990), Day Trading with Short Term Price Patterns and Opening Range Breakout (NR7 + ORB concept; not yet backtested in tlbot)",
+    [
+        "Instruments: NQ/MNQ, ES/MES (liquid equity index futures during NY regular trading hours).",
+        "Contraction filter: trade only after an NR7 day (prior regular session range is narrower than each of the prior 6 sessions) or when the 15m opening range width is <= 0.35x 14-day daily ATR.",
+        "Opening range: mark the high and low of the first 15 minutes of the NY cash session (09:30-09:45 ET).",
+        "Entry: between 09:45 and 11:30 ET, enter on the first 5m close outside the opening range (0.05 ATR buffer) aligned with the 200 EMA trend filter. Max 1 trade per day.",
+        "Stop: midpoint of the opening range (or opposite range extreme when risk <= 1.25x 15m ATR); skip the day if the 15m opening range exceeds 0.5x daily ATR.",
+        "Target: 3R fixed, or exit flat by 15:55 ET (no overnight hold). Optional break-even move after +1.5R once verified in backtest.",
+        "Filters: skip major red-folder news opens (CPI/NFP/FOMC) and avoid Mondays until verified separately. Risk amount is set in the bot.",
+    ],
+    [
+        "Who is on the other side: mean-reversion traders fading the first break out of a coiled range and resting stops just outside the opening range.",
+        "Why it should persist: volatility compression (NR7) clusters before expansion; restricting ORB entries to coiled days avoids already-exhausted, wide-range opens that erode plain ORB expectancy.",
+        "What would kill it: fakeout breakouts that sweep both sides of the opening range, low-volume holiday sessions, news-gap opens, and slippage on stop entries.",
+    ],
+    ["Not yet backtested on tlbot cached data: no win rate, expectancy, PF, or train/test figures are claimed. "
+     "NR7 filtering substantially lowers trade frequency; run a chronological train/test sweep net of costs before risking live capital."],
+    default_params={"nr_lookback": 7, "range_min": 15, "max_or_daily_atr": 0.5, "buffer_atr": 0.05,
+                    "entry_start_min": 585, "cutoff_min": 690, "exit_min": 955,
+                    "stop_mode": "range_mid", "rr": 3.0, "trend": "ema200", "max_per_day": 1},
+))
+_add(_s(
     "ny_rejection_wick_block", "NY Morning Rejection Wick Block (5m)", "rejection block", "5m",
     "tlbot public-source review + 5m bar-close sweep (2026-12-17); generic rules re-tested in tlbot",
     [
