@@ -16,7 +16,8 @@ log = logging.getLogger(__name__)
 ALWAYS_ASK = {"sh", "shell", "code", "desk",
               # anything that starts or reconfigures trading needs a tap; /stop stays instant
               "run", "allout", "plan", "setmode", "setstrategy", "setsymbol", "setaccount", "setbroker",
-              "setcreds", "clearcreds", "risk", "settargets", "settrailing", "settrailpreset", "setlevels", "levels"}  # fix/diagnose only prepare changes; pushing has its own button
+              "setcreds", "clearcreds", "invest", "clearstock", "risk", "settargets", "settrailing",
+              "settrailpreset", "setlevels", "levels"}  # fix/diagnose only prepare changes; pushing has its own button
 MAX_STEPS = 5          # AI follow-ups after approved commands
 DOC_TTL = 30 * 60      # how long a document stays in /ask context
 MAX_DOC_CHARS = 12000
@@ -46,6 +47,9 @@ CAPABILITIES = (
     "Use /desk when the user asks about the desk, validating a strategy, or running a role; request /desk run <role> "
     "instead of saying you cannot.\n"
     "- /think <question>: deep reasoning (draft, critique, final). /debate <trade idea>: bull vs bear vs verdict.\n"
+    "- Stock investing & options (Robinhood/Webull, linked separately with /setcreds robinhood|webull): "
+    "/invest <request>, /portfolio, /clearstock. Plain-text stock/option trade requests are handled directly by the stock module. "
+    "Stock orders are market buys; options are single-leg limit orders (buy-to-open or sell-to-close).\n"
     "If something needs doing, request the action instead of telling the user to type it. "
     "Request ONE /sh, /fix or /diagnose at a time and wait for its result. "
     "A later /sh replaces staged changes, so if a fix is already staged, ask the user to Push it first. "

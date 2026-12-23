@@ -413,7 +413,10 @@ class AllOutScanner:
         self.custom_tfs = (bool(settings.get('timeframes_custom'))
                            or user_tfs != set(DEFAULT_ALLOUT_TIMEFRAMES))
         if self.custom_tfs:
-            self.tfs = sorted(user_tfs)
+            # User-picked timeframes keep each setup on its tested bar size only.
+            # A 15m setup never runs on 1m bars (that made stops far too tight).
+            requested = sorted(user_tfs)
+            self.tfs = [tf for tf in requested if self._modes_for_tf(tf)] or requested
         elif research_tfs:
             # Default basket: every mode runs on its tested bar size (1m/5m/15m).
             self.tfs = sorted(research_tfs)
@@ -941,7 +944,7 @@ class AllOutScanner:
         age = time.time() - self._quote_ts.get(p.symbol if p else self.last_symbol or '', self._started)
         return StatusSnapshot(
             running=self.running, allout=True, allout_markets=len(self.markets), allout_quoted=len(self._quote_ts),
-            allout_slots=len(self.markets) * len(self.modes) * (len(self.tfs) if self.custom_tfs else 1),
+            allout_slots=len(self.markets) * sum(len(self._modes_for_tf(tf)) for tf in self.tfs),
             allout_scope=self.scope, allout_timeframes=tuple(self.tfs),
             allout_mode=self.plan.mode, allout_account=self.plan.account_label,
             allout_symbols=tuple(self.markets.keys()), allout_max_open=self.max_open,
@@ -977,9 +980,8 @@ class AllOutScanner:
             pass
 
     def _modes_for_tf(self, tf: int) -> tuple[str, ...]:
-        """Modes to run on a bar size. Custom timeframes run every picked setup on every picked bar size; defaults keep each setup on its tested bar size."""
-        if self.custom_tfs:
-            return self.modes
+        """Modes to run on a bar size. Every setup runs only on its tested bar size,
+        also when the user picks custom timeframes (no 15m setup on 1m bars)."""
         return tuple(m for m in self.modes if MODE_TIMEFRAMES.get(m, tf) == tf)
 
     def _strategy_settings(self, symbol: str, tf: int, now: float):

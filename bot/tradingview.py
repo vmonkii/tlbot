@@ -12,6 +12,7 @@ the screenshot may also show TradingView's own position lines.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import io
 import json
 import logging
@@ -38,6 +39,7 @@ WIDGET_URL = "https://s.tradingview.com/widgetembed/"
 SIGNIN_URL = "https://www.tradingview.com/accounts/signin/"
 BINANCE_KLINES = "https://data-api.binance.vision/api/v3/klines"
 YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/"
+BIQUOTE_BASE = "https://biquote.io/api"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
@@ -670,6 +672,68 @@ def _yahoo_symbol(name: str, tv: str) -> str:
     return raw
 
 
+# Broker-style MT5 quotes/candles for spot metals, FX and index CFDs (no key).
+# XAUUSD here is spot gold, not GC=F futures (futures trade at a basis and are delayed).
+_BIQUOTE_MAP = {
+    "XAUUSD": "XAUUSD", "XAU/USD": "XAUUSD", "GOLD": "XAUUSD", "GC": "XAUUSD",
+    "GC=F": "XAUUSD", "MGC": "XAUUSD",
+    "XAGUSD": "XAGUSD", "XAG/USD": "XAGUSD", "SILVER": "XAGUSD", "SI=F": "XAGUSD",
+    "SIL": "XAGUSD",
+    "US100": "USTEC", "NAS100": "USTEC", "NDX": "USTEC", "USTEC": "USTEC",
+    "NQ": "USTEC", "NQ=F": "USTEC", "MNQ": "USTEC",
+    "SPX500": "US500", "SPX": "US500", "US500": "US500", "ES": "US500", "ES=F": "US500",
+    "MES": "US500",
+    "US30": "US30", "DJ30": "US30", "DOW30": "US30", "WS30": "US30",
+    "YM": "US30", "YM=F": "US30", "MYM": "US30",
+}
+
+
+def _biquote_symbol(name: str, tv: str) -> str:
+    raw = str(name or "").strip().upper()
+    if raw in _BIQUOTE_MAP:
+        return _BIQUOTE_MAP[raw]
+    if tv in _BIQUOTE_MAP:
+        return _BIQUOTE_MAP[tv]
+    if "." in raw:
+        base = raw.split(".", 1)[0]
+        if base in _BIQUOTE_MAP:
+            return _BIQUOTE_MAP[base]
+    if tv.startswith("FX:"):
+        pair = tv.split(":", 1)[1]
+        if len(pair) == 6:
+            return pair          # EURUSD, GBPJPY, GBPAUD ...
+    return ""
+
+
+def _biquote_bars(symbol: str, interval: str, limit: int) -> list[dict[str, float]]:
+    bint = {"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h",
+            "240": "4h", "D": "1d"}.get(str(interval))
+    if not bint:
+        return []
+    r = requests.get(f"{BIQUOTE_BASE}/{symbol}/ohlc",
+                     params={"interval": bint, "limit": max(2, min(int(limit), 1000))},
+                     headers={"User-Agent": UA, "Accept": "application/json"}, timeout=10)
+    r.raise_for_status()
+    data = r.json()
+    by_time: dict[int, dict[str, float]] = {}
+    for row in data.get("bars") or []:
+        try:
+            raw_t = str(row.get("openTime") or "")
+            dt = _dt.datetime.fromisoformat(raw_t.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=_dt.timezone.utc)
+            t_ms = int(dt.timestamp() * 1000)
+            o, h, l, c = (float(row[k]) for k in ("open", "high", "low", "close"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not all(x > 0 for x in (o, h, l, c)) or h < l:
+            continue
+        vol = row.get("volume") or row.get("tickVolume") or 0
+        by_time[t_ms] = {"t": t_ms, "o": o, "h": h, "l": l, "c": c, "v": float(vol or 0)}
+    out = [by_time[k] for k in sorted(by_time)]
+    return out[-int(limit):]
+
+
 def _resample_bars(bars: list[dict[str, float]], seconds: int) -> list[dict[str, float]]:
     """Group OHLC bars into bigger buckets (e.g. 1h -> 4h) for the chart."""
     step = max(1, int(seconds))
@@ -694,8 +758,13 @@ def _resample_bars(bars: list[dict[str, float]], seconds: int) -> list[dict[str,
     return [buckets[k] for k in order]
 
 
-def _fetch_bars(name: str, interval: str = "15", limit: int = 180) -> list[dict[str, float]]:
-    """Real OHLC bars for the fallback chart (Binance for crypto, Yahoo for the rest)."""
+def _fetch_bars_meta(name: str, interval: str = "15", limit: int = 180) -> tuple[list[dict[str, float]], str]:
+    """Real OHLC bars for charts/seeding plus the data source label.
+
+    Crypto uses Binance; spot metals, FX and index CFDs use the biquote MT5 feed
+    (matches broker XAUUSD spot prices, real candles, live open bar). Yahoo is
+    the fallback for stocks/ETFs and anything else.
+    """
     tv = tv_symbol(name)
     headers = {"User-Agent": UA}
     if tv.startswith("BINANCE:"):
@@ -706,10 +775,19 @@ def _fetch_bars(name: str, interval: str = "15", limit: int = 180) -> list[dict[
                          headers=headers, timeout=12)
         r.raise_for_status()
         return [{"t": int(k[0]), "o": float(k[1]), "h": float(k[2]), "l": float(k[3]),
-                 "c": float(k[4]), "v": float(k[5])} for k in r.json()]
+                 "c": float(k[4]), "v": float(k[5])} for k in r.json()], "Binance"
+    bq = _biquote_symbol(name, tv)
+    if bq:
+        try:
+            bars = _biquote_bars(bq, interval, limit)
+            if len(bars) >= 2:
+                label = "MT5 index CFD feed" if bq in ("USTEC", "US500", "US30") else "MT5 spot feed"
+                return bars, label
+        except Exception as exc:  # noqa: BLE001 - fall back to Yahoo
+            log.debug("biquote bars failed for %s (%s)", name, type(exc).__name__)
     ysym = _yahoo_symbol(name, tv)
     if not ysym:
-        return []
+        return [], ""
     yint = {"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h",
             "240": "1h", "D": "1d"}.get(str(interval), "15m")
     rng = {"1m": "1d", "5m": "1mo", "15m": "1mo", "30m": "1mo", "1h": "1mo",
@@ -731,12 +809,47 @@ def _fetch_bars(name: str, interval: str = "15", limit: int = 180) -> list[dict[
                     "c": float(c), "v": float(v or 0)})
     if str(interval) == "240" and out:
         out = _resample_bars(out, 4 * 3600)
-    return out[-limit:]
+    return out[-limit:], "Yahoo Finance"
+
+
+def _fetch_bars(name: str, interval: str = "15", limit: int = 180) -> list[dict[str, float]]:
+    """Real OHLC bars for the fallback chart (see _fetch_bars_meta)."""
+    return _fetch_bars_meta(name, interval, limit)[0]
+
+
+def _apply_live_price(bars: list[dict[str, float]], price: Any, interval: str) -> list[dict[str, float]]:
+    """If the feed is missing the current candle, append it using the broker signal price.
+
+    Never overwrites a real current candle from the feed: the chart must show real OHLC,
+    and the entry/stop/target lines are drawn separately from the broker signal.
+    """
+    try:
+        px = float(price)
+    except (TypeError, ValueError):
+        return bars
+    if not bars or not (px > 0) or px == float("inf"):
+        return bars
+    tf = {"1": 60, "5": 300, "15": 900, "30": 1800, "60": 3600, "240": 14400,
+          "D": 86400}.get(str(interval), 0)
+    if tf <= 0:
+        return bars
+    last = bars[-1]
+    if not (0.5 <= px / float(last["c"]) <= 2.0):
+        return bars
+    bucket_ms = int(time.time() // tf) * tf * 1000
+    if int(last["t"]) >= bucket_ms:
+        return bars                    # feed already has the current open candle
+    out = [dict(b) for b in bars]
+    last = out[-1]
+    o = float(last["c"])
+    out.append({"t": bucket_ms, "o": o, "h": max(o, px), "l": min(o, px), "c": px, "v": 0.0})
+    return out[-160:]
 
 
 def history_ohlc(name: str, interval: str = "15", limit: int = 300) -> list[tuple[float, float, float, float, float]]:
     """Completed real OHLC bars as (epoch_seconds, open, high, low, close)."""
-    tf_sec = {"1": 60, "5": 300, "15": 900, "30": 1800, "60": 3600}.get(str(interval), 0)
+    tf_sec = {"1": 60, "5": 300, "15": 900, "30": 1800, "60": 3600, "240": 14400,
+              "D": 86400}.get(str(interval), 0)
     bars = _fetch_bars(name, interval, int(limit) + 1)
     if not bars:
         return []
@@ -759,7 +872,8 @@ def history_ohlc(name: str, interval: str = "15", limit: int = 300) -> list[tupl
 
 def history_closes(name: str, interval: str = "15", limit: int = 260) -> list[float]:
     """Completed real bar closes for seeding indicators before live ticks arrive."""
-    tf_sec = {"1": 60, "5": 300, "15": 900, "30": 1800, "60": 3600}.get(str(interval), 0)
+    tf_sec = {"1": 60, "5": 300, "15": 900, "30": 1800, "60": 3600, "240": 14400,
+              "D": 86400}.get(str(interval), 0)
     bars = _fetch_bars(name, interval, int(limit) + 1)
     if not bars:
         return []
@@ -793,39 +907,67 @@ def render_chart(name: str, interval: str, bars: list[dict[str, float]], *,
 
     bars = bars[-160:]
     closes = [b["c"] for b in bars]
+    flat_count = sum(1 for b in bars
+                     if abs(float(b["c"]) - float(b["o"])) < 1e-12
+                     and abs(float(b["h"]) - float(b["l"])) < 1e-12)
+    close_only = len(bars) > 5 and flat_count > len(bars) * 0.6   # quote feed has no intraday OHLC
     x = list(range(len(bars)))
     fig = Figure(figsize=(13.66, 8.2), dpi=100, facecolor="#f5f7fb")
     FigureCanvasAgg(fig)
     ax = fig.add_axes([0.055, 0.12, 0.915, 0.76])
     ax.set_facecolor("#ffffff")
-    for i, b in enumerate(bars):
-        up = b["c"] >= b["o"]
-        color = "#0a9d6e" if up else "#d9455f"
-        ax.vlines(i, b["l"], b["h"], color=color, linewidth=0.9, zorder=2)
-        body_b = min(b["o"], b["c"])
-        body_h = abs(b["c"] - b["o"])
-        if body_h <= 0:
-            ax.hlines(b["c"], i - 0.32, i + 0.32, color=color, linewidth=1.0, zorder=3)
-        else:
-            ax.add_patch(Rectangle((i - 0.32, body_b), 0.64, body_h, facecolor=color,
-                                   edgecolor=color, linewidth=0.6, zorder=3))
+    if close_only:
+        ax.plot(x, closes, color="#0f766e", linewidth=1.4, label="Close (feed has no OHLC)", zorder=3)
+    else:
+        for i, b in enumerate(bars):
+            up = b["c"] >= b["o"]
+            color = "#0a9d6e" if up else "#d9455f"
+            ax.vlines(i, b["l"], b["h"], color=color, linewidth=0.9, zorder=2)
+            body_b = min(b["o"], b["c"])
+            body_h = abs(b["c"] - b["o"])
+            if body_h <= 0:
+                ax.hlines(b["c"], i - 0.32, i + 0.32, color=color, linewidth=1.0, zorder=3)
+            else:
+                ax.add_patch(Rectangle((i - 0.32, body_b), 0.64, body_h, facecolor=color,
+                                       edgecolor=color, linewidth=0.6, zorder=3))
     if len(closes) >= 20:
         e20 = _ema_series(closes, 20)[-len(bars):]
         ax.plot(x, e20, color="#2563eb", linewidth=1.2, label="EMA20", zorder=4)
     if len(closes) >= 50:
         e50 = _ema_series(closes, 50)[-len(bars):]
         ax.plot(x, e50, color="#f59e0b", linewidth=1.2, label="EMA50", zorder=4)
+    last = closes[-1]
+    level_vals: list[float] = []
     if signal:
+        offsets = {"target": 12, "entry": 0, "stop": -13}
         for key, color, label in (("entry", "#2563eb", "Entry"), ("stop", "#dc2626", "Stop"),
                                   ("target", "#0a9d6e", "Target")):
             val = signal.get(key)
-            if val:
-                ax.axhline(float(val), color=color, linewidth=1.1, linestyle="--", alpha=0.85, zorder=1)
-                ax.text(len(bars) - 0.5, float(val), f" {label} {float(val):.6g}", color=color,
-                        fontsize=9, va="bottom", ha="right", fontweight="bold")
-    last = closes[-1]
+            if val not in (None, "", 0, 0.0):
+                try:
+                    fval = float(val)
+                except (TypeError, ValueError):
+                    continue
+                if not (fval > 0) or fval == float("inf"):
+                    continue
+                level_vals.append(fval)
+                ax.axhline(fval, color=color, linewidth=1.1, linestyle="--", alpha=0.85, zorder=1)
+                ax.annotate(f"{label} {fval:.6g}", xy=(len(bars) - 0.7, fval),
+                            xytext=(0, offsets[key]), textcoords="offset points",
+                            color=color, fontsize=9, ha="right", va="center", fontweight="bold",
+                            bbox=dict(boxstyle="round,pad=0.18", fc="#ffffff", ec=color, lw=0.6, alpha=0.9),
+                            annotation_clip=False, zorder=6)
+    low, high = min(closes), max(closes)
+    if level_vals:
+        # Keep nearby signal levels inside the y-window; ignore far-away levels.
+        near = [v for v in level_vals if 0.85 * last <= v <= 1.15 * last]
+        if near:
+            low = min(low, min(near)); high = max(high, max(near))
+    pad = max((high - low) * 0.06, abs(last) * 0.0004, 1e-9)
+    ax.set_ylim(low - pad, high + pad)
     ax.axhline(last, color="#64748b", linewidth=0.8, linestyle=":", alpha=0.8, zorder=1)
-    ax.text(len(bars) - 0.5, last, f" {last:.6g}", color="#334155", fontsize=9, va="top", ha="right")
+    ax.text(0.2, last, f" {last:.6g}", color="#334155", fontsize=9, va="center", ha="left",
+            bbox=dict(boxstyle="round,pad=0.18", fc="#ffffff", ec="none", alpha=0.85), zorder=6)
     if len(bars) <= 8:
         step = 1
     else:
@@ -847,12 +989,14 @@ def render_chart(name: str, interval: str, bars: list[dict[str, float]], *,
                 "240": "4h", "D": "1D"}.get(str(interval), f"{interval}")
     when = time.strftime("%a %H:%M UTC", time.gmtime())
     setup_title = str((signal or {}).get("setup") or "").strip()
+    source = str((signal or {}).get("source") or "").strip()
+    data_txt = "close-only line" if close_only else "candles"
     if setup_title:
-        head = f"{setup_title}  ·  {str(name).upper()}  ·  {when}"
-        sub = f"AllOut setup photo · {tf_label} bars from real OHLC data"
+        head = f"{setup_title}  ·  {str(name).upper()}  ·  {tf_label}  ·  {when}"
+        sub = f"AllOut setup photo · {tf_label} {data_txt}" + (f" · {source}" if source else "")
     else:
         head = f"{str(name).upper()}  ·  {tf_label}  ·  {when}"
-        sub = "tlbot fallback chart (TradingView screenshot was blank) · real OHLC bars"
+        sub = f"tlbot fallback chart · {tf_label} {data_txt}" + (f" · {source}" if source else "")
     if len(head) > 86:
         head = head[:83].rstrip() + "..."
     fig.text(0.055, 0.945, head, fontsize=14 if setup_title else 15,
@@ -921,15 +1065,22 @@ def chart_image(name: str, *, positions: list[dict[str, Any]] | None = None,
             meta.update({"source": "tradingview", "fallback": False, "url": link})
         return _overlay_positions(png, positions or [])
     bars: list[dict[str, float]] = []
+    source = ""
     try:
-        bars = _fetch_bars(name, interval)
+        bars, source = _fetch_bars_meta(name, interval)
     except Exception as exc:  # noqa: BLE001
         log.warning("Fallback chart bars failed (%s)", type(exc).__name__)
     if bars:
         try:
-            png = render_chart(name, interval, bars, signal=signal, positions=positions or [])
+            sig = dict(signal or {})
+            sig.setdefault("source", source)
+            if sig.get("price") not in (None, "", 0, 0.0):
+                bars = _apply_live_price(bars, sig.get("price"), interval)
+            if not sig.get("source"):
+                sig["source"] = source
+            png = render_chart(name, interval, bars, signal=sig, positions=positions or [])
             if meta is not None:
-                meta.update({"source": "tlbot", "fallback": True, "url": link})
+                meta.update({"source": "tlbot", "fallback": True, "url": link, "bars_from": source})
             return png
         except Exception as exc:  # noqa: BLE001
             log.warning("Fallback chart render failed (%s)", type(exc).__name__)

@@ -109,8 +109,8 @@ def test_default_allout_routes_symbols_per_broker(tmp_path):
     assert len(DEFAULT_ALLOUT_SYMBOLS) == 10
 
 
-def test_custom_allout_timeframes_are_scanned_by_every_setup(tmp_path):
-    from bot.brain import Brain, DEFAULT_ALLOUT_TIMEFRAMES
+def test_custom_allout_timeframes_keep_each_setup_on_its_tested_bar_size(tmp_path):
+    from bot.brain import Brain
     from bot.desk_strategies import MODE_TIMEFRAMES
 
     cfg = UserConfig(broker="tradelocker")
@@ -119,19 +119,34 @@ def test_custom_allout_timeframes_are_scanned_by_every_setup(tmp_path):
                         "timeframes": [1, 5, 30, 60, 300, 900, 3600],
                         "symbols": ["ETHUSDT"]})
     assert sc.custom_tfs is True
-    assert sc.tfs == [1, 5, 30, 60, 300, 900, 3600]
-    assert sc._modes_for_tf(1) == sc.modes
-    assert sc._modes_for_tf(30) == sc.modes
-    assert sc._modes_for_tf(3600) == sc.modes
+    # 1s/5s/30s have no setup tested on them; they are dropped, never forced onto modes.
+    assert sc.tfs == [60, 300, 900, 3600]
+    assert sc._modes_for_tf(1) == ()
+    assert sc._modes_for_tf(5) == ()
+    assert sc._modes_for_tf(30) == ()
+    assert sc._modes_for_tf(60) == tuple(
+        m for m in sc.modes if MODE_TIMEFRAMES.get(m, 60) == 60)
+    assert sc._modes_for_tf(300) == tuple(
+        m for m in sc.modes if MODE_TIMEFRAMES.get(m, 300) == 300)
+    assert sc._modes_for_tf(900) == tuple(
+        m for m in sc.modes if MODE_TIMEFRAMES.get(m, 900) == 900)
+    assert set(sc._modes_for_tf(60)) != set(sc.modes)
+    for mode in sc._modes_for_tf(60):
+        assert MODE_TIMEFRAMES.get(mode, 300) == 60
     snap = sc.snapshot
-    assert snap.allout_timeframes == (1, 5, 30, 60, 300, 900, 3600)
-    assert snap.allout_slots == len(sc.markets) * 7 * len(sc.modes)
+    assert snap.allout_timeframes == (60, 300, 900, 3600)
+    assert snap.allout_slots == len(sc.markets) * sum(
+        len(sc._modes_for_tf(tf)) for tf in sc.tfs)
+
+    # A 15m setup must never appear in the 1m scan list.
+    if "volume_breakout_15m" in sc.modes:
+        assert "volume_breakout_15m" not in sc._modes_for_tf(60)
+        assert "volume_breakout_15m" in sc._modes_for_tf(900)
 
     # The default list keeps each setup on its tested bar size.
     plain = AllOutScanner(1, cfg, Brain(tmp_path / "plain.db"),
                           {"exec": "paper", "scope": "all", "style": "all",
                            "symbols": ["ETHUSDT"]})
-    from bot.desk_strategies import MODE_TIMEFRAMES
     assert plain.custom_tfs is False
     assert plain.tfs == sorted({MODE_TIMEFRAMES.get(m, 300) for m in plain.modes})
     assert {60, 300, 900} <= set(plain.tfs)
@@ -139,13 +154,16 @@ def test_custom_allout_timeframes_are_scanned_by_every_setup(tmp_path):
     assert plain._modes_for_tf(900) == tuple(
         m for m in plain.modes if MODE_TIMEFRAMES.get(m, 900) == 900)
 
-    # An explicit /allout tf with the default values still counts as custom.
+    # An explicit /allout tf with the default values still counts as custom,
+    # but still runs every setup only on its tested bar size.
     forced = AllOutScanner(1, cfg, Brain(tmp_path / "forced.db"),
                            {"exec": "paper", "scope": "all", "style": "all",
                             "timeframes": [60, 300, 900], "timeframes_custom": True,
                             "symbols": ["ETHUSDT"]})
     assert forced.custom_tfs is True and forced.tfs == [60, 300, 900]
-    assert forced._modes_for_tf(60) == forced.modes
+    assert forced._modes_for_tf(60) == tuple(
+        m for m in forced.modes if MODE_TIMEFRAMES.get(m, 60) == 60)
+    assert forced._modes_for_tf(60) != forced.modes
 
 
 class _AdoptClient:

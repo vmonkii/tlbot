@@ -19,3 +19,4 @@ pytest
 pyte>=0.8.2
 pymongo>=4.6
 dnspython>=2.4.0
+robin-stocks>=3.4.0

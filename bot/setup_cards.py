@@ -123,7 +123,13 @@ def build_caption(*, symbol: str, side: int, tf: Any, setup_mode: str, entry: An
     lines.append(" · ".join(bits))
     text = " ".join(str(note or "").split())
     if text:
-        lines.append(("Why: " if not caught else "Note: ") + text[:160])
+        low = text.lower()
+        if "rate limit" in low or "cloudflare" in low or "paused ~" in low:
+            text = "broker rate limit - AllOut retries automatically"
+        else:
+            text = text.split(". ")[0][:120]
+    if text:
+        lines.append(("Why: " if not caught else "Note: ") + text)
     badge = str(account_mode or "").strip().upper()
     if badge:
         lines.append(f"AllOut · {'SIM' if badge == 'SIMULATION' else badge}")
@@ -153,9 +159,14 @@ def _send_job(job: dict[str, Any]) -> None:
         note=str(job.get("note") or ""), account_mode=str(job.get("account_mode") or ""),
     )
     png = b""
+    title = setup_short(job.get("setup_mode"))
+    tft = tf_text(tf)
+    # Drop a duplicated timeframe suffix from the setup title ("... 15m · 15m").
+    import re as _re
+    title = _re.sub(r"\s*(?:1m|5m|15m|30m|1h|4h|1d|\d+m)\s*$", "", title, flags=_re.I).strip() or title
     signal = {
         "entry": job.get("entry"), "stop": job.get("stop"), "target": target,
-        "setup": f"{setup_short(job.get('setup_mode'))} · {tf_text(tf)}",
+        "price": job.get("entry"), "setup": title, "tf": tft,
     }
     try:
         from bot import tradingview

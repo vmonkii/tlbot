@@ -1290,6 +1290,9 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("help", self._help))
         self._app.add_handler(CommandHandler("setbroker", self._setbroker))
         self._app.add_handler(CommandHandler("setcreds", self._setcreds))
+        self._app.add_handler(CommandHandler("invest", self._invest))
+        self._app.add_handler(CommandHandler("portfolio", self._portfolio))
+        self._app.add_handler(CommandHandler("clearstock", self._clearstock))
         self._app.add_handler(CommandHandler("vestscan", self._vestscan))
         self._app.add_handler(CommandHandler("accounts", self._accounts))
         self._app.add_handler(CommandHandler("setaccount", self._setaccount))
@@ -1609,6 +1612,14 @@ class TelegramTradingBot:
         if not file_push.is_authorized(update):
             await update.message.reply_text("🚫 Not authorized.")
             return
+        from bot import stock_invest
+        if stock_invest.looks_like_stock_request(question):
+            reply = await asyncio.to_thread(stock_invest.handle_text, self._store, update.effective_user.id, question)
+            if reply:
+                self._append_chat_log("USER", question)
+                self._append_chat_log("NOVA", reply)
+                await update.message.reply_text(reply[:4000])
+                return
         if freebuff_tasks.chat_available():
             if getattr(self, "_freebuff_busy", False):
                 await update.message.reply_text("⏳ Freebuff is still working on the last task. Wait, or send /freebuff stop.")
@@ -3459,6 +3470,24 @@ class TelegramTradingBot:
             await self._show_main_menu(update)
 
     @staticmethod
+    def _stock_help_text() -> str:
+        return (
+            "📈 <b>Stock investing &amp; options (Robinhood / Webull)</b>\n"
+            "<code>/setcreds robinhood &lt;email&gt; &lt;password&gt; [mfa_secret|6-digit_code|-] [live|dry]</code>\n"
+            "<code>/setcreds webull &lt;app_key&gt; &lt;app_secret&gt; [access_token|-] [live|dry] [account=...]</code>\n"
+            "Preview with no login and no real orders: <code>/setcreds robinhood dry</code> or "
+            "<code>/setcreds webull dry</code> (optional <code>cash=5000</code>).\n"
+            "<code>/invest ...</code> or plain text:\n"
+            "• use my robinhood funds to diversify into 5 stocks\n"
+            "• invest $500 in NVDA and AMD on webull\n"
+            "• buy 10 shares of Apple on robinhood\n"
+            "• buy 1 NVDA 200 call exp 2027-01-15 [limit 20.50]\n"
+            "• sell to close 1 NVDA 200 call exp 2027-01-15 limit 25\n"
+            "<code>/portfolio</code> stocks + options · <code>/clearstock [robinhood|webull]</code>\n"
+            "Auto picks use web/news/social research + Yahoo trending. Stock orders are market buys; "
+            "options are single-leg limit orders (GFD, buy-to-open / sell-to-close only). Not investment advice."
+        )
+
     def _help_text() -> str:
         return (
             "❓ <b>HELP &amp; COMMANDS</b>\n"
@@ -3525,8 +3554,29 @@ class TelegramTradingBot:
             "⚠️ <i>This bot places real automated orders once /run is active. Paper trade first.</i>"
         )
 
+    @staticmethod
+    def _help_parts() -> list[str]:
+        """Split help (including the stock/options section) into Telegram-safe messages."""
+        text = TelegramTradingBot._help_text() + "\n\n" + TelegramTradingBot._stock_help_text()
+        chunks: list[str] = []
+        cur = ""
+        for block in re.split(r"\n\s*\n", text):
+            candidate = block if not cur else cur + "\n\n" + block
+            if len(candidate) > 3800 and cur:
+                chunks.append(cur)
+                cur = block
+            else:
+                cur = candidate
+        if cur:
+            chunks.append(cur)
+        return chunks
+
     async def _help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        await update.message.reply_text(self._help_text(), parse_mode=HTML)
+        for part in self._help_parts():
+            try:
+                await update.message.reply_text(part, parse_mode=HTML)
+            except Exception:  # noqa: BLE001 - HTML/limit issues must not hide the help
+                await update.message.reply_text(_strip_tags(part))
 
     async def _setbroker(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if len(context.args) != 1:
@@ -3579,10 +3629,101 @@ class TelegramTradingBot:
         doc.name = "vest_scan.txt"
         await update.message.reply_document(doc, caption="Forward this file to Claude to capture the selectors.")
 
+    async def _set_stock_creds(self, update: Update, context: ContextTypes.DEFAULT_TYPE, args: list[str]) -> None:
+        """Save & verify Robinhood/Webull credentials (separate from the engine broker)."""
+        from bot import stock_brokers
+        broker = stock_brokers.canonical_stock_broker(args[0]) if args else ""
+        if not broker:
+            await update.message.reply_text("Usage: /setcreds robinhood ... | /setcreds webull ... (see /help)")
+            return
+        try:
+            creds = stock_brokers.parse_stock_creds(broker, args[1:])
+        except stock_brokers.StockBrokerError as exc:
+            await update.message.reply_text(str(exc))
+            return
+        user_id = update.effective_user.id
+        mode = str(creds.get("mode") or "live").lower()
+        if mode == "dry":
+            self._store.save_stock_creds(user_id, broker, creds)
+            cash = float(creds.get("dry_cash") or 10000.0)
+            await update.message.reply_text(
+                f"{broker.title()} linked in DRY RUN mode (preview only, no login, no real orders).\n"
+                f"Simulated cash: ${cash:,.2f}\n"
+                "Ask: 'use my robinhood funds to diversify into 5 stocks' or "
+                "'buy 1 NVDA 200 call exp 2027-01-15'. /portfolio shows it."
+            )
+            return
+        await update.message.reply_text(f"Checking {broker.title()} login...")
+        try:
+            client = stock_brokers.get_stock_client(broker, creds, user_id)
+            summary = await asyncio.to_thread(client.account_summary)
+        except Exception as exc:  # noqa: BLE001
+            detail = str(exc) if isinstance(exc, stock_brokers.StockBrokerError) else f"{type(exc).__name__}: {exc}"
+            await update.message.reply_text(
+                f"Could not link {broker.title()}: {detail[:500]}\nNothing was saved. Check the details and try again."
+            )
+            return
+        self._store.save_stock_creds(user_id, broker, creds)
+        summary = summary if isinstance(summary, dict) else {}
+        acct = summary.get("account_id") or summary.get("account_number") or "default"
+        await update.message.reply_text(
+            f"{broker.title()} linked (LIVE). Credentials saved encrypted.\n"
+            f"Account: {acct}\n"
+            f"Equity ${float(summary.get('equity') or 0):,.2f} · Cash ${float(summary.get('cash') or 0):,.2f} · "
+            f"Buying power ${float(summary.get('buying_power') or 0):,.2f}\n"
+            "Ask in plain text: 'use my robinhood funds to diversify into 5 stocks', "
+            "'buy $500 of NVDA on webull', or 'buy 1 NVDA 200 call exp 2027-01-15'. /portfolio to view."
+        )
+
+    async def _invest(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not file_push.is_authorized(update):
+            await update.message.reply_text("🚫 Not authorized.")
+            return
+        from bot import stock_invest
+        text = " ".join(context.args or [])
+        reply = await asyncio.to_thread(
+            stock_invest.handle_invest_command, self._store, update.effective_user.id, text
+        )
+        self._append_chat_log("USER", f"/invest {text}".strip())
+        self._append_chat_log("NOVA", reply)
+        await update.message.reply_text(reply[:4000])
+
+    async def _portfolio(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not file_push.is_authorized(update):
+            await update.message.reply_text("🚫 Not authorized.")
+            return
+        from bot import stock_invest
+        reply = await asyncio.to_thread(
+            stock_invest.handle_portfolio_command, self._store, update.effective_user.id
+        )
+        await update.message.reply_text(reply[:4000])
+
+    async def _clearstock(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not file_push.is_authorized(update):
+            await update.message.reply_text("🚫 Not authorized.")
+            return
+        from bot import stock_brokers
+        args = context.args or []
+        user_id = update.effective_user.id
+        if not args:
+            self._store.delete_stock_creds(user_id)
+            await update.message.reply_text("Stock broker credentials removed (Robinhood + Webull).")
+            return
+        broker = stock_brokers.canonical_stock_broker(args[0])
+        if not broker:
+            await update.message.reply_text("Usage: /clearstock [robinhood|webull]")
+            return
+        self._store.delete_stock_creds(user_id, broker)
+        await update.message.reply_text(f"{broker.title()} credentials removed.")
+
     async def _setcreds(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         args = context.args
         if not args:
             await update.message.reply_text("Use /help to see broker-specific /setcreds formats.")
+            return
+        from bot import stock_brokers
+        if stock_brokers.canonical_stock_broker(args[0]):
+            await self._set_stock_creds(update, context, args)
             return
 
         user_id = update.effective_user.id
@@ -5027,7 +5168,10 @@ class TelegramTradingBot:
         config.account_spec = None
         config.enabled = False
         self._store.save_user_config(user_id, config)
-        await update.message.reply_text("Credentials and account selection removed.")
+        self._store.delete_stock_creds(user_id)
+        await update.message.reply_text(
+            "Credentials removed (engine broker + linked Robinhood/Webull) and account selection cleared."
+        )
 
     async def _listsymbols(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Show what symbols are actually available on the user's broker.
@@ -5207,12 +5351,20 @@ class TelegramTradingBot:
             return
 
         if data == "menu:help":
+            parts = self._help_parts()
             await self._send_menu_message(
                 update,
-                self._help_text(),
+                parts[0],
                 reply_markup=self._main_menu_markup(),
                 parse_mode=HTML,
             )
+            chat_id = update.effective_chat.id if update.effective_chat else None
+            for extra_part in parts[1:]:
+                if chat_id is not None and getattr(context, "bot", None) is not None:
+                    try:
+                        await context.bot.send_message(chat_id=chat_id, text=extra_part, parse_mode=HTML)
+                    except Exception:  # noqa: BLE001
+                        await context.bot.send_message(chat_id=chat_id, text=_strip_tags(extra_part))
             return
 
         if data == "menu:instruments":
