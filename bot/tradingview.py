@@ -670,13 +670,37 @@ def _yahoo_symbol(name: str, tv: str) -> str:
     return raw
 
 
+def _resample_bars(bars: list[dict[str, float]], seconds: int) -> list[dict[str, float]]:
+    """Group OHLC bars into bigger buckets (e.g. 1h -> 4h) for the chart."""
+    step = max(1, int(seconds))
+    buckets: dict[int, dict[str, float]] = {}
+    order: list[int] = []
+    for b in bars:
+        try:
+            key = int(float(b["t"]) / 1000.0 // step)
+            o, h, l, c = float(b["o"]), float(b["h"]), float(b["l"]), float(b["c"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        cur = buckets.get(key)
+        if cur is None:
+            buckets[key] = {"t": key * step * 1000, "o": o, "h": h, "l": l, "c": c,
+                            "v": float(b.get("v") or 0.0)}
+            order.append(key)
+        else:
+            cur["h"] = max(cur["h"], h)
+            cur["l"] = min(cur["l"], l)
+            cur["c"] = c
+            cur["v"] += float(b.get("v") or 0.0)
+    return [buckets[k] for k in order]
+
+
 def _fetch_bars(name: str, interval: str = "15", limit: int = 180) -> list[dict[str, float]]:
     """Real OHLC bars for the fallback chart (Binance for crypto, Yahoo for the rest)."""
     tv = tv_symbol(name)
     headers = {"User-Agent": UA}
     if tv.startswith("BINANCE:"):
         sym = tv.split(":", 1)[1]
-        bint = {"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h", "240": "1h",
+        bint = {"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h", "240": "4h",
                 "D": "1d"}.get(str(interval), "15m")
         r = requests.get(BINANCE_KLINES, params={"symbol": sym, "interval": bint, "limit": limit},
                          headers=headers, timeout=12)
@@ -690,6 +714,8 @@ def _fetch_bars(name: str, interval: str = "15", limit: int = 180) -> list[dict[
             "240": "1h", "D": "1d"}.get(str(interval), "15m")
     rng = {"1m": "1d", "5m": "1mo", "15m": "1mo", "30m": "1mo", "1h": "1mo",
            "1d": "3mo"}.get(yint, "1mo")
+    if str(interval) == "240":
+        rng = "3mo"                    # 3 months of 1h bars -> resampled to 4h below
     r = requests.get(YAHOO_CHART + urllib.parse.quote(ysym, safe=""), params={"range": rng, "interval": yint},
                      headers=headers, timeout=12)
     r.raise_for_status()
@@ -703,6 +729,8 @@ def _fetch_bars(name: str, interval: str = "15", limit: int = 180) -> list[dict[
             continue
         out.append({"t": int(t) * 1000, "o": float(o), "h": float(h), "l": float(l),
                     "c": float(c), "v": float(v or 0)})
+    if str(interval) == "240" and out:
+        out = _resample_bars(out, 4 * 3600)
     return out[-limit:]
 
 
@@ -818,10 +846,18 @@ def render_chart(name: str, interval: str, bars: list[dict[str, float]], *,
     tf_label = {"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h",
                 "240": "4h", "D": "1D"}.get(str(interval), f"{interval}")
     when = time.strftime("%a %H:%M UTC", time.gmtime())
-    fig.text(0.055, 0.945, f"{str(name).upper()}  ·  {tf_label}  ·  {when}", fontsize=15,
+    setup_title = str((signal or {}).get("setup") or "").strip()
+    if setup_title:
+        head = f"{setup_title}  ·  {str(name).upper()}  ·  {when}"
+        sub = f"AllOut setup photo · {tf_label} bars from real OHLC data"
+    else:
+        head = f"{str(name).upper()}  ·  {tf_label}  ·  {when}"
+        sub = "tlbot fallback chart (TradingView screenshot was blank) · real OHLC bars"
+    if len(head) > 86:
+        head = head[:83].rstrip() + "..."
+    fig.text(0.055, 0.945, head, fontsize=14 if setup_title else 15,
              fontweight="bold", color="#0f172a")
-    fig.text(0.055, 0.912, "tlbot fallback chart (TradingView screenshot was blank) · real OHLC bars",
-             fontsize=10, color="#64748b")
+    fig.text(0.055, 0.912, sub, fontsize=10, color="#64748b")
     if len(closes) >= 50:
         ax.legend(loc="upper left", fontsize=9, frameon=False)
     buf = io.BytesIO()

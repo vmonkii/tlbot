@@ -369,6 +369,36 @@ def test_default_exits_and_legacy_upgrade(tmp_path):
     assert g.strategy.symbol == "MNQM6"
 
 
+def test_setup_photos_fire_for_every_setup_with_name_and_tf(tmp_path, monkeypatch):
+    import time
+
+    from bot import setup_cards
+    from bot.allout import PaperTrade
+
+    sc = _real_allout_scanner(tmp_path)
+    calls = []
+    monkeypatch.setattr(setup_cards, "spawn_setup_photo", lambda **kw: calls.append(kw) or True)
+    now = time.time()
+
+    def mk(mode, tf, side):
+        return PaperTrade("EURUSD", mode, tf, side, 1.10, 1.09, 1.12, 0.5, 0.0,
+                          100000.0, 0.0, 0.5, 1.0, now, 0.8, "note", False)
+
+    best = mk("orb_retest_5m", 300, 1)
+    other = mk("ny_orb_1m_trail", 60, 1)
+    sc._notify_setup_photos("EURUSD", [(2.0, best), (1.0, other)], best, caught=True)
+    assert len(calls) == 2
+    by_mode = {c["setup_mode"]: c for c in calls}
+    caught = by_mode["orb_retest_5m"]
+    seen = by_mode["ny_orb_1m_trail"]
+    assert caught["caught"] is True and caught["tf"] == 300 and caught["chat_id"] == 1
+    assert seen["caught"] is False and seen["tf"] == 60 and seen["chat_id"] == 1
+    assert "stronger setup picked" in seen["note"]
+    # The same setup on the same bar bucket never sends a second photo.
+    sc._notify_setup_photos("EURUSD", [(2.0, best), (1.0, other)], best, caught=True)
+    assert len(calls) == 2
+
+
 def test_closed_market_pauses_chart_entry_and_does_not_spam(tmp_path):
     import time
 

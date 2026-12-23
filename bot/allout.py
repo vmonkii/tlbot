@@ -36,6 +36,7 @@ from bot.instruments import (
 from bot.levels import fetch_levels, resolve_source
 from bot.desk_strategies import LEGACY_MODE_ALIASES, MODE_TIMEFRAMES, RAPID_TIMEFRAMES, SMART_EXIT_RULES
 from bot.models import ALWAYS_IN_MODES, SUPPORTED_STRATEGY_MODES, UserConfig
+from bot.setup_cards import tf_text
 from bot.strategy import ScalpStrategy, StrategySignal
 
 SCOPES = {'market', 'strategies', 'markets', 'all'} # allout scopes
@@ -440,6 +441,7 @@ class AllOutScanner:
         self._failed_until: dict[str, float] = {}
         self._closed_until: dict[str, float] = {}  # market closed: pause entries and scans
         self._misses: dict[str, int] = {}          # consecutive failed quotes per market
+        self._setup_photo_keys: dict[tuple, float] = {}  # dedupe setup photos per bar
         self.dropped: dict[str, str] = {}          # market -> why it left the watchlist
         self._level_cache: dict[str, tuple[Any, dict[str, Any]]] = {}
         self._level_due: dict[str, float] = {}
@@ -1819,6 +1821,42 @@ class AllOutScanner:
                 return
             self.last_error = f'{p.symbol}: trailing stop not pushed ({self._why(exc)}).'
 
+    def _notify_setup_photos(self, symbol: str, eligible: list[tuple[float, PaperTrade]],
+                             best: PaperTrade | None, *, caught: bool, note: str = '') -> None:
+        """Send a named chart photo for every setup found on this scan pass.
+
+        The setup AllOut acted on is marked caught; the other setups on the same
+        pass are marked seen (not taken) with the reason. Each photo shows the
+        setup name and the timeframe it was seen on.
+        """
+        try:
+            from bot.setup_cards import setup_short, spawn_setup_photo
+        except Exception:
+            return
+        best_key = (best.mode, best.tf, best.side) if best is not None else None
+        now = time.time()
+        if len(self._setup_photo_keys) > 400:
+            self._setup_photo_keys = {k: v for k, v in self._setup_photo_keys.items()
+                                      if now - v < 3600}
+        for _score, trade in eligible:
+            try:
+                is_best = (trade.mode, trade.tf, trade.side) == best_key
+                key = (symbol, trade.mode, trade.tf, trade.side, int(now // max(1, trade.tf)))
+                if key in self._setup_photo_keys:
+                    continue
+                self._setup_photo_keys[key] = now
+                src = best if (is_best and best is not None) else trade
+                why = note if is_best else ''
+                if not is_best:
+                    why = note or (f'stronger setup picked: {setup_short(best.mode)} on {tf_text(best.tf)}'
+                                   if best is not None else 'not taken')
+                spawn_setup_photo(chat_id=self.uid, symbol=symbol, side=src.side, tf=src.tf,
+                                  setup_mode=src.mode, entry=src.entry, stop=src.stop,
+                                  target=src.target, caught=bool(caught and is_best), note=why,
+                                  account_mode=self.plan.mode)
+            except Exception:
+                continue
+
     async def _tick(self, symbol: str, price: float, now: float) -> None:
         from bot.engine import _symbol_meta
         tick_meta, tick_value_meta = _symbol_meta(symbol)
@@ -2034,18 +2072,24 @@ class AllOutScanner:
         best = max(eligible, key=lambda item: item[0])[1]
         async with self._entry_lock:      # several markets finish a pass at once
             existing = self.positions.get(symbol)
+            flipped = False
             # Opposite side: the higher-timeframe setup wins.
             if existing is not None and best.side != existing.side:
                 if best.tf <= existing.tf:
-                    self.skip = (f'{symbol}: existing {existing.tf}m trade outranks '
-                                 f'{best.tf}m setup; keeping current side.')
+                    self.skip = (f'{symbol}: existing {tf_text(existing.tf)} trade outranks '
+                                 f'{tf_text(best.tf)} setup; keeping current side.')
+                    self._notify_setup_photos(symbol, eligible, best, caught=False,
+                                              note=f'existing {tf_text(existing.tf)} trade outranks it')
                     return
                 # New setup is on a higher timeframe: close the current trade first.
                 closed_ok = await self._close(existing, price, now, 'higher_tf_flip')
                 if not closed_ok:
                     self.skip = f'{symbol}: could not close the current trade to flip; keeping it.'
+                    self._notify_setup_photos(symbol, eligible, best, caught=False,
+                                              note='could not close the current trade to flip')
                     return
                 existing = None
+                flipped = True
             # Same side: scale in, only if margin allows (like every other entry).
             if existing is not None and best.side == existing.side:
                 # Smartest (tightest) stop among the two setups, then tighten a
@@ -2065,6 +2109,8 @@ class AllOutScanner:
                     add_trade = dataclasses.replace(best, stop=tightened, qty=best.qty)
                     filled = await self._open_real(add_trade, price, now, allow_add=True)
                     if filled is None:
+                        self._notify_setup_photos(symbol, eligible, best, caught=False,
+                                                  note=self.skip or self.last_error or 'the broker did not fill the add')
                         return
                     added_qty = float(filled.qty)
                     added_risk = float(filled.risk_money)
@@ -2081,12 +2127,18 @@ class AllOutScanner:
                 existing.note = (existing.note + ' + ' + best.mode).strip(' +')
                 self.position_price = price
                 self.skip = ''
+                self._notify_setup_photos(symbol, eligible, best, caught=True,
+                                          note='scale-in add on the same side')
                 return
             if len(self.positions) >= self.max_open:
+                self._notify_setup_photos(symbol, eligible, best, caught=False,
+                                          note=f'all {self.max_open} slot(s) are in use')
                 return
             if self.plan.real:
                 best = await self._open_real(best, price, now)
                 if best is None:
+                    self._notify_setup_photos(symbol, eligible, None, caught=False,
+                                              note=self.skip or self.last_error or 'the broker did not fill it')
                     return
             if best.trail > 0:
                 best.best = best.entry
@@ -2094,6 +2146,8 @@ class AllOutScanner:
             self.position_price = price
             self.count += 1
             self.skip = ''
+            self._notify_setup_photos(symbol, eligible, best, caught=True,
+                                      note='higher-timeframe flip' if flipped else '')
 
     async def _reverse(self, closed: PaperTrade, price: float, now: float) -> None:
         """Open the opposite side after a stop-out, using the distance that just
