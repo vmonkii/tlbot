@@ -3988,6 +3988,13 @@ class TelegramTradingBot:
     async def _allout_apply(self, update: Update, args: list[str]) -> None:
         uid = update.effective_user.id
         brain = Brain.for_store(self._store)
+        # Allow "minpf=1" / "minpf:1" style input as well as "minpf 1".
+        if len(args) == 1 and args[0].lower().startswith(("minpf", "min_pf", "pf")):
+            for sep in ("=", ":"):
+                if sep in args[0]:
+                    left, right = args[0].split(sep, 1)
+                    args = [left, right]
+                    break
         cmd = args[0].lower() if args else ""
         notice = ""
         try:

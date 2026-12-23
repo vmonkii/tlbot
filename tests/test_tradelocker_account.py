@@ -78,6 +78,69 @@ def test_session_status_detects_closed_and_open_market():
     assert client._session_allows_trading({}) is None
 
 
+def test_session_status_prefers_live_symbol_status_over_stale_session_ops():
+    class TL:
+        def get_session_status_details(self, status_id):
+            return {"allowedOperations": [0, 0, 0]}   # old closed status id
+
+    client = object.__new__(TradeLockerBrokerClient)
+    client._tl = TL()
+    client._call_with_retry = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+    assert client._session_allows_trading(
+        {"tradeSessionStatusId": 21, "symbolStatus": "FULLY_OPEN"}
+    ) is True
+    assert client._session_allows_trading({"symbolStatus": "CLOSED"}) is False
+    assert client._session_allows_trading({"symbolStatus": "TRADING_HALT"}) is False
+
+
+def test_session_status_only_checks_new_order_operation():
+    client = object.__new__(TradeLockerBrokerClient)
+    client._call_with_retry = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+    client._tl = SimpleNamespace(
+        get_session_status_details=lambda sid: {"allowedOperations": [0, 1, 1]}
+    )
+    assert client._session_allows_trading({"tradeSessionStatusId": 21}) is False
+    client._tl = SimpleNamespace(
+        get_session_status_details=lambda sid: {"allowedOperations": [1, 0, 0]}
+    )
+    assert client._session_allows_trading({"tradeSessionStatusId": 22}) is True
+
+
+def test_symbol_spec_refreshes_session_status_after_ttl():
+    state = {"status": "CLOSED", "sid": 21, "calls": 0}
+
+    class TL:
+        def get_instrument_details(self, instrument_id):
+            state["calls"] += 1
+            return {"name": "US100", "symbolStatus": state["status"],
+                    "tradeSessionStatusId": state["sid"], "lotSize": 1}
+
+    client = object.__new__(TradeLockerBrokerClient)
+    client._tl = TL()
+    client._details_cache = {}
+    client._lookup_symbol_row = lambda symbol: {
+        "name": "US100", "symbolStatus": "CLOSED", "tradeSessionStatusId": 21,
+    }
+    client._resolve_instrument_id = lambda symbol: 42
+    client._call_with_retry = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+    client._DETAILS_TTL = 30.0
+
+    closed = client._resolve_symbol_spec("US100")
+    assert client._session_allows_trading(closed) is False
+    assert state["calls"] == 1
+
+    state.update(status="FULLY_OPEN", sid=99)
+    cached = client._resolve_symbol_spec("US100")
+    assert client._session_allows_trading(cached) is False   # still inside TTL
+    assert state["calls"] == 1
+
+    client._DETAILS_TTL = 0.0
+    opened = client._resolve_symbol_spec("US100")
+    assert client._session_allows_trading(opened) is True
+    assert state["calls"] == 2
+    assert opened["symbolStatus"] == "FULLY_OPEN"
+
+
 def test_place_market_order_refuses_closed_market_before_order():
     attempts = []
 

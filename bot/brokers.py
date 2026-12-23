@@ -1429,28 +1429,63 @@ class TradeLockerBrokerClient:
             return "sell"
         return ""
 
+    _DETAILS_TTL = 20.0     # seconds; details carry the CURRENT session status
+
     def _resolve_symbol_spec(self, symbol: str) -> dict[str, Any]:
         """Instrument row merged with the broker's details (lotSize, lotStep...).
 
         The instrument LIST has no lot size; only the details endpoint does.
+        Details also carry the CURRENT session status (symbolStatus and
+        tradeSessionStatusId), so they expire after a short TTL. A status
+        cached during closed hours must not keep the market closed after it
+        opens again.
         """
         row = dict(self._lookup_symbol_row(symbol))
         fetch = getattr(self._tl, "get_instrument_details", None)
         if callable(fetch):
             instrument_id = self._resolve_instrument_id(symbol)
             cache = self.__dict__.setdefault("_details_cache", {})
-            if instrument_id not in cache:
-                payload = self._call_with_retry(fetch, instrument_id)
-                if isinstance(payload, dict) and payload:
-                    cache[instrument_id] = payload
-            row.update(cache.get(instrument_id, {}))
+            entry = cache.get(instrument_id)
+            payload: dict[str, Any] = {}
+            fresh = False
+            if isinstance(entry, tuple) and len(entry) == 2:
+                ts, cached = entry
+                payload = cached if isinstance(cached, dict) else {}
+                try:
+                    fresh = (time.monotonic() - float(ts)) < float(self._DETAILS_TTL)
+                except (TypeError, ValueError):
+                    fresh = False
+            elif isinstance(entry, dict):
+                payload = entry            # legacy/test shape: already fetched
+                fresh = True
+            if not fresh:
+                got = self._call_with_retry(fetch, instrument_id)
+                if isinstance(got, dict) and got:
+                    payload = got
+                    cache[instrument_id] = (time.monotonic(), got)
+            row.update(payload)
+        else:
+            # No details endpoint: a cached list row has no live status.
+            row.pop("symbolStatus", None)
+            row.pop("tradeSessionStatusId", None)
         bands = row.get("tickSize")
         if isinstance(bands, list) and bands:
             row["tickSize"] = bands[0].get("tickSize")
         return row
 
     def _session_allows_trading(self, spec: dict[str, Any]) -> bool | None:
-        """True/False when the broker's session status is known, else None."""
+        """True/False when the broker's session status is known, else None.
+
+        The broker's live details carry symbolStatus: FULLY_OPEN, CLOSED or
+        TRADING_HALT. Use that first. Fall back to the trade session status:
+        allowedOperations is ordered [new, modify, cancel], so only the first
+        value says whether a new order is allowed.
+        """
+        symbol_status = str(spec.get("symbolStatus") or "").strip().upper()
+        if symbol_status == "FULLY_OPEN":
+            return True
+        if symbol_status in {"CLOSED", "TRADING_HALT"}:
+            return False
         status_id = spec.get("tradeSessionStatusId")
         fetch = getattr(self._tl, "get_session_status_details", None)
         if status_id is None or not callable(fetch):
@@ -1473,10 +1508,11 @@ class TradeLockerBrokerClient:
         result: bool | None = None
         operations = payload.get("allowedOperations")
         if isinstance(operations, (list, tuple)) and operations:
+            first = operations[0]          # 1 = new orders allowed
             try:
-                result = any(bool(int(value)) for value in operations)
+                result = bool(int(first))
             except (TypeError, ValueError):
-                result = any(bool(value) for value in operations)
+                result = bool(first)
         if result is not None:
             cache[key] = (now, result)
         return result

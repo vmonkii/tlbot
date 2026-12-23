@@ -811,10 +811,15 @@ def market_open_now(symbol: str, now: float | None = None) -> bool:
     inst = _lookup_instrument_any(symbol)
     if _is_crypto_symbol(symbol):
         return True
+    # Spot precious metals traded on FX brokers (XAUUSD, XAGUSD, XPTUSD, XPDUSD)
+    # follow FX hours (24/5), not the CME daily break.
+    _FX_METALS = {"xauusd", "xagusd", "xptusd", "xpdusd"}
+    is_fx = (inst is not None and inst.category == "fx") or \
+            (inst is not None and inst.category == "metals" and inst.key in _FX_METALS)
     ts = time.time() if now is None else float(now)
     et = datetime.fromtimestamp(ts, tz=_ET)
     weekday, minute = et.weekday(), et.hour * 60 + et.minute   # Mon=0 ... Sun=6
-    if inst is not None and inst.category == "fx":
+    if is_fx:
         if weekday == 5:
             return False
         if weekday == 6:

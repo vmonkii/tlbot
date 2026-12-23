@@ -2051,21 +2051,25 @@ class AllOutScanner:
                 if not math.isfinite(tightened) or tightened <= 0 or tightened == price:
                     tightened = smart_stop
                 # Margin check for the extra size (real accounts).
+                added_qty = best.qty
+                added_risk = best.risk_money
                 if self.plan.real:
                     add_trade = dataclasses.replace(best, stop=tightened, qty=best.qty)
                     filled = await self._open_real(add_trade, price, now, allow_add=True)
                     if filled is None:
                         return
+                    added_qty = float(filled.qty)
+                    added_risk = float(filled.risk_money)
                 # Farther take-profit.
                 if existing.target is not None and best.target is not None:
                     new_target = (max(existing.target, best.target) if best.side > 0
                                   else min(existing.target, best.target))
                 else:
                     new_target = existing.target if existing.target is not None else best.target
-                existing.qty += best.qty
+                existing.qty += added_qty
                 existing.stop = tightened
                 existing.target = new_target
-                existing.risk_money += best.risk_money
+                existing.risk_money += added_risk
                 existing.note = (existing.note + ' + ' + best.mode).strip(' +')
                 self.position_price = price
                 self.skip = ''
