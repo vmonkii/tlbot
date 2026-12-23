@@ -1648,6 +1648,14 @@ class AllOutScanner:
         except Exception:
             self.last_error = 'Trade could not be saved; new entries paused.'
             self._stop.set()
+        try:      # win/loss card with the PnL on an anime picture (never blocks trading)
+            from bot.result_cards import spawn_result_card
+            spawn_result_card(chat_id=self.uid, net=net, risk_money=p.risk_money,
+                              symbol=p.symbol, side=p.side, tf=p.tf, setup=p.mode,
+                              account_mode=self.plan.mode, exit_reason=reason,
+                              entry=p.entry, exit=price)
+        except Exception:
+            pass
 
     async def _close(self, p: PaperTrade, price: float, now: float, reason: str,
                     level: float | None = None) -> bool:

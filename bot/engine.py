@@ -1307,6 +1307,16 @@ class UserTradingEngine:
             self._record_trade_result(net)
         except Exception:  # noqa: BLE001 - risk math must never break a close
             pass
+        try:      # win/loss card with the PnL on an anime picture (never blocks trading)
+            from bot.result_cards import spawn_result_card
+            spawn_result_card(chat_id=self._user_id, net=net, risk_money=ctx.get("risk_money") or 0.0,
+                              symbol=str(ctx.get("symbol") or ""), side=int(ctx.get("side") or 0),
+                              tf=int(ctx.get("tf") or 0), setup=str(ctx.get("mode") or ""),
+                              account_mode="PAPER" if ctx.get("is_paper") else "",
+                              exit_reason=reason, entry=ctx.get("entry"),
+                              exit=self._last_price)
+        except Exception:  # noqa: BLE001
+            pass
         if self._brain is None:
             return
         try:
