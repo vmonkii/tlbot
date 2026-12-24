@@ -1849,35 +1849,40 @@ class AllOutScanner:
                 return
             self.last_error = f'{p.symbol}: trailing stop not pushed ({self._why(exc)}).'
 
+    def _send_trade_photo(self, symbol: str, trade: PaperTrade, *, note: str = '') -> None:
+        """Send a chart screenshot for a trade AllOut actually took.
+
+        Used by every entry path: scanner signals, chart setups and
+        stop-and-reverse. The photo shows the setup name and the timeframe
+        of the taken trade.
+        """
+        now = time.time()
+        if len(self._setup_photo_keys) > 400:
+            self._setup_photo_keys = {k: v for k, v in self._setup_photo_keys.items()
+                                      if now - v < 3600}
+        key = (symbol, trade.mode, trade.tf, trade.side, int(now // max(1, trade.tf)))
+        if key in self._setup_photo_keys:
+            return
+        self._setup_photo_keys[key] = now
+        try:
+            from bot.setup_cards import spawn_setup_photo
+            spawn_setup_photo(chat_id=self.uid, symbol=symbol, side=trade.side, tf=trade.tf,
+                              setup_mode=trade.mode, entry=trade.entry, stop=trade.stop,
+                              target=trade.target, caught=True, note=note,
+                              account_mode=self.plan.mode)
+        except Exception:
+            pass
+
     def _notify_setup_photos(self, symbol: str, eligible: list[tuple[float, PaperTrade]],
                              best: PaperTrade | None, *, caught: bool, note: str = '') -> None:
         """Send a chart photo only for the trade AllOut actually took.
 
         Setups that were only seen (skipped, outranked, no free slot, failed
-        fill) send no photo. The photo shows the setup name and the timeframe
-        of the taken trade.
+        fill) send no photo.
         """
         if not caught or best is None:
             return
-        try:
-            from bot.setup_cards import spawn_setup_photo
-        except Exception:
-            return
-        now = time.time()
-        if len(self._setup_photo_keys) > 400:
-            self._setup_photo_keys = {k: v for k, v in self._setup_photo_keys.items()
-                                      if now - v < 3600}
-        key = (symbol, best.mode, best.tf, best.side, int(now // max(1, best.tf)))
-        if key in self._setup_photo_keys:
-            return
-        self._setup_photo_keys[key] = now
-        try:
-            spawn_setup_photo(chat_id=self.uid, symbol=symbol, side=best.side, tf=best.tf,
-                              setup_mode=best.mode, entry=best.entry, stop=best.stop,
-                              target=best.target, caught=True, note=note,
-                              account_mode=self.plan.mode)
-        except Exception:
-            pass
+        self._send_trade_photo(symbol, best, note=note)
 
     async def _tick(self, symbol: str, price: float, now: float) -> None:
         from bot.engine import _symbol_meta
@@ -2241,6 +2246,7 @@ class AllOutScanner:
             self.position_price = price
             self.count += 1
             self.skip = ''
+        self._send_trade_photo(trade.symbol, trade, note='stop-and-reverse')
 
     async def _quote(self, client: Any, symbol: str) -> float:
         if self._rate_limited():
@@ -2667,6 +2673,7 @@ class AllOutScanner:
                     tgt = f'{p.target:.6g}' if p.target is not None else 'trail'
                     self._say(f'🤖 AllOut took {label} {word} as {symbol} on {self.plan.account_label}\n'
                               f'Entry {p.entry:.6g} | Stop {p.stop:.6g} | Target {tgt} | Qty {p.qty:g}')
+                    self._send_trade_photo(symbol, p)
 
     async def _take_chart(self, client: Any, symbol: str, side: int, risk: float, rr: float, label: str) -> str:
         from bot.engine import _symbol_meta, _points_to_price_distance as _p2d

@@ -55,3 +55,61 @@ class TestBrokerAwareSymbols(unittest.TestCase):
         sc = self._sc("vest")
         self.assertEqual(sc.resolve_market("BTC"), "BTCUSDT")
         self.assertIsNone(sc.resolve_market("MGC"))
+
+
+def test_taken_chart_setup_sends_chart_photo(tmp_path, monkeypatch):
+    from bot import setup_cards
+    from bot.brain import Brain
+    from bot.models import UserConfig
+
+    class Client:
+        def get_last_price(self, symbol):
+            return 3760.8
+
+    sc = AllOutScanner(1, UserConfig(broker="tradelocker"), Brain(tmp_path / "photo.db"),
+                       {"exec": "paper", "scope": "all"})
+    sc.running = True
+    calls = []
+    monkeypatch.setattr(setup_cards, "spawn_setup_photo", lambda **kw: calls.append(kw) or True)
+    said = []
+    sc.notify = said.append
+    assert sc.request_chart_entry("MGC", -1, 11.39, 2.0, "MGC") == ""
+    asyncio.run(sc._drain_chart_queue(Client()))
+    p = sc.positions["XAUUSD"]
+    assert said and "took MGC SHORT as XAUUSD" in said[0]
+    assert len(calls) == 1
+    got = calls[0]
+    assert got["symbol"] == "XAUUSD" and got["setup_mode"] == "chart_setup"
+    assert got["caught"] is True and got["side"] == -1 and got["chat_id"] == 1
+    assert got["tf"] == p.tf
+    assert got["entry"] == p.entry and got["stop"] == p.stop and got["target"] == p.target
+    # A skipped setup (market already has a trade) sends no photo.
+    assert sc.request_chart_entry("XAUUSD", 1, 5.0, 2.0, "GOLD") != ""
+    asyncio.run(sc._drain_chart_queue(Client()))
+    assert len(calls) == 1
+
+
+def test_reverse_entry_sends_chart_photo(tmp_path, monkeypatch):
+    import time
+
+    from bot import setup_cards
+    from bot.allout import PaperTrade
+    from bot.brain import Brain
+    from bot.models import UserConfig
+
+    sc = AllOutScanner(1, UserConfig(broker="tradelocker"), Brain(tmp_path / "rev.db"),
+                       {"exec": "paper", "scope": "all"})
+    calls = []
+    monkeypatch.setattr(setup_cards, "spawn_setup_photo", lambda **kw: calls.append(kw) or True)
+    now = time.time()
+    closed = PaperTrade("XAUUSD", "orb_retest_5m", 300, 1, 3760.0, 3750.0, 3790.0, 0.5, 0.0,
+                        100.0, 5.0, 0.5, 1.0, now, 0.8, "note", False,
+                        trail=10.0, initial_stop=3750.0)
+    asyncio.run(sc._reverse(closed, 3750.0, now))
+    p = sc.positions["XAUUSD"]
+    assert p.side == -1
+    assert len(calls) == 1
+    got = calls[0]
+    assert got["symbol"] == "XAUUSD" and got["setup_mode"] == "orb_retest_5m"
+    assert got["caught"] is True and got["side"] == -1 and got["tf"] == 300
+    assert got["entry"] == p.entry and got["stop"] == p.stop
