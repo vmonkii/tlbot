@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import types
 from datetime import date
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from cryptography.fernet import Fernet
@@ -580,3 +583,279 @@ def test_portfolio_command_formats_stocks_and_options(monkeypatch):
     assert "NVDA: 2 sh" in text and "avg $100.00 → now $150.00" in text and "P/L +$100.00" in text
     assert "Options:" in text and "NVDA 2027-01-15 $200 CALL × 1" in text and "mark $7.00" in text
     assert "No stock brokers linked" in si.handle_portfolio_command(FakeStore(), 1)
+
+
+# ─────────────────────────── Accounts menu stock login (Telegram) ───────────────────────────
+
+class _LoginStore(FakeStore):
+    def __init__(self, linked=None):
+        super().__init__(linked)
+        self.saved: dict[tuple[int, str], dict] = {}
+
+    def get_user_config(self, uid):
+        return None
+
+    def save_stock_creds(self, uid, broker, creds):
+        self.saved[(uid, broker)] = dict(creds)
+        self.linked[broker] = dict(creds)
+
+    def delete_stock_creds(self, uid, broker=None):
+        if broker is None:
+            self.linked.clear()
+        else:
+            self.linked.pop(broker, None)
+
+
+class _MenuUpdate:
+    """Fake Telegram update for callback queries and plain text messages."""
+
+    def __init__(self, uid=111, *, callback=None, text=None):
+        self.effective_user = types.SimpleNamespace(id=uid)
+        self.effective_chat = types.SimpleNamespace(id=uid)
+        self.callback_query = None
+        self.message = None
+        if callback is not None:
+            q = types.SimpleNamespace(
+                data=callback,
+                answer=AsyncMock(),
+                edit_message_text=AsyncMock(),
+                message=types.SimpleNamespace(
+                    chat_id=uid, message_id=1, chat=types.SimpleNamespace(type="private")
+                ),
+            )
+            self.callback_query = q
+            self.effective_message = q.message
+        else:
+            self.message = types.SimpleNamespace(
+                text=text,
+                reply_text=AsyncMock(),
+                delete=AsyncMock(),
+                chat_id=uid,
+                message_id=2,
+                chat=types.SimpleNamespace(type="private"),
+            )
+            self.effective_message = self.message
+
+
+class _Ctx:
+    def __init__(self):
+        self.user_data = {}
+        self.args = []
+        self.bot = None
+
+
+def _login_bot(store):
+    from bot.telegram_app import TelegramTradingBot
+    bot = object.__new__(TelegramTradingBot)
+    bot._store = store
+    bot._live_dashboards = {}
+    bot._live_pending = {}
+    bot._manager = MagicMock()
+    return bot
+
+
+def _buttons(markup):
+    out = set()
+    for row in getattr(markup, "inline_keyboard", []) or []:
+        for btn in row:
+            out.add(getattr(btn, "callback_data", ""))
+    return out
+
+
+def _menu_edit_text(upd):
+    return upd.callback_query.edit_message_text.await_args.args[0]
+
+
+def test_stock_creds_hint_masks_secrets():
+    hint = sb.stock_creds_hint(
+        "robinhood", {"mode": "live", "username": "trader@example.com", "password": "hunter2"}
+    )
+    assert "trader@example.com" not in hint and "hunter2" not in hint
+    assert hint.startswith("LIVE") and "***@example.com" in hint
+    wb = sb.stock_creds_hint(
+        "webull", {"mode": "live", "app_key": "AKIA12345678", "app_secret": "SUPERSECRET"}
+    )
+    assert "SUPERSECRET" not in wb and "AKIA12345678" not in wb and "LIVE" in wb
+    assert "DRY RUN" in sb.stock_creds_hint("robinhood", {"mode": "dry", "dry_cash": 2500})
+
+
+def test_accounts_menu_robinhood_login_flow(monkeypatch):
+    from bot import telegram_app as ta
+    store = _LoginStore()
+    bot = _login_bot(store)
+    ctx = _Ctx()
+
+    # Accounts menu opens with no engine broker and offers Robinhood / Webull logins.
+    upd = _MenuUpdate(callback="menu:accounts")
+    asyncio.run(ta.TelegramTradingBot._menu_callback(bot, upd, ctx))
+    text = _menu_edit_text(upd)
+    markup = upd.callback_query.edit_message_text.await_args.kwargs.get("reply_markup")
+    assert "Robinhood: not linked" in text and "Webull: not linked" in text
+    assert "stocklogin:robinhood" in _buttons(markup) and "stocklogin:webull" in _buttons(markup)
+    assert "stockdry:robinhood" in _buttons(markup)
+
+    # Tap Robinhood login -> asks for the email.
+    upd = _MenuUpdate(callback="stocklogin:robinhood")
+    asyncio.run(ta.TelegramTradingBot._menu_callback(bot, upd, ctx))
+    prompt = _menu_edit_text(upd)
+    assert "Robinhood login" in prompt and "email" in prompt.lower()
+    assert ctx.user_data["stock_login"]["step"] == "username"
+
+    # Email -> asks for the password; plain text is consumed, not sent to Nova.
+    upd = _MenuUpdate(text="trader@example.com")
+    asyncio.run(ta.TelegramTradingBot._handle_ronin_chat(bot, upd, ctx))
+    assert "password" in upd.message.reply_text.await_args.args[0].lower()
+    assert ctx.user_data["stock_login"]["step"] == "password"
+
+    # Password -> message is deleted when possible and the password is never echoed.
+    upd = _MenuUpdate(text="hunter2-secret")
+    asyncio.run(ta.TelegramTradingBot._handle_ronin_chat(bot, upd, ctx))
+    reply = upd.message.reply_text.await_args.args[0]
+    assert "hunter2-secret" not in reply and "2FA" in reply
+    upd.message.delete.assert_awaited()
+    assert ctx.user_data["stock_login"]["step"] == "mfa"
+
+    # 6-digit code -> verifies, saves encrypted creds, clears pending state.
+    fake = FakeLiveBroker(summary={
+        "broker": "robinhood", "mode": "live", "account_number": "5RH12345",
+        "cash": 100.0, "buying_power": 200.0, "equity": 3000.0,
+        "positions": [], "positions_error": "",
+    })
+    seen = {}
+
+    def fake_client(broker, creds, uid=None):
+        seen.update({"broker": broker, "creds": dict(creds)})
+        return fake
+
+    monkeypatch.setattr(sb, "get_stock_client", fake_client)
+    upd = _MenuUpdate(text="123456")
+    asyncio.run(ta.TelegramTradingBot._handle_ronin_chat(bot, upd, ctx))
+    replies = [c.args[0] for c in upd.message.reply_text.await_args_list]
+    assert any("Robinhood linked (LIVE)" in r for r in replies)
+    assert any("Account: 5RH12345" in r and "Equity $3,000.00" in r for r in replies)
+    assert "stock_login" not in ctx.user_data
+    saved = store.saved[(111, "robinhood")]
+    assert saved["username"] == "trader@example.com" and saved["password"] == "hunter2-secret"
+    assert saved["mfa_code"] == "123456" and saved["mode"] == "live"
+    assert seen["broker"] == "robinhood" and seen["creds"]["username"] == "trader@example.com"
+
+
+def test_robinhood_login_sms_challenge_asks_for_fresh_code(monkeypatch):
+    from bot import telegram_app as ta
+    store = _LoginStore()
+    bot = _login_bot(store)
+    ctx = _Ctx()
+    asyncio.run(ta.TelegramTradingBot._menu_callback(bot, _MenuUpdate(callback="stocklogin:robinhood"), ctx))
+    for txt in ("trader@example.com", "pw"):
+        asyncio.run(ta.TelegramTradingBot._handle_ronin_chat(bot, _MenuUpdate(text=txt), ctx))
+
+    class _NeedSms:
+        def account_summary(self):
+            raise sb.StockBrokerError(
+                "Robinhood wants an SMS/email/device verification code. Get the 6-digit code."
+            )
+
+    monkeypatch.setattr(sb, "get_stock_client", lambda b, c, uid=None: _NeedSms())
+    upd = _MenuUpdate(text="skip")
+    asyncio.run(ta.TelegramTradingBot._handle_ronin_chat(bot, upd, ctx))
+    replies = [c.args[0] for c in upd.message.reply_text.await_args_list]
+    assert any("Could not log in to Robinhood" in r and "SMS" in r for r in replies)
+    assert any("fresh 6-digit code" in r for r in replies)
+    assert ctx.user_data["stock_login"]["step"] == "mfa"
+    assert store.saved == {}
+
+    # Garbage is rejected without losing the pending login.
+    upd = _MenuUpdate(text="not-a-code")
+    asyncio.run(ta.TelegramTradingBot._handle_ronin_chat(bot, upd, ctx))
+    assert "not a 6-digit code" in upd.message.reply_text.await_args.args[0]
+    assert ctx.user_data["stock_login"]["step"] == "mfa"
+
+    # A base32 TOTP secret works on the retry.
+    fake = FakeLiveBroker(summary={"broker": "robinhood", "mode": "live", "account_number": "5RH1",
+                                   "cash": 1.0, "buying_power": 1.0, "equity": 1.0,
+                                   "positions": [], "positions_error": ""})
+    seen = {}
+
+    def fake_client(broker, creds, uid=None):
+        seen.update(creds)
+        return fake
+
+    monkeypatch.setattr(sb, "get_stock_client", fake_client)
+    upd = _MenuUpdate(text="JBSWY3DPEHPK3PXP")
+    asyncio.run(ta.TelegramTradingBot._handle_ronin_chat(bot, upd, ctx))
+    assert store.saved[(111, "robinhood")]["mfa_secret"] == "JBSWY3DPEHPK3PXP"
+    assert seen["mfa_secret"] == "JBSWY3DPEHPK3PXP" and seen["mfa_code"] == ""
+    assert "stock_login" not in ctx.user_data
+
+
+def test_accounts_menu_webull_login_flow(monkeypatch):
+    from bot import telegram_app as ta
+    store = _LoginStore()
+    bot = _login_bot(store)
+    ctx = _Ctx()
+    asyncio.run(ta.TelegramTradingBot._menu_callback(bot, _MenuUpdate(callback="stocklogin:webull"), ctx))
+    assert ctx.user_data["stock_login"]["step"] == "app_key"
+    for txt in ("my-app-key", "my-app-secret"):
+        asyncio.run(ta.TelegramTradingBot._handle_ronin_chat(bot, _MenuUpdate(text=txt), ctx))
+    assert ctx.user_data["stock_login"]["step"] == "access_token"
+
+    fake = FakeLiveBroker(summary={"broker": "webull", "mode": "live", "account_id": "WB123456",
+                                   "cash": 50.0, "buying_power": 500.0, "equity": 1000.0,
+                                   "positions": [], "positions_error": ""})
+    monkeypatch.setattr(sb, "get_stock_client", lambda b, c, uid=None: fake)
+    upd = _MenuUpdate(text="skip")
+    asyncio.run(ta.TelegramTradingBot._handle_ronin_chat(bot, upd, ctx))
+    replies = [c.args[0] for c in upd.message.reply_text.await_args_list]
+    assert any("Webull linked (LIVE)" in r and "Account: WB123456" in r for r in replies)
+    saved = store.saved[(111, "webull")]
+    assert saved["app_key"] == "my-app-key" and saved["app_secret"] == "my-app-secret"
+    assert saved["access_token"] == "" and saved["mode"] == "live"
+    assert "stock_login" not in ctx.user_data
+
+
+def test_accounts_menu_stock_dry_run_unlink_and_cancel(monkeypatch):
+    from bot import telegram_app as ta
+    store = _LoginStore()
+    bot = _login_bot(store)
+    ctx = _Ctx()
+
+    upd = _MenuUpdate(callback="stockdry:robinhood")
+    asyncio.run(ta.TelegramTradingBot._menu_callback(bot, upd, ctx))
+    assert store.linked["robinhood"]["mode"] == "dry"
+    text = _menu_edit_text(upd)
+    assert "DRY RUN" in text and "Robinhood: DRY RUN" in text
+    markup = upd.callback_query.edit_message_text.await_args.kwargs.get("reply_markup")
+    assert "stockunlink:robinhood" in _buttons(markup)
+
+    upd = _MenuUpdate(callback="stockunlink:robinhood")
+    asyncio.run(ta.TelegramTradingBot._menu_callback(bot, upd, ctx))
+    assert "robinhood" not in store.linked
+    assert "Robinhood: not linked" in _menu_edit_text(upd)
+
+    # /accounts also shows the stock logins when no engine broker is linked.
+    upd = _MenuUpdate(text="/accounts")
+    asyncio.run(ta.TelegramTradingBot._accounts(bot, upd, ctx))
+    reply = upd.message.reply_text.await_args.args[0]
+    assert "Robinhood: not linked" in reply and "Webull: not linked" in reply
+
+    # Cancel clears the pending login and saves nothing.
+    store.saved.clear()
+    asyncio.run(ta.TelegramTradingBot._menu_callback(bot, _MenuUpdate(callback="stocklogin:webull"), ctx))
+    upd = _MenuUpdate(callback="stocklogin:cancel")
+    asyncio.run(ta.TelegramTradingBot._menu_callback(bot, upd, ctx))
+    assert "stock_login" not in ctx.user_data
+    assert "cancelled" in _menu_edit_text(upd).lower()
+    assert store.saved == {}
+
+
+def test_pending_stock_login_does_not_eat_trade_requests():
+    from bot import telegram_app as ta
+    store = _LoginStore()
+    bot = _login_bot(store)
+    ctx = _Ctx()
+    asyncio.run(ta.TelegramTradingBot._menu_callback(bot, _MenuUpdate(callback="stocklogin:robinhood"), ctx))
+    text = "buy $100 of NVDA on robinhood"
+    handled = asyncio.run(
+        ta.TelegramTradingBot._handle_stock_login_text(bot, _MenuUpdate(text=text), ctx, text)
+    )
+    assert handled is False and "stock_login" not in ctx.user_data

@@ -387,6 +387,33 @@ def test_default_exits_and_legacy_upgrade(tmp_path):
     assert g.strategy.symbol == "MNQM6"
 
 
+def test_allout_min_pf_drops_unknown_and_below_threshold_setups(tmp_path):
+    from bot.brain import Brain
+    from bot.desk_strategies import get_strategy
+    from bot.models import UserConfig
+
+    cfg = UserConfig(broker="tradelocker")
+    sc = AllOutScanner(1, cfg, Brain(tmp_path / "pf.db"),
+                       {"exec": "paper", "scope": "all", "style": "all", "min_pf": 1.2,
+                        "symbols": ["ETHUSDT"]})
+    assert "ronin_range_choch" not in sc.modes       # no known PF -> dropped by the filter
+    assert "orb_retest_5m" not in sc.modes           # PF 0.959 < 1.2
+    assert "donchian20_trail" in sc.modes            # PF 2.14
+    assert all(float((get_strategy(m).get("metrics") or {}).get("profit_factor") or 0) >= 1.2
+               for m in sc.modes)
+
+    # An explicit pick with no known PF is refused instead of silently bypassing min PF.
+    with pytest.raises(ValueError):
+        AllOutScanner(1, cfg, Brain(tmp_path / "pf2.db"),
+                      {"exec": "paper", "scope": "markets", "setups": ["ronin_range_choch"],
+                       "min_pf": 1.0, "symbols": ["ETHUSDT"]})
+    # A low-PF pick below the threshold is refused too.
+    with pytest.raises(ValueError):
+        AllOutScanner(1, cfg, Brain(tmp_path / "pf3.db"),
+                      {"exec": "paper", "scope": "markets", "setups": ["orb_retest_5m"],
+                       "min_pf": 1.2, "symbols": ["ETHUSDT"]})
+
+
 def test_setup_photos_fire_only_for_the_taken_trade(tmp_path, monkeypatch):
     import time
 

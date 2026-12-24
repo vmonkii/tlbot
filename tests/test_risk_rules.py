@@ -468,3 +468,40 @@ def test_allout_daily_trade_cap_resets_with_day_and_live_counter():
     sc.brain.totals = (0.0, 0.0, 0, 0.0)
     sc._reset_day(now + 2 * 86400)
     assert sc.count == 0
+
+
+def test_allout_risk_caps_still_block_when_another_slot_is_open():
+    now = time.time()
+    sc = _make_scanner(max_trades_per_day=2, daily_loss_mode="usd", daily_loss_value=100.0)
+    sc.positions["ETHUSDT"] = _paper(symbol="ETHUSDT")
+    sc.count = 2
+    asyncio.run(sc._tick("BTCUSDT", 50000.0, now))
+    assert sc.skip == "Daily trade limit reached (resets at 15:00 MST)."
+
+    sc.count = 0
+    sc.positions["ETHUSDT"] = _paper(symbol="ETHUSDT")
+    sc.net = -150.0
+    asyncio.run(sc._tick("BTCUSDT", 50000.0, now))
+    assert sc.skip == "Daily loss limit reached (resets at 15:00 MST)."
+    # The open slot was never closed or changed by the entry gate.
+    assert sc.positions["ETHUSDT"].symbol == "ETHUSDT"
+
+    sc.net = 250.0
+    sc.config.strategy.daily_loss_mode = "legacy"
+    sc.config.strategy.daily_target_mode = "usd"
+    sc.config.strategy.daily_target_value = 100.0
+    sc.positions["ETHUSDT"] = _paper(symbol="ETHUSDT")
+    asyncio.run(sc._tick("BTCUSDT", 50000.0, now))
+    assert sc.skip == "Daily profit target reached (resets at 15:00 MST)."
+
+    sc2 = _make_scanner(max_trades_per_session=1)
+    sc2.positions["ETHUSDT"] = _paper(symbol="ETHUSDT")
+    sc2.count = 1
+    asyncio.run(sc2._tick("BTCUSDT", 50000.0, now))
+    assert sc2.skip == "Session trade limit reached (resets at 15:00 MST)."
+
+    sc3 = _make_scanner(loss_streak_pause=2, loss_streak_pause_minutes=30)
+    sc3._loss_pause_until = now + 600
+    sc3.positions["ETHUSDT"] = _paper(symbol="ETHUSDT")
+    asyncio.run(sc3._tick("BTCUSDT", 50000.0, now))
+    assert sc3.skip.startswith("Loss-streak pause")

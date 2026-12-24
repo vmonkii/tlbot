@@ -248,6 +248,12 @@ def flip_levels(price: float, side: int, signal: StrategySignal, tick: float,
     atr_mult = max(0.05, float(getattr(cfg, 'flip_trail_atr', 1.0) or 1.0))
     max_ticks = max(1.0, float(getattr(cfg, 'flip_max_trail_ticks', 40.0) or 40.0))
     trail = min(atr * atr_mult, max_ticks * tick)
+    # Fee gate: the trail distance must let one winner clear gate x round-trip cost.
+    gate_trail = max(0.0, float(gate)) * max(0.0, float(cost)) if gate and gate > 0 else 0.0
+    if gate_trail > 0:
+        trail = max(trail, min(gate_trail, max_ticks * tick))
+        if trail + 1e-12 < gate_trail:
+            return None
     if not math.isfinite(trail) or trail <= 0:
         return None
     raw_stop = price - side * trail
@@ -287,17 +293,33 @@ def bracket(price: float, side: int, signal: StrategySignal, tick: float,
     risk = abs(price - stop)
     if risk <= 0:
         return None
+    total_cost = max(0.0, float(cost))
+    # Min R:R AFTER costs: (reward - cost) / (risk + cost) must be >= min_rr.
+    min_reward = min_rr * (risk + total_cost) + total_cost
+    gate_reward = (float(fee_gate_x) * total_cost) if fee_gate_x > 0 else 0.0
     target = None
+    target_source = ""
     if tp_points and tp_points > 0:
         tp_dist = _points_to_price_distance(float(tp_points), symbol=symbol, reference_price=price)
         if tp_dist > 0:
             target = price + side * tp_dist
+            target_source = "user"
     if target is None or side * (target - price) <= 0:
         target = tgt_price
+        target_source = "setup" if target is not None and side * (target - price) > 0 else ""
     if target is None or side * (target - price) <= 0:
-        target = price + side * risk * max(2.0, min_rr)
+        target_source = "fallback"
+        target = price + side * max(2.0 * risk, min_reward)
     target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
     if min(stop, target) <= 0 or risk < tick * 0.5:
+        return None
+    reward = side * (target - price)
+    # Fee gate blocks every entry whose target cannot clear x round-trip cost.
+    if reward + 1e-12 < gate_reward:
+        return None
+    # A setup's own target is skipped when its R:R after costs is below the minimum.
+    # Explicit /settargets points always win; the fee gate still applies.
+    if target_source != "user" and reward + 1e-12 < min_reward:
         return None
     return stop, target
 
@@ -377,9 +399,9 @@ class AllOutScanner:
                 self.modes = MODES
         else:
             self.modes = (config.strategy.strategy_mode,)
-        # Min profit-factor filter: drop setups whose honest Mega Backtest PF is
-        # below the user's threshold (0 = keep everything). Setups with no known
-        # PF (Code of Honor / rapid) are always kept.
+        # Min profit-factor filter: when a min PF is set, only setups with a known
+        # Mega Backtest PF at or above it may fire. Setups without a PF (Code of
+        # Honor ronin modes) are dropped too; 0 = keep everything.
         if self.min_pf and self.min_pf > 0:
             try:
                 from bot.desk_strategies import get_strategy as _gs
@@ -392,11 +414,15 @@ class AllOutScanner:
                     except (TypeError, ValueError):
                         return None
                 filtered = tuple(m for m in self.modes
-                                 if (_pf(m) is None) or (_pf(m) >= self.min_pf))
-                if filtered:
-                    self.modes = filtered
+                                 if (_pf(m) is not None) and (_pf(m) >= self.min_pf))
             except Exception:  # noqa: BLE001 - never break scanning on a filter error
-                pass
+                filtered = self.modes
+            if not filtered:
+                raise ValueError(
+                    f'No selected setup has a Mega Backtest profit factor of {self.min_pf:g} or more. '
+                    'Use /allout minpf 0 or pick a setup with PF >= that value.'
+                )
+            self.modes = filtered
         self.flip_enabled = any(m in ALWAYS_IN_MODES for m in self.modes)
         self.setups = 0               # setups seen on the last scan pass
         self._seeded: set[str] = set()
@@ -1939,32 +1965,31 @@ class AllOutScanner:
                 arming = f'{symbol} {tf}s: arming {engine.bars_ready()} bars'
         if holding:
             return
-        # These gates decide whether a setup may be TAKEN. They must not stop
-        # the scan: every market is evaluated on every pass, whether or not a
-        # trade is already running.
-        if not self.positions:
-            if now - self.last_exit_time < max(0, base.cooldown_seconds):
-                return
-            daily_cap = int(getattr(base, 'max_trades_per_day', 0) or 0)
-            if daily_cap > 0 and self.count >= daily_cap:
-                self.skip = f'Daily trade limit reached (resets at {trading_day.RESET_TEXT}).'
-                return
-            if base.max_trades_per_session > 0 and self.count >= base.max_trades_per_session:
-                self.skip = f'Session trade limit reached (resets at {trading_day.RESET_TEXT}).'
-                return
-            pause = self._loss_pause_reason(now)
-            if pause:
-                self.skip = pause
-                return
-            from bot.margin import resolve_daily_limit, resolve_daily_target
-            _lim = resolve_daily_limit(self._equity(), base)
-            if _lim > 0 and self.net <= -abs(_lim):
-                self.skip = f'Daily loss limit reached (resets at {trading_day.RESET_TEXT}).'
-                return
-            _tgt = resolve_daily_target(self._equity(), base)
-            if _tgt > 0 and self.net >= _tgt:
-                self.skip = f'Daily profit target reached (resets at {trading_day.RESET_TEXT}).'
-                return
+        # These gates decide whether a NEW setup may be taken. They apply even
+        # when other markets already hold a position (slots): open trades are
+        # managed on their own tick before this point, never blocked here.
+        if now - self.last_exit_time < max(0, base.cooldown_seconds):
+            return
+        daily_cap = int(getattr(base, 'max_trades_per_day', 0) or 0)
+        if daily_cap > 0 and self.count >= daily_cap:
+            self.skip = f'Daily trade limit reached (resets at {trading_day.RESET_TEXT}).'
+            return
+        if base.max_trades_per_session > 0 and self.count >= base.max_trades_per_session:
+            self.skip = f'Session trade limit reached (resets at {trading_day.RESET_TEXT}).'
+            return
+        pause = self._loss_pause_reason(now)
+        if pause:
+            self.skip = pause
+            return
+        from bot.margin import resolve_daily_limit, resolve_daily_target
+        _lim = resolve_daily_limit(self._equity(), base)
+        if _lim > 0 and self.net <= -abs(_lim):
+            self.skip = f'Daily loss limit reached (resets at {trading_day.RESET_TEXT}).'
+            return
+        _tgt = resolve_daily_target(self._equity(), base)
+        if _tgt > 0 and self.net >= _tgt:
+            self.skip = f'Daily profit target reached (resets at {trading_day.RESET_TEXT}).'
+            return
         if not found:
             if arming and not self.positions:
                 self.skip = arming
@@ -2063,7 +2088,7 @@ class AllOutScanner:
                 if now - self._fee_blocked_at.get(symbol, 0.0) >= 60:
                     self._fee_blocked_at[symbol] = now
                     self.fee_blocked += 1
-                self.skip = f'{symbol}: {blocked} setup(s) had no usable stop.'
+                self.skip = f'{symbol}: {blocked} setup(s) blocked (stop/target, R:R or fees).'
             return
         best = max(eligible, key=lambda item: item[0])[1]
         async with self._entry_lock:      # several markets finish a pass at once
@@ -2156,6 +2181,9 @@ class AllOutScanner:
         if daily_cap > 0 and self.count >= daily_cap:
             self.skip = f'Daily trade limit reached (resets at {trading_day.RESET_TEXT}).'
             return
+        if base.max_trades_per_session > 0 and self.count >= base.max_trades_per_session:
+            self.skip = f'Session trade limit reached (resets at {trading_day.RESET_TEXT}).'
+            return
         pause = self._loss_pause_reason(now)
         if pause:
             self.skip = pause
@@ -2203,7 +2231,7 @@ class AllOutScanner:
             lock=closed.lock if self.trail_enabled else 0.0,
             initial_stop=stop, base_qty=qty)
         async with self._entry_lock:
-            if len(self.positions) > self.max_open:
+            if len(self.positions) >= self.max_open:
                 return
             if self.plan.real:
                 trade = await self._open_real(trade, price, now)

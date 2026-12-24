@@ -31,7 +31,7 @@ log = logging.getLogger(__name__)
 
 USAGE = (
     "Stock investing & options\n"
-    "Link a broker first (saved encrypted):\n"
+    "Link a broker first (saved encrypted): tap 📂 Accounts → Log in to Robinhood / Webull in Telegram.\n"
     "• /setcreds robinhood <email> <password> [mfa_secret|6-digit_code|-] [live|dry]\n"
     "• /setcreds webull <app_key> <app_secret> [access_token|-] [live|dry] [account=...]\n"
     "• Quick preview mode (no login, no real orders): /setcreds robinhood dry  or  /setcreds webull dry\n\n"

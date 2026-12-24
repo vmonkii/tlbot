@@ -155,6 +155,31 @@ def parse_stock_creds(broker: str, args: list[str]) -> dict:
     return creds
 
 
+def stock_creds_hint(broker: str, creds: dict[str, Any] | None) -> str:
+    """Short status label for a linked stock account. Never shows passwords or secrets."""
+    data = creds if isinstance(creds, dict) else {}
+    if str(data.get("mode") or "live").lower() == "dry":
+        cash = _safe_float(data.get("dry_cash"), DEFAULT_DRY_CASH)
+        return f"DRY RUN · simulated ${cash:,.2f}"
+    b = canonical_stock_broker(broker)
+    if b == "robinhood":
+        user = str(data.get("username") or "").strip()
+        if "@" in user:
+            local, _, domain = user.partition("@")
+            return f"LIVE · {local[:2]}***@{domain}"
+        return f"LIVE · {user[:2]}***" if user else "LIVE"
+    if b == "webull":
+        key = str(data.get("app_key") or "").strip()
+        acct = str(data.get("account_id") or "").strip()
+        bits = ["LIVE"]
+        if key:
+            bits.append(f"key {key[:4]}***" if len(key) > 6 else "key linked")
+        if acct:
+            bits.append(f"account {acct[:4]}***" if len(acct) > 6 else f"account {acct}")
+        return " · ".join(bits)
+    return "LIVE"
+
+
 def _safe_float(value: Any, default: float = 0.0) -> float:
     try:
         if value in (None, ""):

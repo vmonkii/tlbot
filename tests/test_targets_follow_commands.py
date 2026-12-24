@@ -5,6 +5,8 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from bot.allout import bracket
 from bot.engine import TREND_EXIT_MODES, UserTradingEngine
 from bot.margin import resolve_daily_target
@@ -90,6 +92,50 @@ def test_allout_bracket_honors_user_targets():
     stop, target = bracket(60000.0, 1, sig_c, 0.5, 0.0, 1.5, 0.0,
                            sl_points=12.0, tp_points=24.0, symbol="BTCUSDT")
     assert stop == 59640.0 and target == 60720.0
+
+
+def test_allout_bracket_enforces_fee_gate_and_rr_after_costs():
+    from bot.allout import bracket
+    from bot.strategy import StrategySignal
+
+    # Target 6 pts cannot clear 1.5x a 5.0 round-trip cost (fee gate).
+    sig = StrategySignal(entry_signal=1, estimated_stop_price=4995.0, target_price=5001.0, atr=5.0)
+    assert bracket(5000.0, 1, sig, 0.25, 5.0, 1.5, 1.5, symbol="MESM6") is None
+
+    # Risk 5, cost 0.5, min R:R 1.5 after costs needs 1.5*(5.5)+0.5 = 8.75 pts.
+    sig_low = StrategySignal(entry_signal=1, estimated_stop_price=4995.0, target_price=5008.0, atr=5.0)
+    assert bracket(5000.0, 1, sig_low, 0.25, 0.5, 1.5, 1.0, symbol="MESM6") is None
+    sig_ok = StrategySignal(entry_signal=1, estimated_stop_price=4995.0, target_price=5010.0, atr=5.0)
+    stop, target = bracket(5000.0, 1, sig_ok, 0.25, 0.5, 1.5, 1.0, symbol="MESM6")
+    assert stop == 4995.0 and target == 5010.0
+
+    # Fallback target is sized so R:R after costs still meets min_rr.
+    sig_fb = StrategySignal(entry_signal=1, estimated_stop_price=4995.0, target_price=None, atr=5.0)
+    stop, target = bracket(5000.0, 1, sig_fb, 0.25, 0.5, 2.0, 0.0, symbol="MESM6")
+    assert stop == 4995.0 and target == 5011.5
+
+    # Explicit /settargets points still win, but the fee gate still applies.
+    sig_user = StrategySignal(entry_signal=1, estimated_stop_price=4995.0, target_price=5010.0, atr=5.0)
+    assert bracket(5000.0, 1, sig_user, 0.25, 160.0, 1.5, 1.5,
+                   sl_points=10.0, tp_points=20.0, symbol="MESM6") is None
+    stop, target = bracket(5000.0, 1, sig_user, 0.25, 0.5, 1.5, 1.0,
+                           sl_points=10.0, tp_points=20.0, symbol="MESM6")
+    assert stop == 4990.0 and target == 5020.0
+
+
+def test_flip_levels_respect_fee_gate_and_max_trail():
+    from bot.allout import flip_levels
+    from bot.models import StrategySettings
+    from bot.strategy import StrategySignal
+
+    sig = StrategySignal(entry_signal=1, atr=0.5)
+    cfg = StrategySettings(flip_trail_atr=1.0, flip_max_trail_ticks=100.0)
+    # Trail 0.5 is below gate 1.5*0.5=0.75 -> widened to 0.75 within the max trail.
+    stop, trail = flip_levels(100.0, 1, sig, 0.01, 0.5, cfg, 1.5)
+    assert trail == pytest.approx(0.75) and stop == pytest.approx(99.25)
+    # Gate needs more than the max trail allows -> setup skipped.
+    cfg_tight = StrategySettings(flip_trail_atr=1.0, flip_max_trail_ticks=40.0)
+    assert flip_levels(100.0, 1, sig, 0.01, 1.0, cfg_tight, 1.5) is None
 
 
 def test_resolve_daily_target():

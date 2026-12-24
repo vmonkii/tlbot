@@ -1550,6 +1550,8 @@ class TelegramTradingBot:
         if not update.message or not update.message.text:
             return
         txt = update.message.text.strip()
+        if await self._handle_stock_login_text(update, context, txt):
+            return
         if txt in ("⚔️ Ask", "Ask"):
             context.user_data["ronin_chat_active"] = True
             await update.message.reply_text(
@@ -2829,6 +2831,14 @@ class TelegramTradingBot:
         return InlineKeyboardMarkup(
             [
                 [
+                    InlineKeyboardButton("📈 Robinhood login", callback_data="stocklogin:robinhood"),
+                    InlineKeyboardButton("📈 Webull login", callback_data="stocklogin:webull"),
+                ],
+                [
+                    InlineKeyboardButton("🧪 Robinhood dry run", callback_data="stockdry:robinhood"),
+                    InlineKeyboardButton("🧪 Webull dry run", callback_data="stockdry:webull"),
+                ],
+                [
                     InlineKeyboardButton("Tradovate", callback_data="broker:tradovate"),
                     InlineKeyboardButton("TradeLocker", callback_data="broker:tradelocker"),
                 ],
@@ -2916,6 +2926,8 @@ class TelegramTradingBot:
         *,
         selected_account_id: str | None = None,
         selected_environment: str | None = None,
+        stock_linked: dict[str, dict[str, Any]] | None = None,
+        show_add: bool = False,
     ) -> InlineKeyboardMarkup:
         rows: list[list[InlineKeyboardButton]] = []
         for account in accounts[:8]:
@@ -2948,6 +2960,25 @@ class TelegramTradingBot:
                     )
                 ]
             )
+        rows.append(
+            [
+                InlineKeyboardButton("📈 Log in to Robinhood", callback_data="stocklogin:robinhood"),
+                InlineKeyboardButton("📈 Log in to Webull", callback_data="stocklogin:webull"),
+            ]
+        )
+        rows.append(
+            [
+                InlineKeyboardButton("🧪 Robinhood dry run", callback_data="stockdry:robinhood"),
+                InlineKeyboardButton("🧪 Webull dry run", callback_data="stockdry:webull"),
+            ]
+        )
+        for stock_broker in ("robinhood", "webull"):
+            if stock_linked and stock_broker in stock_linked:
+                rows.append(
+                    [InlineKeyboardButton(f"➖ Unlink {stock_broker.title()}", callback_data=f"stockunlink:{stock_broker}")]
+                )
+        if show_add:
+            rows.append([InlineKeyboardButton("➕ Add engine broker account", callback_data="menu:addacct")])
         rows.append(
             [
                 InlineKeyboardButton("🔄 Refresh", callback_data="menu:accounts"),
@@ -3473,6 +3504,7 @@ class TelegramTradingBot:
     def _stock_help_text() -> str:
         return (
             "📈 <b>Stock investing &amp; options (Robinhood / Webull)</b>\n"
+            "Tap 📂 Accounts → Log in to Robinhood / Webull for a guided login here in Telegram.\n"
             "<code>/setcreds robinhood &lt;email&gt; &lt;password&gt; [mfa_secret|6-digit_code|-] [live|dry]</code>\n"
             "<code>/setcreds webull &lt;app_key&gt; &lt;app_secret&gt; [access_token|-] [live|dry] [account=...]</code>\n"
             "Preview with no login and no real orders: <code>/setcreds robinhood dry</code> or "
@@ -3664,16 +3696,340 @@ class TelegramTradingBot:
             )
             return
         self._store.save_stock_creds(user_id, broker, creds)
-        summary = summary if isinstance(summary, dict) else {}
-        acct = summary.get("account_id") or summary.get("account_number") or "default"
-        await update.message.reply_text(
+        await update.message.reply_text(self._stock_linked_text(broker, summary))
+
+    @staticmethod
+    def _stock_linked_text(broker: str, summary: Any) -> str:
+        data = summary if isinstance(summary, dict) else {}
+
+        def _num(value: Any) -> float:
+            try:
+                return float(value or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        acct = data.get("account_id") or data.get("account_number") or "default"
+        return (
             f"{broker.title()} linked (LIVE). Credentials saved encrypted.\n"
             f"Account: {acct}\n"
-            f"Equity ${float(summary.get('equity') or 0):,.2f} · Cash ${float(summary.get('cash') or 0):,.2f} · "
-            f"Buying power ${float(summary.get('buying_power') or 0):,.2f}\n"
+            f"Equity ${_num(data.get('equity')):,.2f} · Cash ${_num(data.get('cash')):,.2f} · "
+            f"Buying power ${_num(data.get('buying_power')):,.2f}\n"
             "Ask in plain text: 'use my robinhood funds to diversify into 5 stocks', "
             "'buy $500 of NVDA on webull', or 'buy 1 NVDA 200 call exp 2027-01-15'. /portfolio to view."
         )
+
+    @staticmethod
+    def _stock_accounts_lines(linked: dict[str, dict[str, Any]] | None) -> list[str]:
+        from bot import stock_brokers
+        data = linked if isinstance(linked, dict) else {}
+        lines = ["📈 Stock brokers (Robinhood / Webull):"]
+        for broker in ("robinhood", "webull"):
+            creds = data.get(broker)
+            if not creds:
+                lines.append(f"• {broker.title()}: not linked")
+            else:
+                lines.append(f"• {broker.title()}: {stock_brokers.stock_creds_hint(broker, creds)}")
+        return lines
+
+    async def _accounts_menu_payload(self, user_id: int) -> tuple[str, InlineKeyboardMarkup]:
+        """Text and buttons for the Accounts menu: engine accounts plus Robinhood/Webull logins."""
+        config = self._store.get_user_config(user_id)
+        linked = self._store.list_stock_creds(user_id) or {}
+        lines: list[str] = []
+        accounts: list[dict[str, Any]] = []
+        selected_account_id = None
+        selected_environment = None
+        if not config or not config.credentials:
+            lines.append("Engine broker account: not linked yet.")
+            lines.append("Use ➕ Add engine broker account or /setcreds <broker> ..., or log in to Robinhood / Webull below.")
+        else:
+            broker = normalize_broker_name(config.broker)
+            selected_environment = self._selected_environment_from_credentials(config.credentials)
+            selected_account_id = config.account_id
+            fetch_error = ""
+            try:
+                accounts = await asyncio.to_thread(self._fetch_accounts, broker, config.credentials)
+            except Exception as exc:  # noqa: BLE001
+                fetch_error = str(exc)
+            if fetch_error:
+                lines.append(f"Engine accounts ({broker}): failed to fetch accounts: {fetch_error}")
+            elif not accounts:
+                lines.append(f"Engine accounts ({broker}): no accounts returned for these credentials.")
+            else:
+                lines.append(f"Accounts ({broker})")
+                for account in accounts[:8]:
+                    environment = str(account.get("environment", "")).strip().lower()
+                    env_suffix = f" env={environment}" if environment in {"live", "demo"} else ""
+                    acc_num = account.get("accNum")
+                    acc_num_suffix = f" accNum={acc_num}" if acc_num is not None else ""
+                    selected_marker = (
+                        " ✅"
+                        if str(account.get("id", "")).strip() == str(config.account_id or "").strip()
+                        and (
+                            selected_environment is None
+                            or environment not in {"live", "demo"}
+                            or environment == selected_environment
+                        )
+                        else ""
+                    )
+                    lines.append(
+                        f"- id={account.get('id')} name={account.get('name')} balance={account.get('accountBalance')}"
+                        f"{acc_num_suffix}{env_suffix}{selected_marker}"
+                    )
+        lines.append("")
+        lines.extend(self._stock_accounts_lines(linked))
+        markup = self._accounts_menu_markup(
+            accounts,
+            selected_account_id=selected_account_id,
+            selected_environment=selected_environment,
+            stock_linked=linked,
+            show_add=True,
+        )
+        return "\n".join(lines), markup
+
+    async def _show_accounts_menu(self, update: Update, note: str, user_id: int) -> None:
+        text, markup = await self._accounts_menu_payload(user_id)
+        await self._send_menu_message(update, (note + "\n\n" + text) if note else text, reply_markup=markup)
+
+    @staticmethod
+    def _stock_login_cancel_markup() -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup([[InlineKeyboardButton("✖ Cancel login", callback_data="stocklogin:cancel")]])
+
+    async def _stock_login_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE, choice: str) -> None:
+        user_data = getattr(context, "user_data", None)
+        if not isinstance(user_data, dict):
+            user_data = {}
+            try:
+                context.user_data = user_data
+            except Exception:  # noqa: BLE001
+                pass
+        if choice == "cancel":
+            user_data.pop("stock_login", None)
+            await self._send_menu_message(
+                update,
+                "Login cancelled. Nothing was saved.",
+                reply_markup=InlineKeyboardMarkup([
+                    [
+                        InlineKeyboardButton("📂 Accounts", callback_data="menu:accounts"),
+                        InlineKeyboardButton("🏠 Main", callback_data="menu:main"),
+                    ]
+                ]),
+            )
+            return
+        from bot import stock_brokers
+        broker = stock_brokers.canonical_stock_broker(choice)
+        if not broker:
+            await self._send_menu_message(update, "Unknown stock broker. Choose Robinhood or Webull.",
+                                          reply_markup=self._add_account_markup())
+            return
+        if broker == "robinhood":
+            prompt = (
+                "🔐 Robinhood login · step 1 of 3\n\n"
+                "Send your Robinhood email.\n"
+                "Your password and 2FA code are asked next. I will try to delete those messages."
+            )
+            step = "username"
+        else:
+            prompt = (
+                "🔐 Webull login · step 1 of 3\n\n"
+                "Send your Webull App Key (from Webull OpenAPI).\n"
+                "Next I ask for the App Secret and an access token (send `skip` if 2FA is off)."
+            )
+            step = "app_key"
+        user_data["stock_login"] = {
+            "broker": broker,
+            "step": step,
+            "data": {},
+            "ts": time.time(),
+            "tries": 0,
+        }
+        await self._send_menu_message(update, prompt, reply_markup=self._stock_login_cancel_markup())
+
+    async def _handle_stock_login_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE, txt: str) -> bool:
+        """Consume a plain-text reply while a Robinhood/Webull login prompt is open."""
+        user_data = getattr(context, "user_data", None)
+        if not isinstance(user_data, dict):
+            return False
+        state = user_data.get("stock_login")
+        if not isinstance(state, dict):
+            return False
+        if time.time() - float(state.get("ts") or 0.0) > 600:
+            user_data.pop("stock_login", None)
+            return False
+        from bot import stock_invest
+        if stock_invest.looks_like_stock_request(txt):
+            user_data.pop("stock_login", None)
+            return False
+        msg = update.message
+        broker = str(state.get("broker") or "")
+        step = str(state.get("step") or "")
+        data = state.get("data")
+        if not isinstance(data, dict):
+            data = {}
+            state["data"] = data
+        raw = getattr(msg, "text", None) or txt
+        low = raw.strip().lower()
+        if low in {"cancel", "stop", "abort"}:
+            user_data.pop("stock_login", None)
+            await self._send_menu_message(update, "Login cancelled. Nothing was saved.",
+                                          reply_markup=self._stock_login_cancel_markup())
+            return True
+
+        async def _delete_secret() -> None:
+            try:
+                await msg.delete()
+            except Exception:  # noqa: BLE001 - deleting the secret message is a best-effort extra
+                pass
+
+        async def _ask(text: str, *, cancellable: bool = True) -> None:
+            await self._send_menu_message(
+                update, text, reply_markup=self._stock_login_cancel_markup() if cancellable else None
+            )
+
+        async def _fail(reason: str, next_step: str, hint: str) -> None:
+            state["tries"] = int(state.get("tries") or 0) + 1
+            if state["tries"] >= 6:
+                user_data.pop("stock_login", None)
+                await self._send_menu_message(
+                    update,
+                    f"{broker.title()} login failed after several tries: {reason[:400]}\nNothing was saved.",
+                    reply_markup=InlineKeyboardMarkup([
+                        [
+                            InlineKeyboardButton("🔁 Try again", callback_data=f"stocklogin:{broker}"),
+                            InlineKeyboardButton("📂 Accounts", callback_data="menu:accounts"),
+                        ]
+                    ]),
+                )
+                return
+            state["step"] = next_step
+            await _ask(f"Could not log in to {broker.title()}: {reason[:400]}\nNothing was saved.\n\n{hint}")
+
+        async def _verify(creds: dict[str, Any]) -> bool:
+            from bot import stock_brokers
+            await _ask(f"Checking {broker.title()} login...", cancellable=False)
+            try:
+                client = stock_brokers.get_stock_client(broker, creds, int(update.effective_user.id))
+                summary = await asyncio.wait_for(asyncio.to_thread(client.account_summary), timeout=75.0)
+            except Exception as exc:  # noqa: BLE001
+                reason = str(exc) if isinstance(exc, stock_brokers.StockBrokerError) else f"{type(exc).__name__}: {exc}"
+                low_reason = reason.lower()
+                if broker == "robinhood":
+                    if any(w in low_reason for w in ("verification", "sms", "email code", "mfa", "6-digit", "code", "device", "challenge")):
+                        state["data"]["mfa_code"] = ""
+                        await _fail(reason, "mfa", "Send a fresh 6-digit code (or your base32 TOTP secret). Say `skip` only if 2FA is off.")
+                    else:
+                        await _fail(reason, "password", "Send your Robinhood password again.")
+                else:
+                    if any(w in low_reason for w in ("401", "403", "token", "unauthor", "2fa", "mfa", "permission")):
+                        await _fail(reason, "access_token", "Send a new Webull access token, or `skip` if 2FA is off.")
+                    else:
+                        await _fail(reason, "app_secret", "Send your Webull App Secret again.")
+                return True
+            self._store.save_stock_creds(int(update.effective_user.id), broker, creds)
+            user_data.pop("stock_login", None)
+            await self._send_menu_message(
+                update,
+                self._stock_linked_text(broker, summary),
+                reply_markup=InlineKeyboardMarkup([
+                    [
+                        InlineKeyboardButton("📊 Portfolio", callback_data="stock:portfolio"),
+                        InlineKeyboardButton("📂 Accounts", callback_data="menu:accounts"),
+                    ]
+                ]),
+            )
+            return True
+
+        if broker == "robinhood":
+            if step == "username":
+                if not txt or len(txt) > 200 or " " in txt or "@" not in txt:
+                    await _ask("Send your Robinhood email (for example name@example.com), or tap Cancel.")
+                    return True
+                data["username"] = txt
+                state["step"] = "password"
+                await _ask("Send your Robinhood password.\nIt is stored encrypted only. I will try to delete that message.")
+                return True
+            if step == "password":
+                if not raw:
+                    await _ask("Send your Robinhood password, or tap Cancel.")
+                    return True
+                data["password"] = raw
+                await _delete_secret()
+                state["step"] = "mfa"
+                await _ask("Robinhood 2FA: send your 6-digit code, your base32 TOTP secret, or `skip` if 2FA is off.")
+                return True
+            if step == "mfa":
+                token = txt.strip()
+                for prefix in ("code=", "code:", "code ", "secret=", "secret:", "secret "):
+                    if token.lower().startswith(prefix):
+                        token = token[len(prefix):].strip()
+                        break
+                mfa_code = ""
+                mfa_secret = ""
+                if token.lower() in {"", "skip", "-", "none", "no", "off"}:
+                    pass
+                elif re.fullmatch(r"\d{6}", token):
+                    mfa_code = token
+                else:
+                    clean = re.sub(r"[\s-]+", "", token).upper()
+                    if re.fullmatch(r"[A-Z2-7]{16,64}", clean):
+                        mfa_secret = clean
+                    else:
+                        await _ask("That is not a 6-digit code or a base32 TOTP secret. "
+                                   "Send a 6-digit code, your TOTP secret, or `skip` if 2FA is off.")
+                        return True
+                creds = {
+                    "mode": "live",
+                    "username": str(data.get("username") or ""),
+                    "password": str(data.get("password") or ""),
+                    "mfa_secret": mfa_secret,
+                    "mfa_code": mfa_code,
+                    "dry_cash": 10000.0,
+                }
+                if mfa_secret or mfa_code:
+                    await _delete_secret()
+                return await _verify(creds)
+            state["step"] = "username"
+            await _ask("Send your Robinhood email to start again, or tap Cancel.")
+            return True
+
+        if broker == "webull":
+            if step == "app_key":
+                if not txt or " " in txt or len(txt) > 300:
+                    await _ask("Send your Webull App Key (one line, no spaces), or tap Cancel.")
+                    return True
+                data["app_key"] = txt
+                state["step"] = "app_secret"
+                await _ask("Send your Webull App Secret.\nIt is stored encrypted only. I will try to delete that message.")
+                return True
+            if step == "app_secret":
+                if not raw:
+                    await _ask("Send your Webull App Secret, or tap Cancel.")
+                    return True
+                data["app_secret"] = raw
+                await _delete_secret()
+                state["step"] = "access_token"
+                await _ask("Send your Webull access token if 2FA is on. Send `skip` if 2FA is off.")
+                return True
+            if step == "access_token":
+                token = "" if low in {"skip", "-", "none", "no", "off"} else raw.strip()
+                if token:
+                    await _delete_secret()
+                creds = {
+                    "mode": "live",
+                    "app_key": str(data.get("app_key") or ""),
+                    "app_secret": str(data.get("app_secret") or ""),
+                    "access_token": token,
+                    "account_id": "",
+                    "host": "",
+                    "dry_cash": 10000.0,
+                }
+                return await _verify(creds)
+            state["step"] = "app_key"
+            await _ask("Send your Webull App Key to start again, or tap Cancel.")
+            return True
+
+        user_data.pop("stock_login", None)
+        return False
 
     async def _invest(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not file_push.is_authorized(update):
@@ -3931,6 +4287,7 @@ class TelegramTradingBot:
                     accounts,
                     selected_account_id=config.account_id,
                     selected_environment=selected_environment,
+                    stock_linked=self._store.list_stock_creds(user_id),
                 ),
             )
 
@@ -3974,7 +4331,8 @@ class TelegramTradingBot:
         user_id = update.effective_user.id
         config = self._store.get_user_config(user_id)
         if not config or not config.credentials:
-            await update.message.reply_text("No credentials found. Use /setcreds first.")
+            text, markup = await self._accounts_menu_payload(user_id)
+            await update.message.reply_text(text, reply_markup=markup)
             return
 
         broker = normalize_broker_name(config.broker)
@@ -4022,6 +4380,7 @@ class TelegramTradingBot:
                 accounts,
                 selected_account_id=config.account_id,
                 selected_environment=selected_environment,
+                stock_linked=self._store.list_stock_creds(user_id),
             ),
         )
 
@@ -5319,6 +5678,11 @@ class TelegramTradingBot:
         await query.answer()
         data = query.data
         user_id = update.effective_user.id
+        if not str(data).startswith("stocklogin:"):
+            try:
+                context.user_data.pop("stock_login", None)
+            except Exception:  # noqa: BLE001
+                pass
         if query.message:
             key = (query.message.chat_id, query.message.message_id)
             pending = self._live_dashboards.pop(key, None)
@@ -5344,6 +5708,52 @@ class TelegramTradingBot:
             await self._send_menu_message(update, await self._dashboard_text(user_id),
                                           reply_markup=self._dashboard_markup(), parse_mode=HTML)
             self._live_dashboards[key] = asyncio.create_task(self._refresh_dashboard(query, user_id, key))
+            return
+
+        if data.startswith("stocklogin:"):
+            await self._stock_login_callback(update, context, data.split(":", 1)[1].strip().lower())
+            return
+
+        if data.startswith("stockdry:"):
+            from bot import stock_brokers
+            broker = stock_brokers.canonical_stock_broker(data.split(":", 1)[1])
+            if not broker:
+                await self._send_menu_message(update, "Unknown stock broker.", reply_markup=self._main_menu_markup())
+                return
+            self._store.save_stock_creds(user_id, broker, {"mode": "dry", "dry_cash": stock_brokers.DEFAULT_DRY_CASH})
+            await self._show_accounts_menu(
+                update,
+                f"{broker.title()} linked in DRY RUN mode (preview only, no login, no real orders). "
+                f"Simulated cash: ${stock_brokers.DEFAULT_DRY_CASH:,.2f}",
+                user_id,
+            )
+            return
+
+        if data.startswith("stockunlink:"):
+            from bot import stock_brokers
+            broker = stock_brokers.canonical_stock_broker(data.split(":", 1)[1])
+            if broker:
+                self._store.delete_stock_creds(user_id, broker)
+            await self._show_accounts_menu(
+                update,
+                f"{broker.title() if broker else 'Stock broker'} credentials removed.",
+                user_id,
+            )
+            return
+
+        if data == "stock:portfolio":
+            from bot import stock_invest
+            reply = await asyncio.to_thread(stock_invest.handle_portfolio_command, self._store, user_id)
+            await self._send_menu_message(
+                update,
+                reply[:4000],
+                reply_markup=InlineKeyboardMarkup([
+                    [
+                        InlineKeyboardButton("📂 Accounts", callback_data="menu:accounts"),
+                        InlineKeyboardButton("🏠 Main", callback_data="menu:main"),
+                    ]
+                ]),
+            )
             return
 
         if data == "menu:main":
@@ -5505,7 +5915,8 @@ class TelegramTradingBot:
         if data == "menu:addacct":
             await self._send_menu_message(
                 update,
-                "Choose broker, then run /setcreds with that broker format.",
+                "Choose a broker. For Robinhood or Webull, tap the login button and answer the prompts here. "
+                "For an engine broker (Tradovate, TradeLocker, NinjaTrader, Vest), tap it, then run /setcreds <broker> ...",
                 reply_markup=self._add_account_markup(),
             )
             return
@@ -5525,64 +5936,8 @@ class TelegramTradingBot:
             return
 
         if data == "menu:accounts":
-            config = self._store.get_user_config(user_id)
-            if not config or not config.credentials:
-                await self._send_menu_message(
-                    update,
-                    "No credentials saved. Use Add Account -> choose broker -> /setcreds ...",
-                    reply_markup=self._add_account_markup(),
-                )
-                return
-            broker = normalize_broker_name(config.broker)
-            try:
-                accounts = await asyncio.to_thread(
-                    self._fetch_accounts,
-                    broker,
-                    config.credentials,
-                )
-            except Exception as exc:  # noqa: BLE001
-                await self._send_menu_message(
-                    update,
-                    f"Failed to fetch accounts: {exc}",
-                    reply_markup=self._main_menu_markup(),
-                )
-                return
-            if not accounts:
-                await self._send_menu_message(
-                    update,
-                    "No accounts returned for these credentials.",
-                    reply_markup=self._main_menu_markup(),
-                )
-                return
-            selected_environment = self._selected_environment_from_credentials(config.credentials)
-            lines = [f"Accounts ({broker})"]
-            for account in accounts[:8]:
-                environment = str(account.get("environment", "")).strip().lower()
-                env_suffix = f" env={environment}" if environment in {"live", "demo"} else ""
-                acc_num = account.get("accNum")
-                acc_num_suffix = f" accNum={acc_num}" if acc_num is not None else ""
-                selected_marker = (
-                    " ✅"
-                    if str(account.get("id", "")).strip() == str(config.account_id or "").strip()
-                    and (
-                        selected_environment is None
-                        or environment not in {"live", "demo"}
-                        or environment == selected_environment
-                    )
-                    else ""
-                )
-                lines.append(
-                    f"- id={account.get('id')} name={account.get('name')} balance={account.get('accountBalance')}{acc_num_suffix}{env_suffix}{selected_marker}"
-                )
-            await self._send_menu_message(
-                update,
-                "\n".join(lines),
-                reply_markup=self._accounts_menu_markup(
-                    accounts,
-                    selected_account_id=config.account_id,
-                    selected_environment=selected_environment,
-                ),
-            )
+            text, markup = await self._accounts_menu_payload(user_id)
+            await self._send_menu_message(update, text, reply_markup=markup)
             return
 
         if data.startswith("acct:"):
