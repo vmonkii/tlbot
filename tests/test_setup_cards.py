@@ -35,13 +35,18 @@ def test_setup_names_use_friendly_labels():
 
 def test_caption_caught_and_seen_show_name_and_timeframe():
     caught = sc.build_caption(symbol="US100", side=1, tf=60, setup_mode="ny_orb_1m_trail",
-                              entry=21000.0, stop=20980.0, target=21040.0, caught=True,
-                              note="higher-timeframe flip", account_mode="demo")
-    assert "Setup caught" in caught
+                              entry=21000.0, stop=20980.0, target=21040.0, qty=0.14,
+                              caught=True, note="higher-timeframe flip", account_mode="demo")
+    assert "Trade taken" in caught
     assert "NY Opening Range Breakout" in caught
-    assert "Seen on 1m · caught on 1m" in caught
+    assert "Seen on 1m · taken on 1m" in caught
     assert "US100 LONG" in caught and "Entry 21000" in caught and "Stop 20980" in caught
-    assert "Target 21040" in caught and "DEMO" in caught
+    assert "Target 21040" in caught and "Qty 0.14" in caught and "DEMO" in caught
+    chart = sc.build_caption(symbol="US100", side=1, tf=900, setup_mode="chart_setup",
+                             entry=27986.5, stop=27925.5, target=28100.5, qty=0.14,
+                             label="MNQ", caught=True, account_mode="demo")
+    assert "Trade taken: Chart Setup (MNQ)" in chart
+    assert "US100 LONG · Entry 27986.5 · Stop 27925.5 · Target 28100.5 · Qty 0.14" in chart
     seen = sc.build_caption(symbol="XAUUSD", side=-1, tf=900, setup_mode="ath_turnaround_tuesday",
                             entry=2350.5, stop=2362.0, target=None, caught=False,
                             note="stronger setup picked: ORB on 5m")
@@ -82,10 +87,12 @@ def test_spawn_setup_photo_queues_job(monkeypatch):
     monkeypatch.setattr(sc, "_send_job", lambda job: (seen.append(job), done.set()))
     ok = sc.spawn_setup_photo(chat_id=123, symbol="XAUUSD", side=1, tf=300,
                               setup_mode="orb_retest_5m", entry=2000, stop=1990,
-                              target=2020, caught=True, note="", account_mode="demo")
+                              target=2020, qty=0.25, label="MGC", caught=True,
+                              note="", account_mode="demo")
     assert ok is True
     assert done.wait(3)
     assert seen and seen[-1]["setup_mode"] == "orb_retest_5m" and seen[-1]["tf"] == 300
+    assert seen[-1]["qty"] == 0.25 and seen[-1]["label"] == "MGC"
 
 
 def test_spawn_setup_photo_needs_mode_and_telegram(monkeypatch):

@@ -83,6 +83,7 @@ def test_taken_chart_setup_sends_chart_photo(tmp_path, monkeypatch):
     assert got["caught"] is True and got["side"] == -1 and got["chat_id"] == 1
     assert got["tf"] == p.tf
     assert got["entry"] == p.entry and got["stop"] == p.stop and got["target"] == p.target
+    assert got["qty"] == p.qty and got["label"] == "MGC"
     # A skipped setup (market already has a trade) sends no photo.
     assert sc.request_chart_entry("XAUUSD", 1, 5.0, 2.0, "GOLD") != ""
     asyncio.run(sc._drain_chart_queue(Client()))
@@ -112,4 +113,29 @@ def test_reverse_entry_sends_chart_photo(tmp_path, monkeypatch):
     got = calls[0]
     assert got["symbol"] == "XAUUSD" and got["setup_mode"] == "orb_retest_5m"
     assert got["caught"] is True and got["side"] == -1 and got["tf"] == 300
-    assert got["entry"] == p.entry and got["stop"] == p.stop
+    assert got["entry"] == p.entry and got["stop"] == p.stop and got["qty"] == p.qty
+
+
+def test_second_taken_trade_in_same_bar_gets_its_own_photo(tmp_path, monkeypatch):
+    from bot import setup_cards
+    from bot.brain import Brain
+    from bot.models import UserConfig
+
+    class Client:
+        def get_last_price(self, symbol):
+            return 3760.8
+
+    sc = AllOutScanner(1, UserConfig(broker="tradelocker"), Brain(tmp_path / "twice.db"),
+                       {"exec": "paper", "scope": "all"})
+    sc.running = True
+    calls = []
+    monkeypatch.setattr(setup_cards, "spawn_setup_photo", lambda **kw: calls.append(kw) or True)
+    assert sc.request_chart_entry("MGC", -1, 11.39, 2.0, "MGC") == ""
+    asyncio.run(sc._drain_chart_queue(Client()))
+    first = sc.positions.pop("XAUUSD")
+    assert sc.request_chart_entry("MGC", -1, 11.39, 2.0, "MGC") == ""
+    asyncio.run(sc._drain_chart_queue(Client()))
+    second = sc.positions["XAUUSD"]
+    assert len(calls) == 2
+    assert calls[0]["entry"] == first.entry and calls[1]["entry"] == second.entry
+    assert calls[1]["qty"] == second.qty and calls[1]["label"] == "MGC"

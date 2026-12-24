@@ -1073,7 +1073,13 @@ class TradeLockerBrokerClient:
         if hit and time.time() - hit[1] < 600.0:
             return hit[0]
         rate: float | None = None
-        for pair, invert in ((currency + "USD", False), ("USD" + currency, True)):
+        # Try the pair that usually exists first: EURUSD/GBPUSD/AUDUSD/NZDUSD
+        # direct; USDJPY/USDCAD/USDCHF inverted. Avoids probing missing symbols.
+        if currency in {"EUR", "GBP", "AUD", "NZD"}:
+            pairs = ((currency + "USD", False), ("USD" + currency, True))
+        else:
+            pairs = (("USD" + currency, True), (currency + "USD", False))
+        for pair, invert in pairs:
             try:
                 px = float(self.get_last_price(pair))
             except Exception:  # noqa: BLE001 - conversion is best effort
@@ -1535,18 +1541,31 @@ class TradeLockerBrokerClient:
                 f"Broker did not report lot size / lot step for {symbol}; refusing to size it."
             )
         name = str((tradelocker_names(symbol) or (symbol,))[0]).upper().split(".")[0]
-        quote = str(spec.get("quotingCurrency") or "").upper()
-        if not quote and (tradelocker_names(symbol) or name.endswith("USD")):
+        base = str(spec.get("baseCurrency") or "").strip().upper()
+        quote = str(
+            spec.get("quotingCurrency") or spec.get("quoteCurrency")
+            or spec.get("profitCurrency") or ""
+        ).strip().upper()
+        if len(name) == 6 and name.isalpha():
+            base = base or name[:3]
+            quote = quote or name[3:]
+        if not quote and (tradelocker_names(symbol) or name.endswith(("USD", "USDT"))):
             quote = "USD"
-        if quote == "USD":
+        if quote in {"USD", "USDT"}:
             value = lot
-        elif len(name) == 6 and name == "USD" + quote and price > 0:
+        elif base == "USD" and len(name) == 6 and name == "USD" + quote and price > 0:
             value = lot / price  # USDJPY, USDCAD...
         else:
-            raise BrokerApiError(
-                f"{symbol} is priced in {quote or 'an unknown currency'}; "
-                f"USD risk cannot be calculated, so no order."
-            )
+            # Cross pairs and non-USD quotes (GBPJPY, EURGBP, GER40 ...):
+            # P&L per 1.0 price move = lot x (value of 1 quote unit in USD).
+            rate = self._quote_to_usd(quote) if quote else None
+            if rate is None or not math.isfinite(rate) or rate <= 0:
+                raise BrokerApiError(
+                    f"{symbol} is priced in {quote or 'an unknown currency'}; "
+                    f"no {quote or 'quote'}/USD rate is available, so USD risk "
+                    f"cannot be calculated and no order is sent."
+                )
+            value = lot * rate
         return {
             "value_per_point": value,
             "step": step,

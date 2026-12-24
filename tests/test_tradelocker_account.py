@@ -61,6 +61,47 @@ def test_usdjpy_quantity_for_risk_is_positive_with_small_balance():
     assert qty == pytest.approx(0.06)
 
 
+GBPJPY = {
+    "name": "GBPJPY", "lotSize": 100000, "lotStep": 0.01, "minLot": 0.01,
+    "maxLot": 50, "leverage": "100.00", "baseCurrency": "GBP", "quotingCurrency": "JPY",
+    "tradeSessionStatusId": 21,
+}
+
+
+def test_gbpjpy_contract_spec_converts_jpy_quote_to_usd():
+    client = _client_with_spec(GBPJPY)
+    client._quote_to_usd = lambda cc: (1.0 / 157.0) if cc == "JPY" else None
+    spec = client.contract_spec("GBPJPY", 207.0)
+    # 1 lot = 100,000 GBP; a 1.0 price move = 100,000 JPY = $636.94 at USDJPY 157.
+    assert spec["value_per_point"] == pytest.approx(100000 / 157.0)
+
+
+def test_gbpjpy_quantity_for_risk_sizes_in_usd_and_caps_margin():
+    client = _client_with_spec(GBPJPY)
+    client._quote_to_usd = lambda cc: (1.0 / 157.0) if cc == "JPY" else None
+    client._free_margin = lambda **kwargs: 5000.0
+    client._account_leverage = lambda **kwargs: 20.0
+    # Risk $20 over a 0.5 stop: 0.5 x 100,000 / 157 = $318.47 per lot -> 0.06 lots.
+    qty = client.quantity_for_risk(
+        "GBPJPY", 207.0, 206.5, 20.0, 1.0, account_id="2284270", account_spec="demo"
+    )
+    assert qty == pytest.approx(0.06)
+
+
+def test_gbpjpy_without_usd_rate_refuses_with_clear_reason():
+    client = _client_with_spec(GBPJPY)
+    client._quote_to_usd = lambda cc: None
+    with pytest.raises(BrokerApiError, match="priced in JPY"):
+        client.contract_spec("GBPJPY", 207.0)
+
+
+def test_usdjpy_contract_spec_without_price_uses_usd_jpy_rate():
+    client = _client_with_spec(USDJPY)
+    client._quote_to_usd = lambda cc: (1.0 / 157.0) if cc == "JPY" else None
+    spec = client.contract_spec("USDJPY")
+    assert spec["value_per_point"] == pytest.approx(100000 / 157.0)
+
+
 def test_session_status_detects_closed_and_open_market():
     class TL:
         def __init__(self, ops):

@@ -105,21 +105,27 @@ def _price(value: Any) -> str:
 
 
 def build_caption(*, symbol: str, side: int, tf: Any, setup_mode: str, entry: Any,
-                  stop: Any, target: Any = None, caught: bool = False, note: str = "",
-                  account_mode: str = "") -> str:
-    """Telegram caption with the setup name and the timeframe it was seen on."""
+                  stop: Any, target: Any = None, qty: Any = None, label: str = "",
+                  caught: bool = False, note: str = "", account_mode: str = "") -> str:
+    """Telegram caption for a taken trade (or a seen setup that was not taken)."""
     name = setup_name(setup_mode)
     clean = setup_short(setup_mode)
+    label_txt = " ".join(str(label or "").split())
+    sym = str(symbol or "").upper()
+    if label_txt and label_txt.upper() not in clean.upper() and label_txt.upper() != sym:
+        clean = f"{clean} ({label_txt})"
     tft = tf_text(tf)
     side_txt = "LONG" if int(side or 0) > 0 else "SHORT"
     if caught:
-        lines = [f"🎯 Setup caught: {clean}", f"Seen on {tft} · caught on {tft}"]
+        lines = [f"🎯 Trade taken: {clean}", f"Seen on {tft} · taken on {tft}"]
     else:
         lines = [f"👀 Setup seen: {clean}", f"Seen on {tft} · not taken"]
-    bits = [f"{str(symbol or '').upper() or 'TRADE'} {side_txt}",
+    bits = [f"{sym or 'TRADE'} {side_txt}",
             f"Entry {_price(entry)}", f"Stop {_price(stop)}"]
     if target is not None and _price(target) != "n/a":
         bits.append(f"Target {_price(target)}")
+    if qty not in (None, "") and _price(qty) != "n/a":
+        bits.append(f"Qty {_price(qty)}")
     lines.append(" · ".join(bits))
     text = " ".join(str(note or "").split())
     if text:
@@ -157,7 +163,8 @@ def _send_job(job: dict[str, Any]) -> None:
     caption = build_caption(
         symbol=symbol, side=int(job.get("side") or 0), tf=tf,
         setup_mode=str(job.get("setup_mode") or ""), entry=job.get("entry"),
-        stop=job.get("stop"), target=target, caught=bool(job.get("caught")),
+        stop=job.get("stop"), target=target, qty=job.get("qty"),
+        label=str(job.get("label") or ""), caught=bool(job.get("caught")),
         note=str(job.get("note") or ""), account_mode=str(job.get("account_mode") or ""),
     )
     png = b""
@@ -166,9 +173,13 @@ def _send_job(job: dict[str, Any]) -> None:
     # Drop a duplicated timeframe suffix from the setup title ("... 15m · 15m").
     import re as _re
     title = _re.sub(r"\s*(?:1m|5m|15m|30m|1h|4h|1d|\d+m)\s*$", "", title, flags=_re.I).strip() or title
+    label = " ".join(str(job.get("label") or "").split())
+    if label and label.upper() not in title.upper() and label.upper() != symbol:
+        title = f"{title} ({label})"
     signal = {
         "entry": job.get("entry"), "stop": job.get("stop"), "target": target,
         "price": job.get("entry"), "setup": title, "tf": tft,
+        "taken": True, "qty": job.get("qty"),
     }
     try:
         from bot import tradingview
@@ -218,7 +229,8 @@ def _ensure_worker() -> None:
 
 
 def spawn_setup_photo(*, chat_id: Any, symbol: str, side: int, tf: Any, setup_mode: str,
-                      entry: Any, stop: Any, target: Any = None, caught: bool = False,
+                      entry: Any, stop: Any, target: Any = None, qty: Any = None,
+                      label: str = "", caught: bool = False,
                       note: str = "", account_mode: str = "") -> bool:
     """Queue a photo for a taken trade. Returns False when not taken, queue full or no chat."""
     if not caught:
@@ -229,8 +241,8 @@ def spawn_setup_photo(*, chat_id: Any, symbol: str, side: int, tf: Any, setup_mo
     _ensure_worker()
     job = {"chat_id": chat_id, "symbol": symbol, "side": side, "tf": tf,
            "setup_mode": setup_mode, "entry": entry, "stop": stop, "target": target,
-           "caught": bool(caught), "note": note, "account_mode": account_mode,
-           "queued_at": time.time()}
+           "qty": qty, "label": label, "caught": bool(caught), "note": note,
+           "account_mode": account_mode, "queued_at": time.time()}
     try:
         _QUEUE.put_nowait(job)
         return True

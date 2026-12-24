@@ -990,8 +990,28 @@ def render_chart(name: str, interval: str, bars: list[dict[str, float]], *,
     when = time.strftime("%a %H:%M UTC", time.gmtime())
     setup_title = str((signal or {}).get("setup") or "").strip()
     source = str((signal or {}).get("source") or "").strip()
+    taken = bool((signal or {}).get("taken"))
+    qty_txt = ""
+    if taken and (signal or {}).get("qty") not in (None, "", 0, 0.0):
+        try:
+            qf = float(signal["qty"])
+            if qf == qf and 0 < qf < float("inf"):
+                qty_txt = f"Qty {qf:.6g}"
+        except (TypeError, ValueError):
+            qty_txt = ""
     data_txt = "close-only line" if close_only else "candles"
-    if setup_title:
+    if taken:
+        head = f"Trade taken  ·  {str(name).upper()}  ·  {tf_label}  ·  {when}"
+        sub_bits = ["AllOut trade photo"]
+        if setup_title:
+            sub_bits.append(setup_title)
+        if qty_txt:
+            sub_bits.append(qty_txt)
+        sub_bits.append(f"{tf_label} {data_txt}")
+        if source:
+            sub_bits.append(source)
+        sub = " · ".join(sub_bits)
+    elif setup_title:
         head = f"{setup_title}  ·  {str(name).upper()}  ·  {tf_label}  ·  {when}"
         sub = f"AllOut setup photo · {tf_label} {data_txt}" + (f" · {source}" if source else "")
     else:
@@ -999,7 +1019,7 @@ def render_chart(name: str, interval: str, bars: list[dict[str, float]], *,
         sub = f"tlbot fallback chart · {tf_label} {data_txt}" + (f" · {source}" if source else "")
     if len(head) > 86:
         head = head[:83].rstrip() + "..."
-    fig.text(0.055, 0.945, head, fontsize=14 if setup_title else 15,
+    fig.text(0.055, 0.945, head, fontsize=14 if (setup_title or taken) else 15,
              fontweight="bold", color="#0f172a")
     fig.text(0.055, 0.912, sub, fontsize=10, color="#64748b")
     if len(closes) >= 50:

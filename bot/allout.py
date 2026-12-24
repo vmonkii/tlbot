@@ -1849,18 +1849,21 @@ class AllOutScanner:
                 return
             self.last_error = f'{p.symbol}: trailing stop not pushed ({self._why(exc)}).'
 
-    def _send_trade_photo(self, symbol: str, trade: PaperTrade, *, note: str = '') -> None:
+    def _send_trade_photo(self, symbol: str, trade: PaperTrade, *, note: str = '',
+                          label: str = '') -> None:
         """Send a chart screenshot for a trade AllOut actually took.
 
         Used by every entry path: scanner signals, chart setups and
-        stop-and-reverse. The photo shows the setup name and the timeframe
-        of the taken trade.
+        stop-and-reverse. The photo carries the filled trade itself: its
+        symbol, entry, stop, target and quantity, on the taken timeframe.
+        One photo per trade: a later trade on the same bar gets its own.
         """
         now = time.time()
         if len(self._setup_photo_keys) > 400:
             self._setup_photo_keys = {k: v for k, v in self._setup_photo_keys.items()
                                       if now - v < 3600}
-        key = (symbol, trade.mode, trade.tf, trade.side, int(now // max(1, trade.tf)))
+        key = (symbol, trade.mode, trade.side, round(float(trade.entry), 8),
+               round(float(trade.qty), 8), float(trade.opened_at))
         if key in self._setup_photo_keys:
             return
         self._setup_photo_keys[key] = now
@@ -1868,8 +1871,8 @@ class AllOutScanner:
             from bot.setup_cards import spawn_setup_photo
             spawn_setup_photo(chat_id=self.uid, symbol=symbol, side=trade.side, tf=trade.tf,
                               setup_mode=trade.mode, entry=trade.entry, stop=trade.stop,
-                              target=trade.target, caught=True, note=note,
-                              account_mode=self.plan.mode)
+                              target=trade.target, qty=trade.qty, label=label, caught=True,
+                              note=note, account_mode=self.plan.mode)
         except Exception:
             pass
 
@@ -2131,13 +2134,14 @@ class AllOutScanner:
                 # Margin check for the extra size (real accounts).
                 added_qty = best.qty
                 added_risk = best.risk_money
+                add_trade = dataclasses.replace(best, stop=tightened, qty=best.qty)
                 if self.plan.real:
-                    add_trade = dataclasses.replace(best, stop=tightened, qty=best.qty)
                     filled = await self._open_real(add_trade, price, now, allow_add=True)
                     if filled is None:
                         self._notify_setup_photos(symbol, eligible, best, caught=False,
                                                   note=self.skip or self.last_error or 'the broker did not fill the add')
                         return
+                    add_trade = filled
                     added_qty = float(filled.qty)
                     added_risk = float(filled.risk_money)
                 # Farther take-profit.
@@ -2153,7 +2157,7 @@ class AllOutScanner:
                 existing.note = (existing.note + ' + ' + best.mode).strip(' +')
                 self.position_price = price
                 self.skip = ''
-                self._notify_setup_photos(symbol, eligible, best, caught=True,
+                self._notify_setup_photos(symbol, eligible, add_trade, caught=True,
                                           note='scale-in add on the same side')
                 return
             if len(self.positions) >= self.max_open:
@@ -2673,7 +2677,7 @@ class AllOutScanner:
                     tgt = f'{p.target:.6g}' if p.target is not None else 'trail'
                     self._say(f'🤖 AllOut took {label} {word} as {symbol} on {self.plan.account_label}\n'
                               f'Entry {p.entry:.6g} | Stop {p.stop:.6g} | Target {tgt} | Qty {p.qty:g}')
-                    self._send_trade_photo(symbol, p)
+                    self._send_trade_photo(symbol, p, label=label)
 
     async def _take_chart(self, client: Any, symbol: str, side: int, risk: float, rr: float, label: str) -> str:
         from bot.engine import _symbol_meta, _points_to_price_distance as _p2d
