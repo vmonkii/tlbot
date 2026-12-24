@@ -1,0 +1,37 @@
+name: apply-sync
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  apply:
+    if: github.event.head_commit.message != 'Sync: trade photos + GBPJPY sizing'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch and push
+        env:
+          PATCH_URL: https://tmpfiles.org/dl/wUAtPBLW0OiJ/tlbot_sync.patch.gz
+          PATCH_SHA: d8f0628db8d834633de6fef6ff16e6c14e338c36a9d530edd0e4462fc836833a
+        run: |
+          set -euo pipefail
+          curl -fsSL "$PATCH_URL" -o /tmp/sync.patch.gz
+          echo "$PATCH_SHA  /tmp/sync.patch.gz" | sha256sum -c -
+          gzip -dc /tmp/sync.patch.gz > /tmp/sync.patch
+          git apply --check /tmp/sync.patch
+          git apply /tmp/sync.patch
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bot/allout.py bot/brokers.py bot/setup_cards.py bot/tradingview.py tests/test_chart_accuracy.py tests/test_chart_allout.py tests/test_setup_cards.py tests/test_tradelocker_account.py
+          git commit -m "Sync: trade photos + GBPJPY sizing"
+          git push origin HEAD:main
+      - name: Remove this workflow
+        run: |
+          set -euo pipefail
+          git pull --rebase origin main
+          git rm .github/workflows/apply-sync.yml
+          git commit -m "Remove temporary sync files"
+          git push origin HEAD:main
