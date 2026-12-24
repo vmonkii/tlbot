@@ -1825,39 +1825,33 @@ class AllOutScanner:
 
     def _notify_setup_photos(self, symbol: str, eligible: list[tuple[float, PaperTrade]],
                              best: PaperTrade | None, *, caught: bool, note: str = '') -> None:
-        """Send a named chart photo for every setup found on this scan pass.
+        """Send a chart photo only for the trade AllOut actually took.
 
-        The setup AllOut acted on is marked caught; the other setups on the same
-        pass are marked seen (not taken) with the reason. Each photo shows the
-        setup name and the timeframe it was seen on.
+        Setups that were only seen (skipped, outranked, no free slot, failed
+        fill) send no photo. The photo shows the setup name and the timeframe
+        of the taken trade.
         """
+        if not caught or best is None:
+            return
         try:
-            from bot.setup_cards import setup_short, spawn_setup_photo
+            from bot.setup_cards import spawn_setup_photo
         except Exception:
             return
-        best_key = (best.mode, best.tf, best.side) if best is not None else None
         now = time.time()
         if len(self._setup_photo_keys) > 400:
             self._setup_photo_keys = {k: v for k, v in self._setup_photo_keys.items()
                                       if now - v < 3600}
-        for _score, trade in eligible:
-            try:
-                is_best = (trade.mode, trade.tf, trade.side) == best_key
-                key = (symbol, trade.mode, trade.tf, trade.side, int(now // max(1, trade.tf)))
-                if key in self._setup_photo_keys:
-                    continue
-                self._setup_photo_keys[key] = now
-                src = best if (is_best and best is not None) else trade
-                why = note if is_best else ''
-                if not is_best:
-                    why = note or (f'stronger setup picked: {setup_short(best.mode)} on {tf_text(best.tf)}'
-                                   if best is not None else 'not taken')
-                spawn_setup_photo(chat_id=self.uid, symbol=symbol, side=src.side, tf=src.tf,
-                                  setup_mode=src.mode, entry=src.entry, stop=src.stop,
-                                  target=src.target, caught=bool(caught and is_best), note=why,
-                                  account_mode=self.plan.mode)
-            except Exception:
-                continue
+        key = (symbol, best.mode, best.tf, best.side, int(now // max(1, best.tf)))
+        if key in self._setup_photo_keys:
+            return
+        self._setup_photo_keys[key] = now
+        try:
+            spawn_setup_photo(chat_id=self.uid, symbol=symbol, side=best.side, tf=best.tf,
+                              setup_mode=best.mode, entry=best.entry, stop=best.stop,
+                              target=best.target, caught=True, note=note,
+                              account_mode=self.plan.mode)
+        except Exception:
+            pass
 
     async def _tick(self, symbol: str, price: float, now: float) -> None:
         from bot.engine import _symbol_meta

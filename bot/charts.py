@@ -239,14 +239,10 @@ def fresh_alerts() -> list[tuple[str, bytes, dict | None]]:
         rows = _collect_positions(uid)
         head, tail, markup = "", "", _chart_buttons(name, s)
         if markup and engine_running() and _setup_buttons(name, s):  # engine / AllOut on = auto-trade on, no tap
-            problem = auto_enter(name, s)
-            if problem and "market is closed" in problem.lower():
-                continue                  # closed market: never show the setup
-            head = "🤖 Auto-taking this one\n" if not problem else "👀 Setup (not taken)\n"
-            markup = None
-            tail = ("\n📨 Sent to AllOut/engine (its limits still apply)." if not problem
-                    else f"\n❌ {problem}")
-        caption = "👀 Here's a nice one\n" + _tv_caption(name, s, rows, fallback=bool(meta.get("fallback"))) + tail
+            auto_enter(name, s)
+            # Only trades AllOut really takes get a photo; it sends that itself.
+            continue
+        caption = "👀 Here's a nice one\n" + _tv_caption(name, s, rows, fallback=bool(meta.get("fallback")))
         found.append((caption[:1000], png, markup))
     return found
 

@@ -387,7 +387,7 @@ def test_default_exits_and_legacy_upgrade(tmp_path):
     assert g.strategy.symbol == "MNQM6"
 
 
-def test_setup_photos_fire_for_every_setup_with_name_and_tf(tmp_path, monkeypatch):
+def test_setup_photos_fire_only_for_the_taken_trade(tmp_path, monkeypatch):
     import time
 
     from bot import setup_cards
@@ -404,17 +404,19 @@ def test_setup_photos_fire_for_every_setup_with_name_and_tf(tmp_path, monkeypatc
 
     best = mk("orb_retest_5m", 300, 1)
     other = mk("ny_orb_1m_trail", 60, 1)
+    # Not taken: no photo for any setup, even the best one.
+    sc._notify_setup_photos("EURUSD", [(2.0, best), (1.0, other)], best, caught=False,
+                            note="all slots are in use")
+    assert calls == []
+    # Taken: one photo, for the taken trade only. Seen-only setups stay silent.
     sc._notify_setup_photos("EURUSD", [(2.0, best), (1.0, other)], best, caught=True)
-    assert len(calls) == 2
-    by_mode = {c["setup_mode"]: c for c in calls}
-    caught = by_mode["orb_retest_5m"]
-    seen = by_mode["ny_orb_1m_trail"]
+    assert len(calls) == 1
+    caught = calls[0]
+    assert caught["setup_mode"] == "orb_retest_5m"
     assert caught["caught"] is True and caught["tf"] == 300 and caught["chat_id"] == 1
-    assert seen["caught"] is False and seen["tf"] == 60 and seen["chat_id"] == 1
-    assert "stronger setup picked" in seen["note"]
-    # The same setup on the same bar bucket never sends a second photo.
+    # The same trade on the same bar bucket never sends a second photo.
     sc._notify_setup_photos("EURUSD", [(2.0, best), (1.0, other)], best, caught=True)
-    assert len(calls) == 2
+    assert len(calls) == 1
 
 
 def test_closed_market_pauses_chart_entry_and_does_not_spam(tmp_path):

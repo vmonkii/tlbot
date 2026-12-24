@@ -146,6 +146,8 @@ def _telegram_target(chat_id: Any = None) -> tuple[str, str]:
 
 
 def _send_job(job: dict[str, Any]) -> None:
+    if not job.get("caught"):
+        return          # only trades that were actually taken get a photo
     token, chat = _telegram_target(job.get("chat_id"))
     if not token:
         return
@@ -218,7 +220,9 @@ def _ensure_worker() -> None:
 def spawn_setup_photo(*, chat_id: Any, symbol: str, side: int, tf: Any, setup_mode: str,
                       entry: Any, stop: Any, target: Any = None, caught: bool = False,
                       note: str = "", account_mode: str = "") -> bool:
-    """Queue a setup photo. Returns False when the queue is full or no chat target."""
+    """Queue a photo for a taken trade. Returns False when not taken, queue full or no chat."""
+    if not caught:
+        return False
     token, _chat = _telegram_target(chat_id)
     if not token:
         return False

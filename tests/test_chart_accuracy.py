@@ -128,7 +128,7 @@ def test_setup_photo_title_dedupes_tf_and_passes_broker_price(monkeypatch):
     setup_cards._send_job({
         "chat_id": 123, "symbol": "XAUUSD", "side": 1, "tf": 900,
         "setup_mode": "volume_breakout_15m", "entry": 3589.97, "stop": 3588.95,
-        "target": 3593.02, "caught": False, "note": "Broker-side rate limit (Cloudflare 1015). Paused ~33s.",
+        "target": 3593.02, "caught": True, "note": "Broker-side rate limit (Cloudflare 1015). Paused ~33s.",
         "account_mode": "demo",
     })
     sig = seen["chart"]["signal"]
@@ -136,6 +136,14 @@ def test_setup_photo_title_dedupes_tf_and_passes_broker_price(monkeypatch):
     assert sig["setup"] == "Price + Volume Breakout" and sig["tf"] == "15m"
     assert sig["price"] == 3589.97 and sig["entry"] == 3589.97
     caption = seen["post"]["data"]["caption"]
-    assert "Seen on 15m · not taken" in caption
-    assert "Why: broker rate limit - AllOut retries automatically" in caption
+    assert "Seen on 15m · caught on 15m" in caption
+    assert "Note: broker rate limit - AllOut retries automatically" in caption
     assert "Cloudflare 1015" not in caption
+    # A setup that was not taken sends no photo at all.
+    seen.clear()
+    setup_cards._send_job({
+        "chat_id": 123, "symbol": "XAUUSD", "side": 1, "tf": 900,
+        "setup_mode": "volume_breakout_15m", "entry": 3589.97, "stop": 3588.95,
+        "caught": False, "note": "not taken",
+    })
+    assert seen == {}
