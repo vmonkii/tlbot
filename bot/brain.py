@@ -476,7 +476,9 @@ class Brain:
         """Rank only this scanner's net fills (simulated, or "real" account fills), using neutral priors."""
         if not self._settings_cached(user_id).get("adapt", True):
             return 0.0, 1.0, "adapt off"
-        self._maybe_daily_review(user_id)
+        # The daily plan is written by the Telegram daily loop, which turns the
+        # bot off while settings change and back on after (see EngineManager.
+        # apply_settings_change). Scans only read the saved plan here.
         grouped = self._grouped(user_id, paper_scan=scan)
         arm = grouped["arm"].get((mode, symbol, tf))
         market_mode = grouped["mode_sym"].get((mode, symbol))
@@ -841,10 +843,19 @@ class Brain:
             self._cache.clear()
             return report
 
+    def daily_review_due(self, user_id: int) -> bool:
+        """True when the once-a-day rule review has not run yet for this UTC day."""
+        try:
+            s = self.settings(user_id)
+            d = s.get("daily") or {}
+            return bool(s.get("adapt", True) and d.get("on", True)
+                        and d.get("last_day") != self._day(time.time()))
+        except Exception:
+            return False
+
     def _maybe_daily_review(self, user_id: int) -> None:
         try:
-            d = self._settings_cached(user_id).get("daily") or {}
-            if d.get("on", True) and d.get("last_day") != self._day(time.time()):
+            if self.daily_review_due(user_id):
                 self.daily_review(user_id)
         except Exception:
             log.exception("daily review failed")

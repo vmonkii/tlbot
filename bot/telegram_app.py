@@ -2285,22 +2285,43 @@ class TelegramTradingBot:
         if not chat_id:
             return
         try:
-            review = build_daily_reset_review()
+            review = await asyncio.to_thread(build_daily_reset_review, int(chat_id) if chat_id.lstrip("-").isdigit() else None)
             await context.bot.send_message(chat_id=int(chat_id), text=review, parse_mode="Markdown")
         except Exception:
             pass
+
+    async def _daily_plan_tick(self) -> None:
+        """Run the once-a-day brain review: bot off, rules change, bot back on."""
+        try:
+            users = [int(uid) for uid, _cfg in self._store.list_user_configs()]
+        except Exception:
+            return
+        brain = Brain.for_store(self._store)
+        for uid in users:
+            try:
+                if not await asyncio.to_thread(brain.daily_review_due, uid):
+                    continue
+                result, restart_error = await self._manager.apply_settings_change(
+                    uid, lambda u=uid: brain.daily_review(u))
+                if restart_error:
+                    logging.getLogger(__name__).warning(
+                        "Daily review applied for %s, but trading did not start again: %s", uid, restart_error)
+            except Exception:
+                logging.getLogger(__name__).exception("Daily review failed for %s", uid)
 
     async def _daily_reset_loop(self, app) -> None:
         last_sent_day = ""
         while True:
             try:
+                await self._daily_plan_tick()
                 now_utc = datetime.now(timezone.utc)
                 day_key = now_utc.strftime("%Y-%m-%d")
                 if now_utc.hour == 22 and now_utc.minute == 5 and last_sent_day != day_key:
                     last_sent_day = day_key
                     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
                     if chat_id:
-                        review = build_daily_reset_review()
+                        uid = int(chat_id) if chat_id.lstrip("-").isdigit() else None
+                        review = await asyncio.to_thread(build_daily_reset_review, uid)
                         await app.bot.send_message(chat_id=int(chat_id), text=review, parse_mode="Markdown")
             except Exception:
                 pass
@@ -4762,13 +4783,17 @@ class TelegramTradingBot:
         args = [a.lower() for a in (context.args or [])]
         note = ""
         if args in (["on"], ["off"]):
-            brain.set_daily(uid, args[0] == "on")
+            await self._manager.apply_settings_change(uid, lambda: brain.set_daily(uid, args[0] == "on"))
         elif args == ["run"]:
-            await asyncio.to_thread(brain.daily_review, uid, True)
+            await self._manager.apply_settings_change(
+                uid, lambda: asyncio.to_thread(brain.daily_review, uid, True))
         elif args == ["revert"]:
-            note = brain.daily_revert(uid) + "\n"
+            result, restart_error = await self._manager.apply_settings_change(uid, lambda: brain.daily_revert(uid))
+            note = str(result or "") + "\n"
+            if restart_error:
+                note += f"Trading did not start again: {restart_error}\n"
         elif args == ["reset"]:
-            brain.daily_reset(uid)
+            await self._manager.apply_settings_change(uid, lambda: brain.daily_reset(uid))
             note = "Daily plan cleared.\n"
         await self._send_menu_message(update, _esc(note + brain.daily_report(uid)), parse_mode=HTML)
 

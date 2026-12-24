@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import math
@@ -1917,6 +1918,57 @@ class EngineManager:
         if not active or active[1].done():
             return ""
         return str(getattr(getattr(active[0], "plan", None), "mode", "") or "")
+
+    async def apply_settings_change(self, user_id: int, change: Callable[[], Any]) -> tuple[Any, str]:
+        """Turn auto trading off, apply a settings change, then turn it back on.
+
+        A running AllOut scanner is paused (no scans or new entries; open trades
+        stay open). A single-strategy engine is stopped and started again; its
+        broker position is adopted back. Nothing is started when the bot was off.
+        Returns (change_result, restart_error); restart_error is '' when clean.
+        """
+        active = self._engines.get(user_id)
+        engine = active[0] if active and not active[1].done() else None
+        paused = False
+        stopped_engine = False
+        if engine is not None:
+            pause = getattr(engine, "pause_for_settings", None)
+            if callable(pause):
+                await pause()
+                paused = True
+            else:
+                task = active[1]
+                engine.request_stop()
+                try:
+                    await task
+                finally:
+                    if getattr(getattr(engine, "snapshot", None), "allout", False):
+                        self._last_paper[user_id] = engine.snapshot
+                    self._engines.pop(user_id, None)
+                stopped_engine = True
+        result: Any = None
+        change_error: BaseException | None = None
+        try:
+            result = change()
+            if inspect.isawaitable(result):
+                result = await result
+        except BaseException as exc:  # turn the bot back on even if the change failed
+            change_error = exc
+        if paused:
+            engine.resume_after_settings()
+        restart_error = ""
+        if stopped_engine:
+            try:
+                await self.start(user_id, confirm_live=True)
+            except Exception as exc:  # noqa: BLE001 - report so the caller can show it
+                restart_error = str(exc)
+                config = self._store.get_user_config(user_id)
+                if config:
+                    config.enabled = False
+                    self._store.save_user_config(user_id, config)
+        if change_error is not None:
+            raise change_error
+        return result, restart_error
 
     async def restart(self, user_id: int) -> tuple[str, bool]:
         """Restart a running engine so it uses the saved config.

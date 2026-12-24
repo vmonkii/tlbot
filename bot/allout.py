@@ -477,6 +477,11 @@ class AllOutScanner:
         self._level_task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
         self._entry_lock = asyncio.Lock()
+        # Settings changes: hold scans and new entries while the brain updates
+        # rules, then resume. Open trades are never flattened for this.
+        self._scan_gate = asyncio.Event()
+        self._scan_gate.set()
+        self._scan_lock = asyncio.Lock()
         # Chart setups (the 👀 pictures) are handed in from another thread and taken here,
         # on the scanner's own loop, through the same sizing / margin / broker path as any entry.
         self.chart_queue: collections.deque = collections.deque()
@@ -921,6 +926,16 @@ class AllOutScanner:
 
     def request_stop(self) -> None:
         self._stop.set()
+
+    async def pause_for_settings(self) -> None:
+        """Turn new trading off while settings change; open trades stay open."""
+        self._scan_gate.clear()
+        async with self._scan_lock:
+            pass
+
+    def resume_after_settings(self) -> None:
+        """Turn trading back on after the settings change."""
+        self._scan_gate.set()
 
     def _exit_summary(self) -> str:
         base = self.config.strategy
@@ -2828,7 +2843,14 @@ class AllOutScanner:
             await self._refresh_balance(time.time())
             while not self._stop.is_set():
                 await self._refresh_balance(time.time())
-                await self._scan(client)
+                while not self._scan_gate.is_set() and not self._stop.is_set():
+                    await asyncio.sleep(0.05)          # paused for a settings change
+                if self._stop.is_set():
+                    break
+                async with self._scan_lock:
+                    if not self._scan_gate.is_set() or self._stop.is_set():
+                        continue
+                    await self._scan(client)
                 try:
                     await asyncio.wait_for(self._stop.wait(), timeout=QUOTE_INTERVAL)
                 except asyncio.TimeoutError:

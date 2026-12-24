@@ -2,8 +2,9 @@ import json
 import os
 import random
 import re
+import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import urllib.request
@@ -224,9 +225,127 @@ def _extract_trades_from_obj(obj: Any, source_hint: str = "") -> List[Dict[str, 
     return trades
 
 
+def _brain_db_paths() -> List[Path]:
+    """SQLite ledgers the bot writes (same place as bot.brain.Brain.for_store)."""
+    paths: List[Path] = []
+    raw = os.getenv("STORAGE_PATH", "").strip()
+    if raw:
+        p = Path(raw)
+        paths.append((p.parent if p.suffix else p) / "brain.db")
+    else:
+        paths.append(Path("data") / "brain.db")
+    try:
+        sd = _storage_dir() / "brain.db"
+        if sd not in paths:
+            paths.append(sd)
+    except Exception:
+        pass
+    return paths
+
+
+def _iso_utc(value: Any) -> str:
+    """ISO UTC text for an epoch number or an ISO string ('' when unreadable)."""
+    if value is None or value == "":
+        return ""
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (OverflowError, OSError, ValueError):
+            return ""
+    text = str(value).strip()
+    try:
+        return datetime.fromtimestamp(float(text), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        pass
+    return text
+
+
+def _db_row_to_trade(row: Dict[str, Any]) -> Dict[str, Any]:
+    net = float(row.get("net") or 0.0)
+    r_val = float(row.get("r") or 0.0)
+    executed = bool(row.get("executed"))
+    is_paper = bool(row.get("is_paper"))
+    mode = str(row.get("mode") or "Unspecified")
+    account = ("demo" if is_paper else "live") if executed else "sim"
+    return {
+        "id": row.get("id"),
+        "user_id": row.get("user_id"),
+        "symbol": row.get("symbol") or "",
+        "broker": row.get("broker") or "",
+        "side": int(row.get("side") or 0),
+        "qty": float(row.get("qty") or 0.0),
+        "entry": float(row.get("entry") or 0.0),
+        "exit": float(row.get("exit") or 0.0),
+        "net": net,
+        "pnl": net,
+        "profit": net,
+        "r": r_val,
+        "r_multiple": r_val,
+        "result": "win" if net > 0 else ("loss" if net < 0 else "be"),
+        "setup": mode,
+        "mode": mode,
+        "account": account,
+        "is_paper": is_paper,
+        "executed": executed,
+        "allout": bool(row.get("allout")),
+        "exit_reason": row.get("exit_reason") or "",
+        "opened_at": _iso_utc(row.get("opened_at")),
+        "closed_at": _iso_utc(row.get("closed_at")),
+        "closed_ts": float(row.get("closed_at") or 0.0),
+        "_source": "brain.db",
+    }
+
+
+def _read_brain_db_trades() -> List[Dict[str, Any]]:
+    """Closed trades from the bot's SQLite brain ledger (the real trade log)."""
+    trades: List[Dict[str, Any]] = []
+    for path in _brain_db_paths():
+        if not path.is_file():
+            continue
+        try:
+            conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+            conn.row_factory = sqlite3.Row
+            try:
+                rows = conn.execute("SELECT * FROM trades ORDER BY closed_at ASC, id ASC").fetchall()
+            finally:
+                conn.close()
+        except Exception:
+            continue
+        trades.extend(_db_row_to_trade(dict(r)) for r in rows)
+    return trades
+
+
+def _trade_dedupe_key(t: Dict[str, Any]) -> tuple:
+    try:
+        entry = round(float(t.get("entry") or 0.0), 5)
+        exit_ = round(float(t.get("exit") or 0.0), 5)
+    except (TypeError, ValueError):
+        entry = exit_ = 0.0
+    pnl = 0.0
+    for k in ("net", "pnl", "profit"):
+        if t.get(k) is not None:
+            try:
+                pnl = round(float(t[k]), 2)
+                break
+            except (TypeError, ValueError):
+                pass
+    return (str(t.get("closed_at") or "")[:10], str(t.get("symbol") or "").upper(),
+            int(t.get("side") or 0), entry, exit_, pnl)
+
+
 def collect_all_trades() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Every closed trade from the SQLite ledger plus any JSON trade logs."""
     all_trades: List[Dict[str, Any]] = []
-    meta: Dict[str, Any] = {"files": [], "arms": {}, "sessions": {}}
+    seen: set = set()
+    meta: Dict[str, Any] = {"files": [], "arms": {}, "sessions": {}, "db_trades": 0}
+    db_trades = _read_brain_db_trades()
+    meta["db_trades"] = len(db_trades)
+    for t in db_trades:                 # the SQLite ledger is the source of truth
+        key = _trade_dedupe_key(t)
+        if key in seen:
+            continue
+        seen.add(key)
+        all_trades.append(t)
     for p in _find_json_candidates():
         try:
             raw = json.loads(p.read_text(encoding="utf-8"))
@@ -236,7 +355,12 @@ def collect_all_trades() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
                     meta["arms"].update(raw["arms"])
                 if "sessions" in raw and isinstance(raw["sessions"], dict):
                     meta["sessions"].update(raw["sessions"])
-            all_trades.extend(_extract_trades_from_obj(raw, p.stem))
+            for t in _extract_trades_from_obj(raw, p.stem):
+                key = _trade_dedupe_key(t)
+                if key in seen:
+                    continue
+                seen.add(key)
+                all_trades.append(t)
         except Exception:
             continue
     return all_trades, meta
@@ -245,7 +369,7 @@ def collect_all_trades() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
 def _classify_outcome(t: Dict[str, Any]) -> Tuple[str, float, float]:
     res = str(t.get("result") or t.get("outcome") or t.get("status") or "").lower()
     pnl = 0.0
-    for k in ("pnl", "profit", "net_pnl", "realized_pnl"):
+    for k in ("pnl", "profit", "net_pnl", "realized_pnl", "net"):
         if t.get(k) is not None:
             try:
                 pnl = float(t[k])
@@ -309,7 +433,7 @@ def format_clean_brain_report() -> str:
             or t.get("pattern")
             or "Unspecified"
         ).strip()
-        mode_raw = str(t.get("mode") or t.get("account") or t.get("_source") or "").lower()
+        mode_raw = " ".join(str(t.get(k) or "") for k in ("mode", "account", "account_mode", "_source")).lower()
         is_live = "live" in mode_raw or t.get("is_live") is True
 
         s_rec = by_setup.setdefault(
@@ -397,44 +521,233 @@ def format_clean_brain_report() -> str:
     return chr(10).join(lines)
 
 
-def build_daily_reset_review() -> str:
-    trades, _ = collect_all_trades()
-    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    todays = [
-        t for t in trades
-        if today_str in str(t.get("closed_at") or t.get("timestamp") or t.get("date") or "")
-    ]
-    sample = todays if todays else trades[-15:]
-    label = f"Today ({today_str} UTC)" if todays else "Recent Trades"
+def _trade_ts(t: Dict[str, Any]) -> float:
+    for key in ("closed_ts", "closed_at", "timestamp", "time", "date"):
+        v = t.get(key)
+        if v is None or v == "":
+            continue
+        if isinstance(v, (int, float)):
+            return float(v)
+        text = str(v).strip()
+        try:
+            return float(text)
+        except ValueError:
+            pass
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
+        m = re.search(r"(\d{4}-\d{2}-\d{2})", text)
+        if m:
+            try:
+                return datetime.strptime(m.group(1), "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+            except ValueError:
+                pass
+    return 0.0
 
-    if not sample:
+
+def _trade_day(t: Dict[str, Any]) -> str:
+    ts = _trade_ts(t)
+    if ts <= 0:
+        return ""
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
+
+
+def _daily_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
+    """The brain's daily plan block (weights, last report) from brain.db."""
+    for path in _brain_db_paths():
+        if not path.is_file():
+            continue
+        try:
+            conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+            conn.row_factory = sqlite3.Row
+            try:
+                rows = conn.execute("SELECT user_id, json FROM settings").fetchall()
+            finally:
+                conn.close()
+        except Exception:
+            continue
+        blocks: List[Tuple[int, Dict[str, Any]]] = []
+        for row in rows:
+            try:
+                data = json.loads(row["json"])
+            except Exception:
+                continue
+            block = data.get("daily") if isinstance(data, dict) else None
+            if isinstance(block, dict):
+                blocks.append((int(row["user_id"]), block))
+        if user_id is not None:
+            for uid, block in blocks:
+                if uid == int(user_id):
+                    return block
+        else:
+            for _uid, block in blocks:
+                if block.get("last_report"):
+                    return block
+            if blocks:
+                return blocks[0][1]
+    return {}
+
+
+def _trade_side_word(side: Any) -> str:
+    try:
+        s = int(side or 0)
+    except (TypeError, ValueError):
+        return ""
+    return "LONG" if s > 0 else ("SHORT" if s < 0 else "")
+
+
+def _trade_account_word(t: Dict[str, Any]) -> str:
+    if t.get("executed"):
+        return "DEMO" if t.get("is_paper") else "LIVE"
+    acct = str(t.get("account") or t.get("mode") or "").lower()
+    if t.get("allout"):
+        return "DEMO" if "demo" in acct else ("LIVE" if "live" in acct else "SIM")
+    return "LIVE" if "live" in acct else ("DEMO" if "demo" in acct else "")
+
+
+def _money_text(value: float) -> str:
+    return f"{'+' if value >= 0 else '-'}${abs(value):,.2f}"
+
+
+def _trade_line(t: Dict[str, Any]) -> str:
+    sym = str(t.get("symbol") or "Trade").upper()
+    side = _trade_side_word(t.get("side"))
+    out, pnl, r_val = _classify_outcome(t)
+    mark = "✅" if out == "W" else ("❌" if out == "L" else "➖")
+    bits = [f"{mark} {sym} {side}".strip()]
+    mode = str(t.get("mode") or t.get("setup") or t.get("strategy") or "").strip()
+    if mode:
+        bits.append(f"`{mode[:32]}`")
+    acct = _trade_account_word(t)
+    if acct:
+        bits.append(acct)
+    line = f"• {' · '.join(bits)} · *{_money_text(pnl)}* ({r_val:+.2f}R)"
+    try:
+        entry, exit_ = float(t.get("entry") or 0.0), float(t.get("exit") or 0.0)
+    except (TypeError, ValueError):
+        entry = exit_ = 0.0
+    if entry > 0 and exit_ > 0:
+        line += f" · {entry:.6g} → {exit_:.6g}"
+    return line
+
+
+def _day_summary(rows: List[Dict[str, Any]]) -> Tuple[int, int, int, float, float, Dict[str, float]]:
+    wins = losses = 0
+    net = 0.0
+    r_total = 0.0
+    by_setup: Dict[str, float] = {}
+    for t in rows:
+        out, pnl, r_val = _classify_outcome(t)
+        if out == "W":
+            wins += 1
+        elif out == "L":
+            losses += 1
+        net += pnl
+        r_total += r_val
+        setup = str(t.get("setup") or t.get("mode") or t.get("strategy") or "Unspecified").strip() or "Unspecified"
+        by_setup[setup] = by_setup.get(setup, 0.0) + r_val
+    return len(rows), wins, losses, net, r_total, by_setup
+
+
+def _today_advice(rows: List[Dict[str, Any]]) -> str:
+    if not rows:
+        return "No closed trades today. Stay patient; let the setups come to you."
+    _n, _wins, losses, net, _r_total, by_setup = _day_summary(rows)
+    tips: List[str] = []
+    if net > 0:
+        tips.append("Green day: keep the same risk and lock the profit in. Do not size up to chase more.")
+    elif net < 0:
+        tips.append("Red day: cut risk to half or stop for the day. Do not revenge trade.")
+    else:
+        tips.append("Flat day: stay selective and wait for an A+ setup.")
+    if by_setup:
+        best = max(by_setup.items(), key=lambda kv: kv[1])
+        worst = min(by_setup.items(), key=lambda kv: kv[1])
+        if worst[1] < 0 and worst[0] != best[0]:
+            tips.append(f"Review `{worst[0][:32]}` first: it lost {worst[1]:+.2f}R today.")
+        if best[1] > 0 and best[0] != worst[0]:
+            tips.append(f"`{best[0][:32]}` carried the day at {best[1]:+.2f}R; keep it in the plan.")
+    if losses >= 3:
+        tips.append("Three or more losses today: take a short break before the next entry.")
+    return " ".join(tips)
+
+
+def build_daily_reset_review(user_id: Optional[int] = None) -> str:
+    """Daily journal: today's trades + advice, yesterday's result, rule changes."""
+    trades, _ = collect_all_trades()
+    if user_id is not None:
+        trades = [t for t in trades if t.get("user_id") in (None, int(user_id))]
+    now = datetime.now(timezone.utc)
+    today_str = now.strftime("%Y-%m-%d")
+    yday_str = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    todays = sorted((t for t in trades if _trade_day(t) == today_str), key=_trade_ts)
+    ydays = sorted((t for t in trades if _trade_day(t) == yday_str), key=_trade_ts)
+    daily = _daily_settings(user_id)
+    report = str(daily.get("last_report") or "").strip()
+    report_day = str(daily.get("last_day") or "").strip()
+
+    if not trades and not report:
         return (
             "🗡️ *Nova Prime — Daily Market Reset Journal (22:05 UTC)*\n"
             "No trades recorded yet for this cycle. Blade stays sharp and ready."
         )
 
-    wins = losses = 0
-    net_r = 0.0
-    setup_r: Dict[str, float] = {}
-    for t in sample:
-        out, _, rv = _classify_outcome(t)
-        net_r += rv
-        if out == "W":
-            wins += 1
-        elif out == "L":
-            losses += 1
-        sp = str(t.get("setup") or t.get("strategy") or "Unspecified")
-        setup_r[sp] = setup_r.get(sp, 0.0) + rv
+    lines: List[str] = ["🗡️ *Nova Prime — Daily Market Reset Journal (22:05 UTC)*", ""]
 
-    best = max(setup_r.items(), key=lambda x: x[1]) if setup_r else ("None", 0.0)
-    worst = min(setup_r.items(), key=lambda x: x[1]) if setup_r else ("None", 0.0)
-    return (
-        f"🗡️ *Nova Prime — Daily Reset Review ({label})*\n"
-        f"• *Overview:* `{len(sample)}` trades (`{wins}W / {losses}L`) | Net `{net_r:+.2f}R`\n"
-        f"• *Strongest Setup:* `{best[0]}` (`{best[1]:+.2f}R`)\n"
-        f"• *Weakest Setup:* `{worst[0]}` (`{worst[1]:+.2f}R`)\n"
-        "• *Samurai Focus:* Stick strictly to your highest-R setups and guard your drawdown."
-    )
+    lines.append(f"📅 *Today ({today_str} UTC)*")
+    if todays:
+        n, wins, losses, net, r_total, by_setup = _day_summary(todays)
+        lines.append(f"• *{n}* trade(s) · `{wins}W / {losses}L` · Net *{_money_text(net)}* (`{r_total:+.2f}R`)")
+        shown = todays[-12:]
+        lines.extend(_trade_line(t) for t in shown)
+        if len(todays) > len(shown):
+            lines.append(f"• ...+{len(todays) - len(shown)} earlier trade(s)")
+        if len(by_setup) > 1:
+            best = max(by_setup.items(), key=lambda kv: kv[1])
+            worst = min(by_setup.items(), key=lambda kv: kv[1])
+            lines.append(f"• Best setup: `{best[0][:32]}` ({best[1]:+.2f}R) · Weakest: `{worst[0][:32]}` ({worst[1]:+.2f}R)")
+    else:
+        lines.append("• No closed trades today yet.")
+    lines.append(f"💡 *Advice:* {_today_advice(todays)}")
+
+    lines.append("")
+    lines.append(f"📊 *Yesterday ({yday_str} UTC)*")
+    if ydays:
+        n, wins, losses, net, r_total, by_setup = _day_summary(ydays)
+        lines.append(f"• *{n}* trade(s) · `{wins}W / {losses}L` · Net *{_money_text(net)}* (`{r_total:+.2f}R`)")
+        if len(by_setup) > 1:
+            best = max(by_setup.items(), key=lambda kv: kv[1])
+            worst = min(by_setup.items(), key=lambda kv: kv[1])
+            lines.append(f"• Best: `{best[0][:32]}` ({best[1]:+.2f}R) · Worst: `{worst[0][:32]}` ({worst[1]:+.2f}R)")
+        lines.extend(_trade_line(t) for t in ydays[-8:])
+        if len(ydays) > 8:
+            lines.append(f"• ...+{len(ydays) - 8} more")
+    else:
+        lines.append("• No closed trades yesterday.")
+
+    lines.append("")
+    lines.append("🧠 *Rule changes from yesterday's review*")
+    if report and report_day in (today_str, yday_str):
+        report_lines = [ln.strip() for ln in report.splitlines() if ln.strip()]
+        verdict = next((ln for ln in report_lines if ln.lower().startswith("yesterday:")), "")
+        changes = [
+            ln for ln in report_lines
+            if not ln.lower().startswith(("yesterday:", "daily plan"))
+            and ln.lower() != "no changes - not enough data to move anything yet."
+        ]
+        if verdict:
+            lines.append(f"• Plan check: `{verdict}`")
+        if changes:
+            lines.append("• Rules updated:")
+            lines.extend(f"  • `{ln}`" for ln in changes[:8])
+            if len(changes) > 8:
+                lines.append(f"  • ...+{len(changes) - 8} more")
+        elif verdict:
+            lines.append("• No weight changes - not enough data to move anything yet.")
+    else:
+        lines.append("• No rule changes yet. The brain needs more closed trades before it moves any weight.")
+    return "\n".join(lines)
 
 def ask_bot_ai(question: str, extra_context: str = "", chat_history: str = "", available_cmds: str = "", **kwargs):
     """One Nova Prime brain for Telegram chat and web chat (see bot/nova_identity.py)."""
