@@ -122,6 +122,81 @@ def test_live_validation_replays_real_modes_and_brain_uses_it(tmp_path, monkeypa
     assert brain.decisions(7, 5)
 
 
+def _record(brain, uid, symbol, mode, tf, hour, r_values, *, allout=True, executed=True):
+    """Closed trades opened at a fixed UTC hour on a recent day."""
+    day = int(time.time() // 86400) * 86400 - 3 * 86400
+    base_open = day + hour * 3600 + 600
+    risk = 10.0
+    for i, r in enumerate(r_values):
+        net = r * risk
+        brain.record_trade(
+            user_id=uid, opened_at=base_open + i, closed_at=base_open + 300 + i * 60,
+            symbol=symbol, mode=mode, tf=tf, side=1, qty=1.0, entry=100.0, exit=101.0,
+            gross=net, fees=0.0, net=net, risk_money=risk, r=r,
+            is_paper=True, allout=allout, executed=executed,
+        )
+
+
+def test_brain_risks_more_where_it_wins_and_less_where_it_loses(tmp_path):
+    from bot.brain import RISK_MAX_MULT, Brain
+
+    brain = Brain(tmp_path / "brain.db")
+    _record(brain, 7, "BTCUSD", "alpha", 300, 12, [0.25] * 12)      # 12 small wins at 12 UTC
+    _record(brain, 7, "ETHUSD", "alpha", 300, 12, [-0.25] * 12)     # 12 losses at 12 UTC
+    win_noon = brain.paper_rank(7, "BTCUSD", "alpha", 300, 12, "real")[1]
+    win_night = brain.paper_rank(7, "BTCUSD", "alpha", 300, 0, "real")[1]
+    lose_noon = brain.paper_rank(7, "ETHUSD", "alpha", 300, 12, "real")[1]
+    lose_night = brain.paper_rank(7, "ETHUSD", "alpha", 300, 0, "real")[1]
+    assert win_noon == pytest.approx(RISK_MAX_MULT) and win_noon > 1.5   # winning clock time: full size
+    assert win_noon > win_night > 1.0                                    # still more than a losing market
+    assert lose_noon < lose_night < 1.0                         # losing clock time: least risk
+    # The single-strategy multiplier uses the same goal-based scaling.
+    _record(brain, 9, "WIN", "alpha", 300, 12, [0.25] * 12, allout=False, executed=False)
+    _record(brain, 9, "LOSE", "alpha", 300, 12, [-0.25] * 12, allout=False, executed=False)
+    up, why = brain.risk_multiplier(9, "WIN", "alpha", 300, 12)
+    down, _ = brain.risk_multiplier(9, "LOSE", "alpha", 300, 12)
+    assert up == pytest.approx(RISK_MAX_MULT) and down == pytest.approx(0.25)
+    assert "session" in why and "hour" in why
+
+
+def test_scaled_risk_uses_max_risk_only_for_a_strong_edge():
+    from bot.allout import _scaled_risk_pct
+
+    base = SimpleNamespace(min_risk_percent=1.0, max_risk_percent=5.0)
+    assert _scaled_risk_pct(base, 1.0) == pytest.approx(1.0)
+    assert _scaled_risk_pct(base, 1.5) == pytest.approx(2.0)
+    assert _scaled_risk_pct(base, 2.0) == pytest.approx(3.0)
+    assert _scaled_risk_pct(base, 3.0) == pytest.approx(5.0)
+    assert _scaled_risk_pct(base, 9.0) == pytest.approx(5.0)     # never above max risk
+    assert _scaled_risk_pct(base, 0.5) == pytest.approx(0.5)
+    assert _scaled_risk_pct(base, 0.1) == pytest.approx(0.25)
+    flat = SimpleNamespace(min_risk_percent=2.0, max_risk_percent=2.0)
+    assert _scaled_risk_pct(flat, 3.0) == pytest.approx(2.0)
+
+
+def test_daily_plan_presses_small_steady_wins_and_skips_clear_losers(tmp_path):
+    from bot.brain import GOAL_TEXT, Brain
+
+    brain = Brain(tmp_path / "brain.db")
+    _record(brain, 7, "WIN", "alpha", 300, 12, [0.15, 0.15, -0.15] * 8)   # small steady wins
+    _record(brain, 8, "BAD", "alpha", 300, 12, [-0.25] * 25)              # clear loser
+    text = brain.daily_review(7, force=True)
+    assert text and "Goal check" in text and GOAL_TEXT in text
+    w = brain.settings(7)["daily"]["plan"]["w"]
+    assert w.get("pair:WIN", 0.0) > 1.0 and w.get("setup:alpha", 0.0) > 1.0
+    assert "Pressing:" in brain.daily_report(7)
+    gr = brain.goal_report(7)
+    assert gr["trades"] == 24 and gr["net_r"] > 0 and gr["profit_factor"] > 1 and gr["goal_score"] > 0
+    assert gr["goal"] == GOAL_TEXT
+    rep = brain.refinement_report(7)
+    assert rep["goal"]["trades"] == 24 and rep["goal"]["goal"] == GOAL_TEXT
+
+    brain.daily_review(8, force=True)
+    w8 = brain.settings(8)["daily"]["plan"]["w"]
+    assert w8.get("pair:BAD", 1.0) == 0.0 and w8.get("setup:alpha", 1.0) == 0.0
+    assert "SKIP" in brain.daily_report(8)
+
+
 def test_freebuff_answer_uses_real_agents_and_records_activity(tmp_path, monkeypatch):
     from bot import freebuff_tasks, nova
 

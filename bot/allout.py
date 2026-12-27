@@ -172,6 +172,29 @@ def _max_spread_pct(symbol: str) -> float:
     return 0.15
 
 
+def _scaled_risk_pct(base: Any, mult: float) -> float:
+    """Risk % of equity for a learned multiplier: more risk where it wins.
+
+    mult 1.0 = the user's min risk (the old default). Below 1 it shrinks toward
+    0.25x min risk. Above 1 it climbs toward max_risk_percent and never passes
+    it; mult 3.0 (a strong, smooth edge) uses the full max risk.
+    """
+    lo = float(getattr(base, 'min_risk_percent', 0.0) or 0.0)
+    hi = float(getattr(base, 'max_risk_percent', 0.0) or 0.0)
+    if not math.isfinite(lo) or lo <= 0:
+        return 0.0
+    if not math.isfinite(hi) or hi < lo:
+        hi = lo
+    m = float(mult or 0.0)
+    if not math.isfinite(m) or m <= 0:
+        m = 0.25
+    m = max(0.25, min(3.0, m))
+    if m <= 1.0:
+        return lo * m
+    span = max(0.0, hi - lo)
+    return min(hi, lo + span * min(1.0, (m - 1.0) / 2.0))
+
+
 class LiveConfirmationRequired(RuntimeError):
     """Raised when AllOut would trade a LIVE account and the user has not confirmed yet."""
 
@@ -2319,15 +2342,15 @@ class AllOutScanner:
                 quality=float(getattr(s, 'quality_score', 0.0) or 0.0),
                 side=int(s.entry_signal or 0),
             )
-            if score is None and str(reason or '').startswith('live backtest:'):
-                # Current-price replay has enough trades and this setup failed:
-                # skip it instead of taking a known-losing edge.
+            if score is None and str(reason or '').startswith(('live backtest:', 'daily plan skips')):
+                # Current-price replay failed, or the approved daily plan cut this
+                # market/session/setup: skip it instead of taking a known-losing edge.
                 blocked += 1
                 self.skip = reason
                 continue
-            if score is None:  # learned stats never block a trade; rank it last
-                score, mult = -1.0, 0.5
-            risk_pct = min(base.max_risk_percent, base.min_risk_percent * mult)
+            if score is None:  # weak learned stats: rank last at minimum risk
+                score, mult = -1.0, 0.25
+            risk_pct = _scaled_risk_pct(base, mult)
             if not math.isfinite(risk_pct) or risk_pct <= 0:
                 self.skip = 'Configured risk percent is not usable.'
                 continue
@@ -3072,7 +3095,14 @@ class AllOutScanner:
         cost = round_trip_cost_price(symbol, price, overrides)
         if spread > cost:
             cost = spread
-        risk_pct = min(base.max_risk_percent, base.min_risk_percent)
+        try:
+            rank_score, rank_mult, _rank_why = self.brain.paper_rank(
+                self.uid, symbol, 'chart_setup', int(tf), time.gmtime(now).tm_hour,
+                'real' if self.plan.real else True)
+            mult = float(rank_mult) if rank_score is not None else 0.25
+        except Exception:  # noqa: BLE001 - keep the chart setup alive if learning fails
+            mult = 1.0
+        risk_pct = _scaled_risk_pct(base, mult)
         qty, sizing_why = self._size(symbol, price, stop, cost, value, risk_pct)
         if qty <= 0:
             return sizing_why or 'risk budget cannot cover the minimum size.'

@@ -1,11 +1,15 @@
 """The brain: logs every closed trade (net of commissions), learns what works,
 and turns that into decisions.
 
+Goal: the best equity curve - grow net profit while keeping drawdowns small.
+Every decision is scored against that goal (profit, recent form, drawdown).
+
 What it learns (all from NET results, in R-multiples so symbols/sizes compare):
   * which strategies / markets / timeframes ("arms") have a real edge
-  * which UTC sessions (4h blocks) to skip and which to press
-  * how much to risk per strategy (0.4x - 1.5x of the base risk, never above
-    the user's own max risk %)
+  * which UTC sessions (4h blocks) and hours of the day to press or cut
+  * how much to risk per strategy / session / hour: more risk where it wins,
+    less risk where it loses (0.25x - 3.0x of the base risk, never above the
+    user's own max risk %)
   * (optional) which single strategy to run - auto-adapt, paper/demo only
 
 Safety rails: nothing changes until there is enough data (thresholds below);
@@ -42,18 +46,23 @@ def _cloud_touch() -> None:
 
 SCHEMA_VERSION = 2
 SESSION_HOURS = 4                      # session block length (UTC)
-MIN_ARM_TRADES_FOR_SCALE = 20          # n needed before an arm changes risk
+MIN_ARM_TRADES_FOR_SCALE = 20          # n needed before an arm is judged (block / refine)
+SCALE_MIN_ARM_TRADES = 12              # n needed before an arm scales risk up or down
 MIN_SESSION_TRADES = 25                # n needed before a session is skipped
 GATE_MIN_N = 30                        # n needed before the edge gate may block a setup+market
-MIN_SESSION_TRADES_SCALE = 15          # n needed before a session scales risk
+MIN_SESSION_TRADES_SCALE = 10          # n needed before a 4h session scales risk
+MIN_HOUR_TRADES_SCALE = 8              # n needed before an hour of day scales risk
+RISK_MIN_MULT = 0.25                   # overall learned risk multiplier bounds
+RISK_MAX_MULT = 3.0                    # 3.0 = full user max risk % (AllOut mapping)
+GOAL_TEXT = "Best equity curve: grow net profit while keeping drawdowns small."
 
 # Daily self-review (see Brain.daily_review)
 DAILY_WINDOW_DAYS = 21                 # stats window the daily review looks at
 DAILY_MIN_N = {"pair": 15, "sess": 12, "setup": 15, "dow": 12}
-DAILY_STEP_UP = 0.25                   # a weight may rise at most this much per day (press slowly)
+DAILY_STEP_UP = 0.5                    # a weight may rise at most this much per day
 DAILY_STEP_DOWN = 0.5                  # ...and fall this much (cut fast)
 DAILY_EVAL_MIN = 8                     # trades under a plan before it is judged
-DAILY_REVERT_MARGIN = 0.10             # R/trade worse than before -> revert
+DAILY_REVERT_MARGIN = 0.10             # goal score worse than before -> revert
 DAILY_HOLD_DAYS = 3                    # reverted changes are not retried for this long
 DAILY_REVIVE_DAYS = 5                  # a skipped cell gets a 0.5x retest after this long
 
@@ -162,7 +171,7 @@ def group_stats(rows: list[dict[str, Any]], *, prior_wr: float = 0.5, k_prior: i
     if n == 0:
         return {"n": 0, "wins": 0, "wr": 0.0, "wr_lo": 0.0, "wr_hi": 1.0, "proj_wr": prior_wr,
                 "exp_r": 0.0, "exp_lcb": None, "avg_win_r": 0.0, "avg_loss_r": 0.0, "payoff": None,
-                "pf": None, "net": 0.0, "fees": 0.0, "max_dd_r": 0.0, "recent_exp": 0.0}
+                "pf": None, "net": 0.0, "net_r": 0.0, "fees": 0.0, "max_dd_r": 0.0, "recent_exp": 0.0}
     rs = [float(r.get("r") or 0.0) for r in rows]
     nets = [float(r.get("net") or 0.0) for r in rows]
     wins = sum(1 for x in nets if x > 0)
@@ -188,7 +197,7 @@ def group_stats(rows: list[dict[str, Any]], *, prior_wr: float = 0.5, k_prior: i
         "proj_wr": (prior_wr * k_prior + wins) / (k_prior + n),
         "exp_r": mean, "exp_lcb": lcb, "avg_win_r": avg_win, "avg_loss_r": avg_loss,
         "payoff": (avg_win / abs(avg_loss)) if avg_loss else None,
-        "pf": pf, "net": sum(nets), "fees": sum(float(r.get("fees") or 0.0) for r in rows),
+        "pf": pf, "net": sum(nets), "net_r": sum(rs), "fees": sum(float(r.get("fees") or 0.0) for r in rows),
         "max_dd_r": max_dd, "recent_exp": sum(recent) / len(recent),
     }
 
@@ -197,6 +206,43 @@ def shrunk_r(stats: dict[str, Any], mode: str, k: int = 15) -> float:
     """Expectancy (R) shrunk toward the prior for the mode - robust for small n."""
     n = stats["n"]
     return (n * stats["exp_r"] + k * prior_r(mode)) / (n + k)
+
+
+def _clamp(value: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, value))
+
+
+def goal_score(st: dict[str, Any]) -> float:
+    """Equity-curve goal in R per trade: profit, recent form and drawdown cost.
+
+    A steady small winner keeps full credit (profit factor >= 1.5); a deep
+    drawdown costs more, so the brain prefers smooth curves over lucky spikes.
+    """
+    n = int(st.get("n") or 0)
+    if n <= 0:
+        return 0.0
+    exp_r = float(st.get("exp_r") or 0.0)
+    recent = float(st.get("recent_exp") or 0.0)
+    dd_cost = 0.35 * float(st.get("max_dd_r") or 0.0) / n
+    base = 0.7 * exp_r + 0.3 * recent - dd_cost
+    pf = st.get("pf")
+    if base > 0 and pf is not None:
+        base *= 0.8 + 0.2 * min(1.0, max(0.0, float(pf)) / 1.5)
+    return base
+
+
+def edge_score(st: dict[str, Any], *, k: float = 12.0) -> float:
+    """goal_score shrunk toward zero for small samples (risk sizing input)."""
+    n = int(st.get("n") or 0)
+    if n <= 0:
+        return 0.0
+    return goal_score(st) * n / (n + k)
+
+
+def edge_multiplier(st: dict[str, Any], *, slope: float = 5.0, lo: float = 0.4,
+                    hi: float = 2.2, k: float = 12.0) -> float:
+    """Risk multiplier for one learned factor: above 1 when its curve is good."""
+    return _clamp(1.0 + slope * edge_score(st, k=k), lo, hi)
 
 
 # ------------------------------------------------------------------ brain ---
@@ -1047,7 +1093,8 @@ class Brain:
             rows = [r for r in rows if r["allout"] and r["is_paper"] and not r.get("executed")]
         elif paper_scan is False:
             rows = [r for r in rows if not r["allout"]]
-        buckets: dict[str, dict[Any, list[dict[str, Any]]]] = {"arm": {}, "mode_sym": {}, "mode": {}, "session": {}, "sess_sym": {}, "symbol": {}}
+        buckets: dict[str, dict[Any, list[dict[str, Any]]]] = {"arm": {}, "mode_sym": {}, "mode": {}, "session": {},
+                                                         "sess_sym": {}, "hour_sym": {}, "symbol": {}}
         for r in rows:
             mode, sym, tf, blk = r["mode"], r["symbol"], r["tf"], r["block"]
             buckets["arm"].setdefault((mode, sym, tf), []).append(r)
@@ -1055,6 +1102,10 @@ class Brain:
             buckets["mode"].setdefault(mode, []).append(r)
             buckets["session"].setdefault(blk, []).append(r)
             buckets["sess_sym"].setdefault((sym, blk), []).append(r)
+            hr = r.get("hour")
+            if hr is None:
+                hr = time.gmtime(float(r.get("opened_at") or r["closed_at"])).tm_hour
+            buckets["hour_sym"].setdefault((sym, int(hr)), []).append(r)
             buckets["symbol"].setdefault(sym, []).append(r)
         data = {
             kind: {k: group_stats(v, prior_wr=PRIOR_WR.get(k if isinstance(k, str) else (k[0] if kind in {"arm", "mode_sym"} else ""), 0.5))
@@ -1099,21 +1150,39 @@ class Brain:
         arm = grouped["arm"].get((mode, symbol, tf))
         market_mode = grouped["mode_sym"].get((mode, symbol))
         session = grouped["sess_sym"].get((symbol, hour // SESSION_HOURS))
-        source = arm if arm and arm["n"] >= 12 else market_mode
+        hour_st = grouped.get("hour_sym", {}).get((symbol, int(hour) % 24))
+        source = arm if arm and arm["n"] >= SCALE_MIN_ARM_TRADES else market_mode
         if session and session["n"] >= MIN_SESSION_TRADES and session["exp_r"] < -0.15 and session["recent_exp"] < -0.10:
             return None, 0.0, f"{symbol}: weak {hour // SESSION_HOURS * SESSION_HOURS:02d} UTC block."
         if source and source["n"] >= MIN_ARM_TRADES_FOR_SCALE and source["exp_r"] < -0.15 and source["recent_exp"] < -0.10:
             return None, 0.0, f"{symbol} {mode}: negative net paper expectancy."
         n = arm["n"] if arm else 0
-        mean = source["exp_r"] * source["n"] / (source["n"] + 20) if source else 0.0
+        mean = edge_score(source) if source else 0.0
         explore = min(0.25, 0.10 * math.sqrt(math.log(grouped["rows"] + 2) / (n + 1)))
-        mult = 0.5 if not source or source["n"] < MIN_ARM_TRADES_FOR_SCALE else max(0.5, min(1.4, 1 + mean))
+        reasons: list[str] = []
+        if source and source["n"] >= SCALE_MIN_ARM_TRADES:
+            mult = edge_multiplier(source, slope=5.0, lo=0.4, hi=2.2)
+            if abs(mult - 1.0) > 0.01:
+                reasons.append(f"edge {mult:.2f}x")
+        else:
+            mult = 0.5              # untested arm: explore at half size
+        # Same clock time (4h block and hour of day): more risk where it wins, less where it loses.
         if session and session["n"] >= MIN_SESSION_TRADES_SCALE:
-            mult *= max(0.6, min(1.25, 1 + session["exp_r"] * 0.5))
+            sm = edge_multiplier(session, slope=5.0, lo=0.4, hi=1.8, k=10.0)
+            if abs(sm - 1.0) > 0.01:
+                mult *= sm
+                reasons.append(f"session {sm:.2f}x")
+        if hour_st and hour_st["n"] >= MIN_HOUR_TRADES_SCALE:
+            hm = edge_multiplier(hour_st, slope=4.0, lo=0.5, hi=1.6)
+            if abs(hm - 1.0) > 0.01:
+                mult *= hm
+                reasons.append(f"hour {hm:.2f}x")
         dmult, dwhy = self._plan_weight(user_id, symbol, mode, hour, time.time())
         if dmult <= 0:
             return None, 0.0, dwhy
         mult *= dmult
+        if abs(dmult - 1.0) > 0.01:
+            reasons.append(f"plan {dmult:.2f}x")
         # Live background backtest on current price data: weak edges lose size,
         # failed edges are skipped; strong verified edges get a small boost.
         vmult, vwhy, vblock = self._validation_adjustment(user_id, symbol, mode, tf)
@@ -1121,13 +1190,16 @@ class Brain:
             return None, 0.0, vwhy
         if vmult != 1.0:
             mult *= vmult
+            if vwhy:
+                reasons.append(vwhy)
         # The neural net only acts after 30+ trades and recent real skill.
         n_adj = self.neural_adjustment(user_id, symbol, mode, tf, hour, quality=quality, side=side)
-        score = mean + explore + 0.1 * (dmult - 1.0) + float(n_adj.get("score") or 0.0)
-        mult *= float(n_adj.get("mult") or 1.0)
-        reasons = [x for x in (vwhy if vmult != 1.0 else "",
-                               n_adj.get("reason", "") if n_adj.get("active") else "") if x]
-        return score, max(0.35, min(1.5, mult)), "; ".join(reasons)
+        score = mean + explore + 0.15 * (dmult - 1.0) + float(n_adj.get("score") or 0.0)
+        if n_adj.get("active") and abs(float(n_adj.get("mult") or 1.0) - 1.0) > 0.005:
+            mult *= float(n_adj.get("mult") or 1.0)
+            if n_adj.get("reason"):
+                reasons.append(str(n_adj["reason"]))
+        return score, _clamp(mult, RISK_MIN_MULT, RISK_MAX_MULT), "; ".join(reasons)
 
     def arm_score(self, user_id: int, symbol: str, mode: str, tf: int) -> float:
         """Expected net R for an arm: arm data if present, else mode+symbol, else the prior."""
@@ -1150,16 +1222,22 @@ class Brain:
         g = self._grouped(user_id, paper_scan=False)
         m_arm, why = 1.0, []
         st = g["arm"].get((mode, symbol, tf))
-        if not st or st["n"] < MIN_ARM_TRADES_FOR_SCALE:
-            st = g["mode_sym"].get((mode, symbol))
-        if st and st["n"] >= MIN_ARM_TRADES_FOR_SCALE:
-            m_arm = max(0.5, min(1.5, 1.0 + 1.5 * shrunk_r(st, mode)))
+        if not st or st["n"] < SCALE_MIN_ARM_TRADES:
+            alt = g["mode_sym"].get((mode, symbol))
+            st = alt if alt and alt["n"] >= SCALE_MIN_ARM_TRADES else None
+        if st and st["n"] >= SCALE_MIN_ARM_TRADES:
+            m_arm = edge_multiplier(st, slope=5.0, lo=0.4, hi=2.2)
             why.append(f"strategy {m_arm:.2f}x")
         m_sess = 1.0
         ss = g["sess_sym"].get((symbol, hour // SESSION_HOURS))
         if ss and ss["n"] >= MIN_SESSION_TRADES_SCALE:
-            m_sess = max(0.6, min(1.3, 1.0 + 1.5 * ss["exp_r"]))
+            m_sess = edge_multiplier(ss, slope=5.0, lo=0.4, hi=1.8, k=10.0)
             why.append(f"session {m_sess:.2f}x")
+        m_hour = 1.0
+        hs = g.get("hour_sym", {}).get((symbol, int(hour) % 24))
+        if hs and hs["n"] >= MIN_HOUR_TRADES_SCALE:
+            m_hour = edge_multiplier(hs, slope=4.0, lo=0.5, hi=1.6)
+            why.append(f"hour {m_hour:.2f}x")
         vmult, vwhy, _vblock = self._validation_adjustment(user_id, symbol, mode, tf)
         if vmult != 1.0:
             why.append(vwhy)
@@ -1170,7 +1248,8 @@ class Brain:
         nmult = float(n_adj.get("mult") or 1.0)
         if n_adj.get("active") and nmult != 1.0:
             why.append(f"neural {float(n_adj.get('p', 0.5)) * 100:.0f}%")
-        return max(0.4, min(1.5, m_arm * m_sess * max(0.5, vmult) * nmult)), ", ".join(why) or "learning"
+        return _clamp(m_arm * m_sess * m_hour * max(0.5, vmult) * nmult,
+                      RISK_MIN_MULT, RISK_MAX_MULT), ", ".join(why) or "learning"
 
     def entry_allowed(self, user_id: int, symbol: str, mode: str, hour: int) -> tuple[bool, str]:
         s = self._settings_cached(user_id)
@@ -1408,12 +1487,12 @@ class Brain:
         n_min = DAILY_MIN_N[kind]
         if st["n"] < n_min:
             return 1.0
-        e = st["exp_r"] * st["n"] / (st["n"] + 15)
-        if kind == "dow":
-            return max(0.8, min(1.2, 1.0 + 0.75 * e))
-        if st["n"] >= 25 and st["exp_lcb"] is not None and st["exp_lcb"] < 0 and e < -0.1 and st["recent_exp"] < 0:
+        e = edge_score(st, k=10.0)
+        if st["n"] >= 25 and st["exp_lcb"] is not None and st["exp_lcb"] < 0 and e < -0.05 and st["recent_exp"] < 0:
             return 0.0
-        return max(0.4, min(1.5, 1.0 + 1.5 * e))
+        if kind == "dow":
+            return max(0.8, min(1.25, 1.0 + 1.5 * e))
+        return max(0.3, min(2.0, 1.0 + 3.5 * e))
 
     def _label(self, key: str) -> str:
         kind, _, rest = key.partition(":")
@@ -1450,10 +1529,12 @@ class Brain:
                 before = before[-max(20, len(after)):]
                 if len(after) >= DAILY_EVAL_MIN and len(before) >= DAILY_EVAL_MIN:
                     a, b0 = group_stats(after), group_stats(before)
-                    delta = f"{a['exp_r']:+.2f}R vs {b0['exp_r']:+.2f}R before (n={a['n']})"
-                    if a["exp_r"] < b0["exp_r"] - DAILY_REVERT_MARGIN and a["exp_r"] < 0:
+                    ga, gb = goal_score(a), goal_score(b0)
+                    delta = (f"goal {ga:+.2f}R vs {gb:+.2f}R before "
+                             f"(exp {a['exp_r']:+.2f}R, DD {a['max_dd_r']:.2f}R, n={a['n']})")
+                    if ga < gb - DAILY_REVERT_MARGIN and a["exp_r"] < 0:
                         verdict = f"WORSE {delta} - reverted"
-                    elif a["exp_r"] >= b0["exp_r"]:
+                    elif ga >= gb:
                         verdict = f"BETTER {delta} - kept"
                     else:
                         verdict = f"FLAT {delta} - kept"
@@ -1498,10 +1579,12 @@ class Brain:
                         new_w[k] = 0.0
                     continue
                 tgt = self._target(group_stats(buckets.get(k, [])), k.split(":")[0]) if k in buckets else 1.0
+                if tgt <= 0.0:
+                    new_w[k] = 0.0              # clear loser: skip it at once
+                    zeroed[k] = today_ord
+                    continue
                 step = max(-DAILY_STEP_DOWN, min(DAILY_STEP_UP, tgt - prev))
                 nv = round(max(0.0, prev + step), 3)
-                if tgt <= 0.0 and nv < 0.25:
-                    nv = 0.0
                 if nv <= 0.0:
                     zeroed[k] = today_ord
                 new_w[k] = nv
@@ -1515,7 +1598,12 @@ class Brain:
                 if abs(n_ - o) >= 0.1:
                     changes.append(f"{self._label(k)}: {o:.2f}x -> {'SKIP' if n_ <= 0 else f'{n_:.2f}x'}")
             plan = {"day": today, "ts": now, "w": new_w, "zeroed": zeroed, "hold": hold}
-            lines = [f"Daily plan {today} UTC", f"Yesterday: {verdict}"]
+            window = group_stats(rows)
+            pf_txt = f"{float(window['pf']):.2f}" if window.get("pf") is not None else "n/a"
+            goal_bits = (f"net {window['net_r']:+.2f}R, expectancy {window['exp_r']:+.2f}R, "
+                         f"PF {pf_txt}, max DD {window['max_dd_r']:.2f}R")
+            lines = [f"Daily plan {today} UTC - goal: {GOAL_TEXT}", f"Yesterday: {verdict}",
+                     f"Goal check ({DAILY_WINDOW_DAYS}d): {goal_bits}"]
             lines += changes[:8] or ["No changes - not enough data to move anything yet."]
             if len(changes) > 8:
                 lines.append(f"...+{len(changes) - 8} more")
@@ -1628,16 +1716,53 @@ class Brain:
         self.update_settings(user_id, {"daily": d})
         self._cache.clear()
 
+    def goal_report(self, user_id: int) -> dict[str, Any]:
+        """Progress toward the brain's goal: the best risk-adjusted equity curve."""
+        rows = self._daily_rows(user_id)
+        since = time.time() - DAILY_WINDOW_DAYS * 86400
+        recent = [r for r in rows if float(r.get("closed_at") or 0) >= since]
+        st = group_stats(recent or rows)
+        pf = st.get("pf")
+        return {
+            "goal": GOAL_TEXT,
+            "window_days": DAILY_WINDOW_DAYS,
+            "trades": int(st.get("n") or 0),
+            "net_r": round(float(st.get("net_r") or 0.0), 3),
+            "exp_r": round(float(st.get("exp_r") or 0.0), 3),
+            "recent_exp": round(float(st.get("recent_exp") or 0.0), 3),
+            "win_rate": round(float(st.get("wr") or 0.0), 3),
+            "profit_factor": round(float(pf), 3) if pf is not None else None,
+            "max_dd_r": round(float(st.get("max_dd_r") or 0.0), 3),
+            "goal_score": round(goal_score(st), 3),
+        }
+
+    @staticmethod
+    def _goal_line(gr: dict[str, Any]) -> str:
+        head = f"Goal: {GOAL_TEXT}"
+        if not gr or not gr.get("trades"):
+            return head + " No closed trades yet."
+        pf = gr.get("profit_factor")
+        pf_txt = f"{float(pf):.2f}" if pf is not None else "n/a"
+        return (head + f" Now ({gr.get('window_days', DAILY_WINDOW_DAYS)}d): "
+                f"net {gr['net_r']:+.2f}R, expectancy {gr['exp_r']:+.2f}R, "
+                f"PF {pf_txt}, max DD {gr['max_dd_r']:.2f}R, goal score {gr['goal_score']:+.3f}R/trade.")
+
     def daily_report(self, user_id: int) -> str:
         d = self.settings(user_id)["daily"]
         plan = d.get("plan") or {}
         w = plan.get("w") or {}
         head = f"Daily learning: {'on' if d.get('on', True) else 'off'}"
+        try:
+            goal_line = self._goal_line(self.goal_report(user_id))
+        except Exception:  # noqa: BLE001 - report must still show the plan
+            goal_line = ""
         if not plan:
-            return head + "\nNo plan yet - first one is written on the first scan of a new UTC day (or /plan run)."
+            return "\n".join(x for x in (
+                head, goal_line,
+                "No plan yet - first one is written on the first scan of a new UTC day (or /plan run).") if x)
         press = sorted(((k, v) for k, v in w.items() if v > 1.05), key=lambda x: -x[1])[:5]
         cut = sorted(((k, v) for k, v in w.items() if v < 0.95), key=lambda x: x[1])[:5]
-        out = [head, d.get("last_report") or ""]
+        out = [head, goal_line, d.get("last_report") or ""]
         out.append("Pressing: " + (", ".join(f"{self._label(k)} {v:.2f}x" for k, v in press) or "nothing yet"))
         out.append("Cutting: " + (", ".join(f"{self._label(k)} {'SKIP' if v <= 0 else f'{v:.2f}x'}" for k, v in cut) or "nothing yet"))
         hist = d.get("history") or []
@@ -1730,10 +1855,17 @@ class Brain:
                 thinking.append(f"Neural net active: {int(ns.get('samples') or 0)} samples, recent skill {float((ns.get('eval') or {}).get('skill') or 0):+.2f}.")
             if int(g.get("rows") or 0) < 8:
                 thinking.append(f"Brain: collecting trades ({int(g.get('rows') or 0)}/8) before changing any setup.")
+            try:
+                goal = self.goal_report(user_id)
+            except Exception:  # noqa: BLE001 - the rest of the report still works
+                goal = {}
             return {
                 "generated_at": time.time(),
+                "goal": goal,
                 "trades": int(g.get("rows") or 0),
-                "thresholds": {"watch": 8, "judge": MIN_ARM_TRADES_FOR_SCALE, "session_skip": MIN_SESSION_TRADES},
+                "thresholds": {"watch": 8, "judge": MIN_ARM_TRADES_FOR_SCALE, "session_skip": MIN_SESSION_TRADES,
+                               "scale_arm": SCALE_MIN_ARM_TRADES, "scale_session": MIN_SESSION_TRADES_SCALE,
+                               "scale_hour": MIN_HOUR_TRADES_SCALE},
                 "working": [x for x in rows if x["status"] == "working"][:8],
                 "needs_help": [x for x in rows if x["status"] == "needs_help"][:8],
                 "refine": [x for x in rows if x["status"] == "refine"][:8],
@@ -1748,7 +1880,7 @@ class Brain:
                 "daily": (s.get("daily") or {}).get("last_report") or "",
             }
         except Exception as exc:  # noqa: BLE001
-            return {"generated_at": time.time(), "trades": 0, "working": [], "needs_help": [],
+            return {"generated_at": time.time(), "goal": {}, "trades": 0, "working": [], "needs_help": [],
                     "refine": [], "watching": [], "sessions": [], "validation": {"available": False},
                     "neural": {}, "thinking": [], "daily": "", "error": str(exc)[:120]}
 
@@ -1786,8 +1918,13 @@ class Brain:
         g = self._grouped(user_id)
         arms = [{"mode": m, "symbol": sy, "tf": tf, "score_r": round(shrunk_r(st, m), 4), **_round(st)}
                 for (m, sy, tf), st in sorted(g["arm"].items(), key=lambda kv: -shrunk_r(kv[1], kv[0][0]))]
+        try:
+            goal = self.goal_report(user_id)
+        except Exception:  # noqa: BLE001
+            goal = {}
         return {
             "schema": SCHEMA_VERSION,
+            "goal": goal,
             "generated_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
             "trades_logged": g["rows"],
             "settings": {k: s[k] for k in ("adapt", "brain_auto", "fee_gate_x", "fees", "allout", "auto_levels")},
