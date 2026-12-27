@@ -136,9 +136,113 @@ def roster_payload() -> dict[str, Any]:
             "names": [a["id"] for a in nova_roster.AGENTS]}
 
 
+# --------------------------------------------------------------------------- activity
+_ACTIVITY_LOCK = threading.Lock()
+
+
+def _activity_path() -> Path:
+    base = Path(os.getenv("STORAGE_PATH", "./data/bot.db")).parent
+    base.mkdir(parents=True, exist_ok=True)
+    return base / "nova_activity.json"
+
+
+def _load_activity() -> dict[str, Any]:
+    try:
+        data = json.loads(_activity_path().read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("users"), dict):
+            return data
+    except Exception:  # noqa: BLE001
+        pass
+    return {"schema": 1, "users": {}}
+
+
+def _save_activity(data: dict[str, Any]) -> None:
+    try:
+        p = _activity_path()
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
+        os.replace(tmp, p)
+        try:
+            from bot import cloud_store
+            cloud_store.request_sync()
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception:  # noqa: BLE001 - activity must never break chat
+        pass
+
+
+def activity_payload(uid: Any = None) -> dict[str, Any]:
+    """Last Nova run, agents used and per-agent usage counts for the neuron map."""
+    try:
+        with _ACTIVITY_LOCK:
+            data = _load_activity()
+        users = data.get("users") or {}
+        key = str(uid) if uid is not None else (next(iter(users), "all") if len(users) == 1 else "all")
+        u = users.get(key) or (users.get("all") if key != "all" else {}) or {}
+        return {
+            "last_run": u.get("last_run") or {},
+            "runs": int(u.get("runs") or 0),
+            "total_agents_used": int(u.get("total_agents_used") or 0),
+            "agents": u.get("agents") or {},
+            "recent": (u.get("recent") or [])[-8:],
+            "updated": float(u.get("updated") or 0.0),
+        }
+    except Exception:  # noqa: BLE001
+        return {"last_run": {}, "runs": 0, "total_agents_used": 0, "agents": {}, "recent": [], "updated": 0.0}
+
+
+def _record_activity(uid: Any, result: dict[str, Any], question: str = "", mode: str = "") -> None:
+    """Persist which agents actually ran for a reply (lenses, specialist panels or tools)."""
+    try:
+        if not isinstance(result, dict):
+            return
+        agents = [str(a) for a in (result.get("agents") or []) if str(a) in nova_roster.AGENT_MAP]
+        stages = result.get("stages") or []
+        panels = result.get("panels") or []
+        specialist = [str(a) for p in panels if isinstance(p, dict) and p.get("ok")
+                      for a in (p.get("agents") or []) if str(a) in nova_roster.AGENT_MAP]
+        now = time.time()
+        run = {
+            "ts": now, "mode": str(result.get("mode") or mode or ""),
+            "model": str(result.get("model") or ""), "count": len(agents),
+            "agents": agents, "specialist_agents": sorted(set(specialist)),
+            "panels": len(panels), "ok": bool(result.get("ok", True)),
+            "question": re.sub(r"\s+", " ", str(question or ""))[:120],
+        }
+        key = str(uid) if uid is not None else "all"
+        with _ACTIVITY_LOCK:
+            data = _load_activity()
+            users = data.setdefault("users", {})
+            u = users.setdefault(key, {})
+            book = u.setdefault("agents", {})
+            for aid in agents:
+                row = book.setdefault(aid, {"count": 0, "last": 0.0, "specialist": 0})
+                row["count"] = int(row.get("count") or 0) + 1
+                row["last"] = now
+                if aid in run["specialist_agents"]:
+                    row["specialist"] = int(row.get("specialist") or 0) + 1
+            u["last_run"] = run
+            u["runs"] = int(u.get("runs") or 0) + 1
+            u["total_agents_used"] = int(u.get("total_agents_used") or 0) + len(agents)
+            u["recent"] = ((u.get("recent") or []) + [run])[-12:]
+            u["updated"] = now
+            _save_activity(data)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def neuron_map(status_data: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Graph for the mainframe neuron map: Nova core → teams → agents, plus models."""
-    nodes: list[dict[str, Any]] = [{"id": "nova", "label": "NOVA", "kind": "core", "color": "#2de2ff"}]
+    """Graph for the mainframe neuron map: Nova core → teams → agents, plus models.
+
+    Agent nodes carry real usage from nova_activity.json so the map lights up
+    from actual work, not only from the last transient reply.
+    """
+    act = activity_payload(status_data.get("uid") if isinstance(status_data, dict) else None)
+    used = act.get("agents") or {}
+    last_run = act.get("last_run") or {}
+    last_agents = set(last_run.get("agents") or [])
+    nodes: list[dict[str, Any]] = [{"id": "nova", "label": "NOVA", "kind": "core", "color": "#2de2ff",
+                                    "runs": act.get("runs", 0), "last": last_run.get("ts", 0.0)}]
     links: list[dict[str, str]] = []
     for tid, meta in nova_roster.TEAMS.items():
         agents = [a for a in nova_roster.AGENTS if a["team"] == tid]
@@ -146,8 +250,12 @@ def neuron_map(status_data: dict[str, Any] | None = None) -> dict[str, Any]:
                       "count": len(agents)})
         links.append({"source": "nova", "target": "team:" + tid})
         for a in agents:
+            u = used.get(a["id"]) or {}
             nodes.append({"id": a["id"], "label": a["title"], "kind": "agent", "team": tid,
-                          "color": meta["color"]})
+                          "color": meta["color"], "uses": int(u.get("count") or 0),
+                          "last_used": float(u.get("last") or 0.0),
+                          "specialist_runs": int(u.get("specialist") or 0),
+                          "active": a["id"] in last_agents})
             links.append({"source": "team:" + tid, "target": a["id"]})
     try:
         from bot import llm
@@ -162,7 +270,8 @@ def neuron_map(status_data: dict[str, Any] | None = None) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         pass
     return {"nodes": nodes, "links": links,
-            "counts": {"agents": len(nova_roster.AGENTS), "teams": len(nova_roster.TEAMS)}}
+            "counts": {"agents": len(nova_roster.AGENTS), "teams": len(nova_roster.TEAMS)},
+            "activity": act}
 
 
 # --------------------------------------------------------------------------- news
@@ -874,7 +983,7 @@ def _memory_history(uid: Any, question: str, given: str = "") -> str:
 
 
 def freebuff_context(question: str, *, context: str = "", uid: Any = None, store: Any = None,
-                     manager: Any = None) -> str:
+                     manager: Any = None, agent_notes: str = "") -> str:
     """Nova's identity, matched agents, team and models for Freebuff (the mind inside Nova)."""
     parts: list[str] = [
         "NOVA PRIME IDENTITY: You are Nova Prime, the user's sharp, calm trading partner. "
@@ -901,20 +1010,76 @@ def freebuff_context(question: str, *, context: str = "", uid: Any = None, store
             parts.append("NOVA MODELS READY (use only when needed or asked):\n" + "; ".join(names)[:600])
     except Exception:  # noqa: BLE001
         pass
+    if agent_notes:
+        parts.append("NOVA SPECIALIST PANEL (real notes from Nova's agents):\n" + str(agent_notes)[:4500])
     base = str(context or "").strip() or _live_context(uid=uid, store=store, manager=manager)
     if base:
         parts.append("LIVE BOT STATE (facts; trust these over guesses):\n" + base[:3000])
     return "\n\n".join(parts)
 
 
+def _live_llm_providers() -> list[dict[str, Any]]:
+    """Model providers that can really run a specialist panel right now."""
+    try:
+        from bot import llm
+        rows = [p for p in (llm.provider_status() or []) if isinstance(p, dict) and p.get("configured")]
+        # The built-in Nova bridge is always 'configured'; count it only if it answers.
+        out = []
+        for p in rows:
+            if str(p.get("name")) == "nova":
+                continue
+            out.append(p)
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _lens_panels(agents: list[str], *, ran: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Panel status for matched agents: real findings when they ran, else lens mode."""
+    ran_by_label = {str(r.get("label")): r for r in (ran or []) if isinstance(r, dict)}
+    others = [a for a in agents if a != "nova_core"] or list(agents)
+    buckets: list[list[str]] = [[], [], []]
+    for i, aid in enumerate(others):
+        buckets[i % 3].append(aid)
+    out: list[dict[str, Any]] = []
+    for label, ids in zip(_PANEL_LABELS, buckets):
+        if not ids:
+            continue
+        r = ran_by_label.get(label) or {}
+        out.append({"label": label, "agents": ids, "ok": bool(r.get("finding")),
+                    "source": "specialist" if r.get("finding") else "lens"})
+    return out
+
+
 def _freebuff_answer(q: str, *, context: str = "", history: str = "", uid: Any = None,
                      store: Any = None, manager: Any = None) -> dict[str, Any] | None:
-    """Freebuff is the mind inside Nova: try it first for free text. None -> Nova fallback."""
+    """Freebuff is the mind inside Nova: try it first for free text. None -> Nova fallback.
+
+    Matched agents are real: their lenses and team are always sent to Freebuff.
+    When a model provider is configured, the specialist panel also runs real
+    parallel model calls first and its notes are passed to Freebuff.
+    """
     try:
         from bot import freebuff_tasks
         if not freebuff_tasks.chat_available():
             return None
-        extra = freebuff_context(q, context=context, uid=uid, store=store, manager=manager)
+        agents = nova_roster.match_agents(q, limit=10)
+        plan = nova_roster.swarm_plan(q, limit=10)
+        stages = plan.get("stages") or []
+        agent_notes = ""
+        runs: list[dict[str, Any]] = []
+        if _live_llm_providers():
+            user = f"TASK:\n{q}\n"
+            if context:
+                user += f"\nLIVE BOT STATE (facts; trust over guesses):\n{str(context)[:3500]}\n"
+            try:
+                runs, merged = _run_panel_round(agents, user, max_tokens=450, timeout=25)
+                agent_notes = merged or ""
+            except Exception:  # noqa: BLE001 - panel is optional, Freebuff still answers
+                runs, agent_notes = [], ""
+        panels = _lens_panels(agents, ran=runs)
+        extra = freebuff_context(q, context=context, uid=uid, store=store, manager=manager,
+                                 agent_notes=agent_notes)
         root_path = Path(__file__).resolve().parents[1]
         root = str(root_path)
         if not (root_path / ".git").exists():
@@ -938,8 +1103,8 @@ def _freebuff_answer(q: str, *, context: str = "", history: str = "", uid: Any =
             clean = re.sub(r"<BOT_ACTIONS>.*?</BOT_ACTIONS>", "", clean, flags=re.S | re.I).strip()
         if not clean or "isn't logged in" in clean.lower():
             return None
-        return {"ok": True, "reply": clean, "agents": [], "stages": [], "count": 0,
-                "mode": "freebuff", "model": "freebuff"}
+        return {"ok": True, "reply": clean, "agents": agents, "stages": stages,
+                "count": len(agents), "mode": "freebuff", "model": "freebuff", "panels": panels}
     except Exception as exc:  # noqa: BLE001 - fallback must never break chat
         log.info("freebuff chat failed: %s", type(exc).__name__)
         return None
@@ -1162,6 +1327,8 @@ def ask(question: str, mode: str = "auto", *, uid: Any = None, store: Any = None
             chat_memory.append("NOVA", body[:2400] or str(res["reply"])[:2400], uid=uid, source="nova")
         except Exception:  # noqa: BLE001
             log.debug("nova memory save failed", exc_info=True)
+    if q and isinstance(res, dict) and res.get("reply"):
+        _record_activity(uid, res, q, mode)
     return res
 
 
@@ -1188,9 +1355,10 @@ def panel_payload(uid: Any = None, store: Any = None, include_news: bool = True,
         "today": today_breakdown(uid=uid, store=store, wait=False),
         "server_time": time.time(),
     }
+    out["activity"] = activity_payload(uid)
     if include_static:
         out["roster"] = {"count": len(nova_roster.AGENTS), "teams": nova_roster.team_list()}
-        out["neuron"] = neuron_map(st)
+        out["neuron"] = neuron_map({"uid": uid, **(st or {})})
     if include_news:
         out["news"] = news_headlines(6)
     return out

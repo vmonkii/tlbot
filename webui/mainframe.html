@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#05060b">
 <title>NOVA // PRIME MAINFRAME</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23070912' stroke='%23ff2e4d' stroke-width='3'/%3E%3Cpath d='M18 38c10-3 18-12 24-24M20 46c10-3 19-13 26-27' stroke='%23f5c26b' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23070912' stroke='%239b8cff' stroke-width='2'/%3E%3Ccircle cx='32' cy='32' r='24' fill='none' stroke='%232de2ff' stroke-width='1' stroke-dasharray='4 6'/%3E%3Cpath d='M21 42V22l22 20V22' stroke='%232de2ff' stroke-width='4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='32' cy='32' r='3' fill='%23fff'/%3E%3C/svg%3E">
 <style>
 :root{
   --bg:#05060b; --bg2:#0a0d18; --panel:rgba(16,20,36,.72); --panel2:rgba(11,14,26,.62);
@@ -327,6 +327,64 @@ footer{position:relative;z-index:2;text-align:center;color:var(--dim);font-size:
   .w-stats{grid-template-columns:repeat(2,1fr)}
   .sec-head h2{font-size:18px}
 }
+/* ---------- route pages + 3D emblem + popouts ---------- */
+main > section{display:none}
+main > section.page-active{display:block;animation:rise .45s both}
+nav.nav a.active{box-shadow:0 0 20px rgba(155,140,255,.3)}
+.emblem{overflow:visible}
+#neuron-canvas{cursor:pointer}
+.emblem .em-ring{transform-box:fill-box;transform-origin:center;animation:emSpin 20s linear infinite}
+.emblem .em-ring.rev{animation:emSpin 12s linear infinite reverse}
+.emblem .em-core{animation:emPulse 2.4s ease-in-out infinite}
+.emblem .em-nodes{transform-box:fill-box;transform-origin:center;animation:emPulse 3.4s ease-in-out infinite}
+@keyframes emSpin{to{transform:rotate(360deg)}}
+@keyframes emPulse{0%,100%{opacity:.75;transform:scale(.96)}50%{opacity:1;transform:scale(1.08)}}
+[data-pop]{cursor:pointer}
+[data-pop]:focus-visible{outline:2px solid var(--nova);outline-offset:2px}
+.mkt,.agent-card,.win-card,.prov,.card.lift{transform-style:preserve-3d}
+.mkt:hover,.agent-card:hover,.win-card:hover,.prov:hover{transform:translateY(-4px) rotateX(1.6deg) scale(1.01);box-shadow:0 20px 46px rgba(0,0,0,.45)}
+.agent-card{transition:border-color .2s,transform .2s,box-shadow .2s}
+.agent-card:hover{border-color:rgba(155,140,255,.55)}
+.win-card{transition:border-color .2s,transform .2s,box-shadow .2s}
+.popout{position:fixed;inset:0;z-index:85;display:flex;align-items:center;justify-content:center;padding:20px;opacity:0;pointer-events:none;transition:opacity .2s;perspective:1300px}
+.popout.show{opacity:1;pointer-events:auto}
+.popout-back{position:absolute;inset:0;background:rgba(3,5,12,.74);backdrop-filter:blur(14px)}
+.pop-card{position:relative;width:min(660px,100%);max-height:86vh;overflow:auto;border-radius:22px;padding:24px 24px 22px;border:1px solid rgba(155,140,255,.5);background:linear-gradient(155deg,rgba(27,26,64,.97),rgba(8,10,22,.98));box-shadow:0 34px 90px rgba(0,0,0,.7),0 0 70px rgba(124,92,255,.26);transform:rotateX(11deg) translateY(24px) scale(.93);opacity:.35;transition:transform .3s cubic-bezier(.2,.8,.25,1),opacity .25s;transform-origin:50% 100%}
+.popout.show .pop-card{transform:rotateX(0) translateY(0) scale(1);opacity:1}
+.pop-card::before{content:"";position:absolute;inset:0;border-radius:22px;pointer-events:none;background:linear-gradient(120deg,rgba(255,255,255,.09),transparent 32%,transparent 70%,rgba(45,226,255,.06))}
+.pop-card h2{margin:2px 34px 12px 0;font-size:22px;letter-spacing:.01em}
+.pop-kicker{font-size:10px;letter-spacing:.26em;text-transform:uppercase;color:var(--cyan);margin-bottom:6px}
+.pop-x{position:absolute;top:14px;right:14px;z-index:2;font-size:18px;line-height:1}
+.pop-body{font-size:12.5px;color:var(--muted);line-height:1.6}
+.pop-body p{margin:8px 0}
+.pop-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:9px;margin:12px 0}
+.pop-stat{padding:10px 11px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.035);transform:translateZ(14px)}
+.pop-stat small{display:block;font-size:8.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);margin-bottom:3px}
+.pop-stat b{font-family:var(--mono);font-size:14px;color:var(--txt)}
+.pop-heronote{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin-top:14px}
+.neural-stage{position:relative;border-radius:14px;border:1px solid var(--line);background:radial-gradient(circle at 50% 44%,rgba(124,92,255,.2),rgba(5,6,13,.55) 72%);overflow:hidden;margin-bottom:12px}
+#neural-canvas{width:100%;height:240px;display:block}
+.neural-stage .ns-cap{position:absolute;left:11px;bottom:8px;font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);pointer-events:none}
+.neural-stage .ns-live{position:absolute;right:11px;top:9px;font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);pointer-events:none}
+.ref-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
+.ref-col{border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.025);padding:11px 12px}
+.ref-col h4{margin:0 0 8px;font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);display:flex;justify-content:space-between;gap:6px}
+.ref-col.help{border-color:rgba(255,46,77,.35);background:rgba(255,46,77,.045)}
+.ref-col.work{border-color:rgba(46,230,168,.3);background:rgba(46,230,168,.04)}
+.ref-col.refine{border-color:rgba(245,194,107,.3);background:rgba(245,194,107,.04)}
+.ref-item{padding:6px 0;border-bottom:1px dashed rgba(255,255,255,.07);font-size:11.5px;color:var(--muted)}
+.ref-item:last-child{border-bottom:none}
+.ref-item b{color:var(--txt);font-weight:600}
+.ref-item .mono{float:right}
+.ref-empty{font-size:11px;color:var(--dim);font-style:italic;padding:4px 0}
+.think-line{font-size:11.5px;color:var(--muted);padding:5px 8px;border-left:2px solid rgba(45,226,255,.45);background:rgba(45,226,255,.035);border-radius:0 8px 8px 0;margin-bottom:6px}
+.v-row{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px dashed rgba(255,255,255,.07);font-size:11.5px}
+.v-row:last-child{border-bottom:none}
+.v-row .v-name{color:var(--txt);font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v-row .v-meta{color:var(--dim);font-size:10px;margin-left:auto;white-space:nowrap}
+.activity-tag{display:inline-flex;align-items:center;gap:4px;font-size:9px;letter-spacing:.06em;text-transform:uppercase;padding:2px 6px;border-radius:999px;border:1px solid rgba(45,226,255,.3);color:var(--cyan);background:rgba(45,226,255,.07);margin-top:6px}
+.activity-tag.hot{border-color:rgba(46,230,168,.35);color:var(--green);background:rgba(46,230,168,.07)}
+.agent-card .a-use{margin-top:7px;display:flex;gap:5px;flex-wrap:wrap}
 /* ---------- NOVA PRIME THEME ---------- */
 :root{--nova:#9b8cff;--nova2:#c9bcff;--nova-glow:rgba(155,140,255,.35)}
 body{
@@ -389,7 +447,7 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
 .agent-card p{margin:0;color:var(--muted);font-size:11.5px;line-height:1.45}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .pchip{display:inline-flex;align-items:center;font-size:10.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--muted)}
-@media(max-width:720px){.nova-today-stats{grid-template-columns:repeat(2,1fr)}#neuron-canvas{height:320px}}
+@media(max-width:720px){.nova-today-stats{grid-template-columns:repeat(2,1fr)}#neuron-canvas{height:320px}.pop-card{padding:19px 16px 18px}.ref-grid{grid-template-columns:1fr}}
 @media(prefers-reduced-motion:reduce){
   *{animation-duration:.001s!important;transition-duration:.001s!important}
   canvas#bg{display:none}
@@ -402,10 +460,14 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
 
 <div id="login-overlay" role="dialog" aria-modal="true" aria-label="Nova Mainframe login">
   <div class="login-card">
-    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="lg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2de2ff"/><stop offset="1" stop-color="#9b8cff"/></linearGradient></defs>
-      <circle cx="32" cy="32" r="29" fill="#070912" stroke="url(#lg1)" stroke-width="2.5"/>
-      <path d="M15 40c11-4 20-14 27-28M18 49c11-4 21-15 29-30" stroke="url(#lg1)" stroke-width="3" fill="none" stroke-linecap="round"/>
-      <circle cx="32" cy="32" r="3.2" fill="#ff2e4d"/></svg>
+    <svg class="logo emblem" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="lgL1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2de2ff"/><stop offset=".55" stop-color="#9b8cff"/><stop offset="1" stop-color="#f5c26b"/></linearGradient><radialGradient id="lgL2" cx="50%" cy="45%" r="55%"><stop offset="0" stop-color="#c9bcff" stop-opacity=".9"/><stop offset=".55" stop-color="#7c5cff" stop-opacity=".35"/><stop offset="1" stop-color="#05060d" stop-opacity="0"/></radialGradient><filter id="lgLg"><feGaussianBlur stdDeviation="1.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+      <circle cx="32" cy="32" r="29.5" fill="#070912" stroke="url(#lgL1)" stroke-width="1.5"/>
+      <g class="em-ring"><circle cx="32" cy="32" r="23" fill="none" stroke="url(#lgL1)" stroke-width="1.2" stroke-dasharray="3 7" opacity=".85"/></g>
+      <g class="em-ring rev"><ellipse cx="32" cy="32" rx="26" ry="9.5" fill="none" stroke="#2de2ff" stroke-width=".9" opacity=".55" transform="rotate(30 32 32)"/></g>
+      <circle cx="32" cy="32" r="22" fill="url(#lgL2)"/>
+      <path d="M21 42V22l22 20V22" fill="none" stroke="url(#lgL1)" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round" filter="url(#lgLg)"/>
+      <circle cx="32" cy="32" r="3" fill="#fff" class="em-core"/>
+      <g class="em-nodes"><circle cx="32" cy="3.5" r="2" fill="#2de2ff"/><circle cx="57.5" cy="45" r="1.6" fill="#f5c26b"/><circle cx="8" cy="48" r="1.8" fill="#9b8cff"/></g></svg>
     <h1>NOVA</h1>
     <p>NOVA PRIME MAINFRAME<br>Open from the Telegram <b>Open Mainframe</b> button, or enter the password.</p>
     <input class="t" id="login-pass" type="password" placeholder="Mainframe password" autocomplete="current-password">
@@ -416,11 +478,15 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
 
 <header class="topbar">
   <div class="brand">
-    <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
-      <defs><linearGradient id="lg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2de2ff"/><stop offset="1" stop-color="#9b8cff"/></linearGradient></defs>
-      <circle cx="32" cy="32" r="29" fill="#070912" stroke="url(#lg2)" stroke-width="2.5"/>
-      <path d="M15 40c11-4 20-14 27-28M18 49c11-4 21-15 29-30" stroke="url(#lg2)" stroke-width="3" fill="none" stroke-linecap="round"/>
-      <circle cx="32" cy="32" r="3.2" fill="#ff2e4d"/>
+    <svg class="mark emblem" viewBox="0 0 64 64" aria-hidden="true">
+      <defs><linearGradient id="lgH1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2de2ff"/><stop offset=".55" stop-color="#9b8cff"/><stop offset="1" stop-color="#f5c26b"/></linearGradient><radialGradient id="lgH2" cx="50%" cy="45%" r="55%"><stop offset="0" stop-color="#c9bcff" stop-opacity=".9"/><stop offset=".55" stop-color="#7c5cff" stop-opacity=".35"/><stop offset="1" stop-color="#05060d" stop-opacity="0"/></radialGradient><filter id="lgHg"><feGaussianBlur stdDeviation="1.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+      <circle cx="32" cy="32" r="29.5" fill="#070912" stroke="url(#lgH1)" stroke-width="1.5"/>
+      <g class="em-ring"><circle cx="32" cy="32" r="23" fill="none" stroke="url(#lgH1)" stroke-width="1.2" stroke-dasharray="3 7" opacity=".85"/></g>
+      <g class="em-ring rev"><ellipse cx="32" cy="32" rx="26" ry="9.5" fill="none" stroke="#2de2ff" stroke-width=".9" opacity=".55" transform="rotate(30 32 32)"/></g>
+      <circle cx="32" cy="32" r="22" fill="url(#lgH2)"/>
+      <path d="M21 42V22l22 20V22" fill="none" stroke="url(#lgH1)" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round" filter="url(#lgHg)"/>
+      <circle cx="32" cy="32" r="3" fill="#fff" class="em-core"/>
+      <g class="em-nodes"><circle cx="32" cy="3.5" r="2" fill="#2de2ff"/><circle cx="57.5" cy="45" r="1.6" fill="#f5c26b"/><circle cx="8" cy="48" r="1.8" fill="#9b8cff"/></g>
     </svg>
     <div>
       <div class="brand-name">NOVA</div>
@@ -441,18 +507,18 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
 
 <div class="ticker-wrap" aria-hidden="true"><div class="ticker-track" id="ticker"><span class="tk">SYSTEM BOOT…</span></div></div>
 
-<nav class="nav" aria-label="Sections">
-  <a href="#nova" class="active">Nova</a>
-  <a href="#overview">Overview</a>
-  <a href="#markets">Markets</a>
-  <a href="#strategies">Strategies</a>
+<nav class="nav" aria-label="Pages">
+  <a href="/mf/nova" data-page="nova" class="active">Nova</a>
+  <a href="/mf/overview" data-page="overview">Overview</a>
+  <a href="/mf/markets" data-page="markets">Markets</a>
+  <a href="/mf/strategies" data-page="strategies">Strategies</a>
   <a href="/mf/desk">Quant Desk</a>
-  <a href="#ai">AI Models</a>
-  <a href="#brain">Brain</a>
-  <a href="#risk">Risk</a>
-  <a href="#agents">Agents</a>
-  <a href="#freebuff">Freebuff</a>
-  <a href="#chat">Chat</a>
+  <a href="/mf/models" data-page="models">AI Models</a>
+  <a href="/mf/brain" data-page="brain">Brain</a>
+  <a href="/mf/risk" data-page="risk">Risk</a>
+  <a href="/mf/agents" data-page="agents">Agents</a>
+  <a href="/mf/freebuff" data-page="freebuff">Freebuff</a>
+  <a href="/mf/chat" data-page="chat">Chat</a>
 </nav>
 
 <main>
@@ -659,11 +725,22 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
     <div class="cols">
       <div class="card lift">
         <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3a3 3 0 0 0-3 3v1a3 3 0 0 0-2 5.2A3 3 0 0 0 6 18v1a3 3 0 0 0 6 0V3a3 3 0 0 0-3 0z"/><path d="M15 3a3 3 0 0 1 3 3v1a3 3 0 0 1 2 5.2A3 3 0 0 1 18 18v1a3 3 0 0 1-6 0"/></svg>Neural Net <span class="right" id="neural-meta"></span></h3>
+        <div class="neural-stage"><canvas id="neural-canvas" height="240" aria-label="Live 3D neural network view"></canvas><span class="ns-live" id="neural-live">AWAITING TRACE</span><span class="ns-cap">real inputs → 16 hidden neurons → win probability</span></div>
         <div id="neural-body"><div class="empty">Neural network warming up…</div></div>
       </div>
       <div class="card">
         <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/></svg>Top Setups <span class="right">ranked by shrunk edge</span></h3>
         <div class="tbl-wrap"><table class="tbl" id="leaders-table"><thead><tr><th>Setup</th><th>Market</th><th>TF</th><th class="num">N</th><th class="num">Score</th><th class="num">Exp R</th></tr></thead><tbody><tr><td colspan="6"><div class="skeleton" style="width:80%;height:12px"></div></td></tr></tbody></table></div>
+      </div>
+    </div>
+    <div class="cols even" style="margin-top:16px">
+      <div class="card lift">
+        <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/></svg>What Needs Help &amp; Refinement <span class="right" id="refinement-meta">evidence-gated</span></h3>
+        <div id="refinement-body"><div class="empty">Waiting for enough closed trades to judge anything.</div></div>
+      </div>
+      <div class="card lift">
+        <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M21 7v6h-6"/></svg>Live Backtest — Current Prices <span class="right" id="validation-meta">background</span></h3>
+        <div id="validation-body"><div class="empty">Background validation has not run yet. It replays real setups on recent OHLC bars.</div></div>
       </div>
     </div>
     <div class="cols even" style="margin-top:16px">
@@ -762,6 +839,15 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
 <footer>
   <div>NOVA // PRIME MAINFRAME · <span id="footer-mode">—</span> · <span id="footer-updated">—</span></div>
 </footer>
+<div id="popout" class="popout" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="pop-title">
+  <div class="popout-back" data-pop-close="1"></div>
+  <div class="pop-card">
+    <button class="icon-btn pop-x" id="pop-close" aria-label="Close popout">✕</button>
+    <div class="pop-kicker" id="pop-kicker"></div>
+    <h2 id="pop-title"></h2>
+    <div class="pop-body" id="pop-body"></div>
+  </div>
+</div>
 <div id="toast" role="status"></div>
 
 <script>
@@ -847,6 +933,8 @@ let refreshing = false;
 let lastGood = 0;
 let authShown = false;
 let deskJobId = '', deskJobTimer = null;
+let strategyView = [], agentView = {}, popoutOpen = false;
+const PAGE_MAP = {models: 'ai'};
 
 function toast(msg){
   const el = $('#toast');
@@ -855,6 +943,170 @@ function toast(msg){
   el.classList.add('show');
   clearTimeout(toast._t);
   toast._t = setTimeout(() => el.classList.remove('show'), 3200);
+}
+
+/* ---------- route pages + 3D popouts ---------- */
+function currentPage(){
+  const parts = String(location.pathname || '').split('/').filter(Boolean);
+  let p = (parts[1] || 'nova').toLowerCase();
+  if (!p || p === 'mf') p = 'nova';
+  if (p === 'desk') p = 'nova';
+  return p;
+}
+function applyPage(){
+  let page = currentPage();
+  let secId = PAGE_MAP[page] || page;
+  if (!document.getElementById(secId)) { page = 'nova'; secId = 'nova'; }
+  $$('main > section').forEach(s => s.classList.toggle('page-active', s.id === secId));
+  $$('nav.nav a[data-page]').forEach(a => a.classList.toggle('active', a.getAttribute('data-page') === page));
+  const titles = {nova:'Nova', overview:'Overview', markets:'Markets', strategies:'Strategies', models:'AI Models',
+    brain:'Brain', risk:'Risk', agents:'Agents', freebuff:'Freebuff', chat:'Chat'};
+  document.title = 'NOVA // ' + String(titles[page] || 'Mainframe').toUpperCase();
+  return page;
+}
+function ago(ts){
+  const n = Number(ts) || 0;
+  if (!n) return 'never';
+  const s = Math.max(0, Math.floor(Date.now() / 1000 - n));
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.floor(s / 60) + 'm ago';
+  if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+  return Math.floor(s / 86400) + 'd ago';
+}
+function popStat(label, value, cls){
+  return '<div class="pop-stat"><small>' + esc(label) + '</small><b class="' + (cls || '') + '">' + esc(String(value)) + '</b></div>';
+}
+function openPopout(kicker, title, html){
+  const po = $('#popout');
+  if (!po) return;
+  const k = $('#pop-kicker'), t = $('#pop-title'), b = $('#pop-body');
+  if (k) k.textContent = kicker || '';
+  if (t) t.textContent = title || '';
+  if (b) b.innerHTML = html || '';
+  po.classList.add('show');
+  po.setAttribute('aria-hidden', 'false');
+  popoutOpen = true;
+  const x = $('#pop-close'); if (x) setTimeout(() => { try { x.focus(); } catch (e) {} }, 40);
+}
+function closePopout(){
+  const po = $('#popout');
+  if (!po) return;
+  po.classList.remove('show');
+  po.setAttribute('aria-hidden', 'true');
+  popoutOpen = false;
+}
+function novaActivity(){
+  return (NV && NV.activity) || (NV && NV.neuron && NV.neuron.activity) || {};
+}
+function agentRosterInfo(id){
+  const teams = (NV && NV.roster && Array.isArray(NV.roster.teams)) ? NV.roster.teams : [];
+  for (const t of teams) {
+    for (const a of (Array.isArray(t.agents) ? t.agents : [])) {
+      if (a.id === id || a.title === id) return {a: a, t: t};
+    }
+  }
+  return null;
+}
+function neuronNode(id){
+  const nodes = (NV && NV.neuron && Array.isArray(NV.neuron.nodes)) ? NV.neuron.nodes : [];
+  return nodes.find(n => n.id === id) || null;
+}
+function agentUsage(id){
+  const act = novaActivity();
+  const u = (act.agents && act.agents[id]) || {};
+  const node = neuronNode(id) || {};
+  return {count: Math.max(Number(u.count) || 0, Number(node.uses) || 0),
+          last: Math.max(Number(u.last) || 0, Number(node.last_used) || 0),
+          specialist: Math.max(Number(u.specialist) || 0, Number(node.specialist_runs) || 0)};
+}
+function popAgent(id){
+  const info = agentRosterInfo(id);
+  const node = neuronNode(id) || {};
+  const u = agentUsage(id);
+  const title = (info && info.a && (info.a.title || info.a.id)) || node.label || id;
+  const team = (info && info.t && info.t.name) || node.team || 'Nova';
+  const focus = (info && info.a && info.a.focus) || 'Matched by Nova for tasks that fit this role.';
+  const lastRun = novaActivity().last_run || {};
+  const isLast = (lastRun.agents || []).includes(id);
+  let html = '<p>' + esc(focus) + '</p>';
+  html += '<div class="pop-grid">' + popStat('Team', team) + popStat('Times used', num(u.count, 0)) +
+    popStat('Specialist runs', num(u.specialist, 0)) + popStat('Last used', u.last ? ago(u.last) : 'never') + '</div>';
+  html += '<div class="pop-heronote">' + (isLast ? '● Active in the last Nova run' : (u.count ? 'Used in earlier Nova runs' : 'Available in the roster — not used yet')) + '</div>';
+  if (focus) html += '<p>Nova lights this neuron when the role matches your question. Lens notes go to free text; full specialist calls run when a model provider is configured.</p>';
+  openPopout('Nova agent · ' + String(team), title, html);
+}
+function popTeam(teamId){
+  const teams = (NV && NV.roster && Array.isArray(NV.roster.teams)) ? NV.roster.teams : [];
+  const t = teams.find(x => x.id === teamId) || {};
+  const nodes = (NV && NV.neuron && Array.isArray(NV.neuron.nodes)) ? NV.neuron.nodes.filter(n => n.kind === 'agent' && n.team === teamId) : [];
+  const rows = (Array.isArray(t.agents) ? t.agents : []).map(a => {
+    const n = nodes.find(x => x.id === a.id) || {};
+    const u = agentUsage(a.id);
+    return '<div class="v-row"><span class="v-name">' + esc(a.title || a.id) + '</span><span class="v-meta">' + (u.count ? (u.count + '× · ' + ago(u.last)) : 'unused') + '</span></div>';
+  }).join('');
+  openPopout('Nova team', (t.name || teamId), '<p>' + esc(t.mission || 'Specialist team inside Nova.') + '</p>' +
+    '<div class="pop-grid">' + popStat('Agents', (t.count || rows.length || 0)) + popStat('Used agents', nodes.filter(n => Number(n.uses) > 0).length) + '</div>' +
+    (rows || '<div class="ref-empty">No agents listed.</div>'));
+}
+function popMarket(symbol){
+  const rows = (MK && Array.isArray(MK.rows)) ? MK.rows : [];
+  const r = rows.find(x => x.symbol === symbol) || {};
+  const chg = Number(r.change_pct) || 0;
+  let vrows = '';
+  if (B && B.validation) {
+    const groups = [].concat(B.validation.failed || [], B.validation.weak || [], B.validation.strong || [], B.validation.watching || [], B.validation.thin || []);
+    const mine = groups.filter(v => String(v.symbol || '').toUpperCase() === String(symbol || '').toUpperCase());
+    vrows = mine.slice(0, 8).map(v => '<div class="v-row"><span class="v-name">' + esc(String(v.mode || '').replace(/_/g, ' ')) + ' · ' + esc(v.tf) + 's</span>' +
+      '<span class="v-meta"><span class="badge ' + (v.status === 'fail' || v.status === 'weak' ? 'remove' : (v.status === 'strong' ? 'keep' : 'demo')) + '">' + esc(v.status || 'thin') + '</span> ' + esc(kicker(v.exp_r)) + 'R · n=' + num(v.n, 0) + '</span></div>').join('');
+  }
+  openPopout('Market · ' + String(r.kind || 'watchlist'), r.label || symbol,
+    '<div class="pop-grid">' + popStat('Price', r.ok ? priceFmt(r.price) : '—') + popStat('24h change', (chg >= 0 ? '+' : '') + pct(chg), chg >= 0 ? 'pos' : 'neg') +
+    popStat('Source', r.source || '—') + popStat('Symbol', r.symbol || symbol) + '</div>' +
+    '<p>Live price and 24h change from the market watch feed. Background validation replays real setups on recent bars for this market.</p>' +
+    '<div class="pop-heronote">Live backtest cells for this market</div>' + (vrows || '<div class="ref-empty">No validation cells stored for this market yet. The background loop rotates through markets every cycle.</div>'));
+}
+function popStrategy(idx){
+  const w = strategyView[Number(idx)];
+  if (!w) return;
+  const params = (w.params && typeof w.params === 'object') ? Object.entries(w.params).slice(0, 12).map(([k, v]) =>
+    '<span class="pchip">' + esc(k) + '=' + esc(typeof v === 'object' ? JSON.stringify(v) : v) + '</span>').join('') : '';
+  openPopout('Strategy · ' + String(w.family || w.source || 'edge'), w.title || String(w.name || '').replace(/_/g, ' '),
+    '<p>' + esc(w.name || '') + (w.timeframe ? ' · ' + esc(w.timeframe) : '') + ' · ' + (w.code_of_honor ? 'Code of Honor rules' : 'Backtest research') + '</p>' +
+    '<div class="pop-grid">' + popStat('Trades', w.trades ? num(w.trades, 0) : '—') + popStat('Win rate', w.win_rate ? pct(w.win_rate) : '—') +
+    popStat('Expectancy', w.expectancy ? kicker(w.expectancy) + 'R' : '—', signCls(w.expectancy)) + popStat('Profit factor', w.profit_factor ? num(w.profit_factor, 2) : '—') +
+    popStat('Total R', w.total_r ? kicker(w.total_r) + 'R' : '—', signCls(w.total_r)) + popStat('Positive datasets', w.positive_pct ? pct(w.positive_pct) : '—') + '</div>' +
+    (params ? '<div class="pop-heronote">Parameters</div><div class="chips" style="margin-top:6px">' + params + '</div>' : '') +
+    '<p style="margin-top:12px">' + (w.verdict ? esc(w.verdict) : 'Backtest figures are net of estimated fees. Live validation on current prices further tunes size and can skip a setup that stops working.') + '</p>');
+}
+function popNeuronNode(n){
+  if (!n) return;
+  if (n.kind === 'agent') return popAgent(n.id);
+  if (n.kind === 'team') return popTeam(String(n.id || '').replace(/^team:/, ''));
+  if (n.kind === 'model') {
+    const now = Date.now() / 1000;
+    openPopout('Model route', n.label || n.id, '<p>' + (n.ready ? 'Configured and ready for Nova calls.' : 'No key configured for this provider yet.') + '</p>' +
+      '<div class="pop-grid">' + popStat('Status', n.ready ? 'ready' : 'no key') + popStat('Models', num(n.models || 0, 0)) + '</div>');
+    return;
+  }
+  const act = novaActivity();
+  const last = act.last_run || {};
+  const nstats = (B && B.neural) || {};
+  openPopout('Nova core', 'NOVA PRIME', '<p>The core picks agents for each task, sends their lenses to the answering mind and records who actually worked.</p>' +
+    '<div class="pop-grid">' + popStat('Runs recorded', num(act.runs || 0, 0)) + popStat('Agents used', num(act.total_agents_used || 0, 0)) +
+    popStat('Last model', last.model || '—') + popStat('Last mode', last.mode || '—') +
+    popStat('Neural net', nstats.active ? 'ACTIVE' : (num(nstats.samples || 0, 0) + '/' + num(nstats.min_samples || 30, 0) + ' warmup')) + '</div>' +
+    (Array.isArray(last.agents) && last.agents.length ? '<div class="pop-heronote">Last run used</div><div class="chips" style="margin-top:6px">' + last.agents.map(a => '<span class="pchip">' + esc((agentRosterInfo(a) && agentRosterInfo(a).a.title) || a) + '</span>').join('') + '</div>' : ''));
+}
+function popNeuralSummary(){
+  const n = (B && B.neural) || {};
+  const ev = n.eval || {};
+  openPopout('Learning engine', 'Neural Net · real MLP',
+    '<p>Every closed trade trains this online network. The canvas above draws the real last trace: hashed setup inputs, 16 hidden-neuron activations and the output win probability.</p>' +
+    '<div class="pop-grid">' + popStat('Samples', num(n.samples || 0, 0) + ' / ' + num(n.min_samples || 30, 0)) +
+    popStat('State', n.active ? 'ACTIVE' : 'WARMING UP', n.active ? 'pos' : 'muted') + popStat('Accuracy', n.samples ? pct((Number(n.accuracy) || 0) * 100) : '—') +
+    popStat('Recent skill', (ev.skill !== undefined ? (Number(ev.skill) >= 0 ? '+' : '') + num(ev.skill, 2) : '—')) + popStat('Brier', ev.brier !== undefined ? num(ev.brier, 3) : '—') +
+    popStat('Confidence', num((Number(n.confidence) || 0) * 100, 0) + '%') + '</div>' +
+    '<p>The brain ignores the neural output until there are 30+ samples and the recent online predictions beat the base-rate guess. Only then does it tilt rank and risk by a small amount.</p>');
 }
 
 async function api(url, opts){
@@ -1150,7 +1402,7 @@ function renderMarkets(){
     const ok = !!r.ok && Number(r.price) > 0;
     const chg = Number(r.change_pct) || 0;
     const up = chg >= 0;
-    return '<div class="mkt">' +
+    return '<div class="mkt" data-pop="market" data-symbol="' + esc(r.symbol || '') + '" role="button" tabindex="0" title="Open market details">' +
       '<div class="m-top"><div><div class="m-name">' + esc(r.label || r.symbol) + '</div><div class="m-sym">' + esc(r.symbol || '') + '</div></div>' +
         '<span class="src">' + esc(r.source || '') + '</span></div>' +
       '<div class="m-price">' + (ok ? esc(priceFmt(r.price)) : '—') + '</div>' +
@@ -1225,6 +1477,7 @@ function renderStrategies(){
     }
   });
   merged.forEach((w, i) => { if (!w.rank) w.rank = i + 1; });
+  strategyView = merged;
   if (winEl) {
     if (!merged.length) {
       winEl.innerHTML = '<div class="card"><div class="empty">Backtest research is not ready yet. The five Code of Honor winners will appear here.</div></div>';
@@ -1240,7 +1493,7 @@ function renderStrategies(){
           ? '<span class="badge honor">' + icon('crown') + 'Quant Desk · Library</span>'
           : (w.code_of_honor ? '<span class="badge honor">' + icon('crown') + 'Code of Honor</span>' : '<span class="badge demo">' + esc(w.family || 'strategy') + '</span>');
         const presetChip = w.source === 'preset' ? ' <span class="badge demo">preset</span>' : '';
-        return '<div class="card lift win-card">' +
+        return '<div class="card lift win-card" data-pop="strategy" data-idx="' + i + '" role="button" tabindex="0" title="Open strategy details">' +
           '<div class="w-top"><div><h4>' + esc(w.title || String(w.name || '').replace(/_/g, ' ')) + '</h4>' +
             '<div class="w-fam">' + esc(w.name || '') + (w.timeframe ? ' · ' + esc(w.timeframe) : '') + '</div></div>' +
             '<div class="w-rank">#' + esc(w.rank || i + 1) + '</div></div>' +
@@ -1411,6 +1664,222 @@ async function saveModelRouting(){
 }
 
 /* ---------- brain ---------- */
+let neuralAnimStarted = false, lastNeuralDraw = 0, appPage = 'nova';
+function refLine(x, extra){
+  const st = String(x.status || '');
+  const badge = st === 'working' ? 'keep' : st === 'needs_help' ? 'remove' : (st === 'refine' ? 'demo' : 'demo');
+  return '<div class="ref-item"><b>' + esc(x.symbol || '—') + ' · ' + esc(String(x.mode || '').replace(/_/g, ' ')) + '</b>' +
+    '<span class="mono ' + signCls(x.exp_r) + '">' + kicker(x.exp_r) + 'R</span><br>' +
+    '<span class="muted">n=' + num(x.n, 0) + ' · recent ' + kicker(x.recent_exp_r) + 'R · wr ' + pct((Number(x.win_rate) || 0) * 100) + '</span>' +
+    (extra ? ' <span class="badge ' + badge + '">' + esc(extra) + '</span>' : '') + '</div>';
+}
+function renderRefinement(rep){
+  const wrap = $('#refinement-body');
+  const meta = $('#refinement-meta');
+  if (!wrap) return;
+  if (!rep) {
+    wrap.innerHTML = '<div class="empty">Refinement report is loading from the brain.</div>';
+    return;
+  }
+  const th = rep.thresholds || {};
+  if (meta) meta.textContent = 'judges at ' + num(th.judge || 20, 0) + '+ trades · watches from ' + num(th.watch || 8, 0);
+  const help = Array.isArray(rep.needs_help) ? rep.needs_help : [];
+  const work = Array.isArray(rep.working) ? rep.working : [];
+  const refine = Array.isArray(rep.refine) ? rep.refine : [];
+  const watch = Array.isArray(rep.watching) ? rep.watching : [];
+  const thinking = Array.isArray(rep.thinking) ? rep.thinking : [];
+  const col = (cls, title, items, empty, note) =>
+    '<div class="ref-col ' + cls + '"><h4><span>' + title + '</span><span>' + items.length + '</span></h4>' +
+    (note ? '<div class="ref-empty" style="margin-bottom:5px">' + esc(note) + '</div>' : '') +
+    (items.length ? items.slice(0, 5).map(x => refLine(x, cls === 'help' ? 'needs help' : (x.status === 'collecting' ? 'collecting' : (x.status === 'watching' ? 'watching' : (x.status === 'refine' ? 'refine' : 'working'))))).join('') : '<div class="ref-empty">' + esc(empty) + '</div>') + '</div>';
+  wrap.innerHTML =
+    (thinking.length ? thinking.map(t => '<div class="think-line">' + esc(t) + '</div>').join('') : '') +
+    '<div class="ref-grid">' +
+      col('help', 'Needs help', help, 'Nothing proven broken yet. The brain waits for enough trades before calling a setup bad.') +
+      col('work', 'Working', work, 'No setup has 20+ trades with positive net expectancy yet.') +
+      col('refine', 'Refine', refine, 'No setup is in the refinement band right now.') +
+      col('', 'Watching', watch, 'No partial evidence yet.') +
+    '</div>' +
+    '<div class="sub" style="margin-top:9px;font-size:11px">Trades: ' + num(rep.trades || 0, 0) + ' · deal with what needs help first, then refine the flat ones. Early samples stay neutral on purpose.</div>';
+}
+function renderValidation(v, cycle){
+  const wrap = $('#validation-body');
+  const meta = $('#validation-meta');
+  if (!wrap) return;
+  if (!v || !v.available) {
+    if (meta) meta.textContent = 'waiting for first cycle';
+    wrap.innerHTML = '<div class="empty">No background replay stored yet. Every ~20 minutes the bot downloads recent OHLC bars, replays real setups with fees, and saves the result.</div>';
+    return;
+  }
+  const failed = Array.isArray(v.failed) ? v.failed : [];
+  const weak = Array.isArray(v.weak) ? v.weak : [];
+  const strong = Array.isArray(v.strong) ? v.strong : [];
+  const thin = [].concat(Array.isArray(v.thin) ? v.thin : [], Array.isArray(v.watching) ? v.watching : []);
+  if (meta) meta.textContent = (v.cells || 0) + ' cells · ' + (v.checked_today || 0) + ' checked/24h · updated ' + ago(v.updated);
+  const row = (x) => '<div class="v-row"><span class="v-name">' + esc(x.symbol || '—') + ' · ' + esc(String(x.mode || '').replace(/_/g, ' ')) + ' <span class="muted">' + esc(x.tf) + 's</span></span>' +
+    '<span class="v-meta"><b class="' + signCls(x.exp_r) + '">' + kicker(x.exp_r) + 'R</b> · n=' + num(x.n, 0) + ' · recent ' + kicker(x.recent_exp_r) + 'R</span></div>';
+  const col = (title, items, empty, badgeCls) =>
+    '<div class="ref-col"><h4><span>' + title + '</span><span>' + items.length + '</span></h4>' +
+    (items.length ? items.slice(0, 4).map(row).join('') : '<div class="ref-empty">' + esc(empty) + '</div>') + '</div>';
+  const cyc = cycle && Array.isArray(cycle.ran) && cycle.ran.length ? ('Last cycle: ' + cycle.ran.map(r => r.symbol + ' ' + r.tf + 's').join(', ') + ' · ' + ago(cycle.ts)) : '';
+  wrap.innerHTML =
+    '<div class="ref-grid">' +
+      col('Failing on current prices', failed, 'No setup failed with 20+ replay trades.') +
+      col('Weak · size cut', weak, 'No weak cell.') +
+      col('Strong · verified', strong, 'No strong cell yet.') +
+      col('Still learning', thin, 'Every cell has enough replay trades.') +
+    '</div>' +
+    '<div class="sub" style="margin-top:9px;font-size:11px">Real ScalpStrategy signals replayed on recent bars with round-trip fees. A cell needs 20+ trades before it can block a setup or change size; 12-19 are watched. ' + esc(cyc) + '</div>';
+}
+function drawNeural3D(now){
+  const c = $('#neural-canvas');
+  if (!c) return;
+  const sec = c.closest('section');
+  if (sec && !sec.classList.contains('page-active')) return;
+  const ctx = c.getContext('2d');
+  if (!ctx) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = Math.max(280, c.clientWidth || 640), H = 240;
+  if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const n = (B && B.neural) || null;
+  const trace = n && n.last_trace && Array.isArray(n.last_trace.inputs) && n.last_trace.inputs.length ? n.last_trace : null;
+  const live = $('#neural-live');
+  const t = Number(now) || 0;
+  const cx = W / 2, cy = H / 2 - 2;
+  // soft stage glow
+  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, W * 0.42);
+  glow.addColorStop(0, 'rgba(124,92,255,.16)');
+  glow.addColorStop(1, 'rgba(124,92,255,0)');
+  ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
+  if (!trace) {
+    const smp = Number(n && n.samples) || 0, need = Number(n && n.min_samples) || 30;
+    const cols = [[-W * 0.26, 7], [0, 16], [W * 0.26, 1]];
+    ctx.font = '8px ui-monospace,monospace'; ctx.textAlign = 'center';
+    cols.forEach(([dx, count], li) => {
+      for (let i = 0; i < count; i++) {
+        const spread = Math.min(24, (H - 76) / Math.max(1, count - 1));
+        const y = cy + (i - (count - 1) / 2) * spread;
+        const x = cx + dx + Math.sin(t * 0.0002 + i) * 1.5;
+        ctx.fillStyle = li === 1 ? 'rgba(155,140,255,.32)' : 'rgba(45,226,255,.34)';
+        ctx.beginPath(); ctx.arc(x, y, li === 1 ? 3 : 2, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = 'rgba(138,151,184,.6)';
+      ctx.fillText(['INPUTS', 'HIDDEN 16', 'OUTPUT'][li], cx + dx, H - 26);
+    });
+    ctx.fillStyle = 'rgba(233,239,252,.8)'; ctx.font = '600 11px ui-sans-serif,system-ui,sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(smp >= need ? 'Waiting for a recent prediction trace' : 'Neural net warming up · ' + smp + ' / ' + need + ' closed trades', cx, 24);
+    if (live) live.textContent = 'AWAITING TRACE · ' + smp + '/' + need;
+    return;
+  }
+  const inputs = trace.inputs, hidden = Array.isArray(trace.hidden) ? trace.hidden : [], w2 = Array.isArray(trace.w2) ? trace.w2 : [];
+  if (!hidden.length) return;
+  const ang = Math.sin(t * 0.00022) * 0.30 + 0.04;
+  const ca = Math.cos(ang), sa = Math.sin(ang);
+  const layerX = [-W * 0.30, 0, W * 0.30];
+  const project = (x, y, z) => { const xr = x * ca - z * sa, zr = x * sa + z * ca; const s = 1 / (1 - zr / 1500); return [cx + xr * s, cy + y * s, s, zr]; };
+  const inSpread = Math.min(25, (H - 86) / Math.max(1, inputs.length - 1));
+  const inodes = inputs.map((inp, i) => {
+    const y = (i - (inputs.length - 1) / 2) * inSpread;
+    const p = project(layerX[0], y, 0);
+    return { x: p[0], y: p[1], s: p[2], z: p[3], inp: inp, i: i };
+  });
+  const R = Math.min(82, H * 0.33);
+  const hnodes = hidden.map((h, j) => {
+    const a = -Math.PI / 2 + j * Math.PI * 2 / hidden.length;
+    const p = project(layerX[1], Math.sin(a) * R, Math.cos(a) * R * 0.95);
+    return { x: p[0], y: p[1], s: p[2], z: p[3], h: Number(h) || 0, j: j };
+  });
+  const outProj = project(layerX[2], 0, 0);
+  const onode = { x: outProj[0], y: outProj[1], s: outProj[2] };
+  // input → hidden edges (real weights)
+  inodes.forEach(ni => {
+    const ws = (ni.inp && Array.isArray(ni.inp.weights)) ? ni.inp.weights : [];
+    hnodes.forEach((hj, j) => {
+      const w = Number(ws[j]) || 0;
+      if (Math.abs(w) < 0.02) return;
+      const alpha = Math.min(0.55, 0.06 + Math.abs(w) * 1.15);
+      ctx.strokeStyle = w >= 0 ? 'rgba(45,226,255,' + alpha.toFixed(3) + ')' : 'rgba(255,92,122,' + alpha.toFixed(3) + ')';
+      ctx.lineWidth = 0.5 + Math.min(1.2, Math.abs(w));
+      ctx.beginPath(); ctx.moveTo(ni.x, ni.y); ctx.lineTo(hj.x, hj.y); ctx.stroke();
+    });
+  });
+  // hidden → output edges (real w2 × activation)
+  hnodes.forEach(hj => {
+    const w = Number(w2[hj.j]) || 0;
+    if (Math.abs(w) < 0.02) return;
+    const strength = Math.abs(w) * Math.max(0.2, Math.abs(hj.h));
+    const alpha = Math.min(0.85, 0.08 + strength * 1.5);
+    ctx.strokeStyle = w >= 0 ? 'rgba(245,194,107,' + alpha.toFixed(3) + ')' : 'rgba(255,92,122,' + alpha.toFixed(3) + ')';
+    ctx.lineWidth = 0.7 + Math.min(1.5, strength * 2.2);
+    ctx.beginPath(); ctx.moveTo(hj.x, hj.y); ctx.lineTo(onode.x, onode.y); ctx.stroke();
+  });
+  // moving pulse along the strongest hidden→output links
+  const ranked = hnodes.slice().sort((a, b) => Math.abs((w2[b.j] || 0) * b.h) - Math.abs((w2[a.j] || 0) * a.h)).slice(0, 4);
+  const ph = (t * 0.00045) % 1;
+  ranked.forEach((hj, k) => {
+    const f = (ph + k * 0.22) % 1;
+    const px = hj.x + (onode.x - hj.x) * f, py = hj.y + (onode.y - hj.y) * f;
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    ctx.beginPath(); ctx.arc(px, py, 1.7, 0, Math.PI * 2); ctx.fill();
+  });
+  // input labels + nodes
+  ctx.font = '8px ui-monospace,monospace';
+  inodes.forEach(ni => {
+    ctx.fillStyle = 'rgba(45,226,255,.75)';
+    ctx.beginPath(); ctx.arc(ni.x, ni.y, 2.2, 0, Math.PI * 2); ctx.fill();
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(138,151,184,.78)';
+    const label = String(ni.inp.name || '') + '=' + String(ni.inp.value || '');
+    ctx.fillText(label.slice(0, W < 430 ? 10 : 16), ni.x - 6, ni.y);
+  });
+  // hidden neurons (real tanh activations)
+  hnodes.forEach(hj => {
+    const act = Math.max(-1, Math.min(1, Number(hj.h) || 0));
+    const inten = Math.min(1, Math.abs(act));
+    const rr = 2.2 + 3.6 * inten;
+    const col = act >= 0 ? '45,226,255' : '255,92,122';
+    ctx.fillStyle = 'rgba(' + col + ',' + (0.22 + 0.5 * inten).toFixed(3) + ')';
+    ctx.beginPath(); ctx.arc(hj.x, hj.y, rr + 4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(' + col + ',' + (0.55 + 0.45 * inten).toFixed(3) + ')';
+    ctx.beginPath(); ctx.arc(hj.x, hj.y, rr, 0, Math.PI * 2); ctx.fill();
+    if (inten > 0.55) {
+      ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 0.8;
+      ctx.beginPath(); ctx.arc(hj.x, hj.y, rr + 1.4, 0, Math.PI * 2); ctx.stroke();
+    }
+  });
+  // output node (calibrated win probability)
+  const p = Math.max(0, Math.min(1, Number(trace.p) || 0));
+  const pCol = p >= 0.5 ? '46,230,168' : '255,92,122';
+  ctx.fillStyle = 'rgba(' + pCol + ',.2)';
+  ctx.beginPath(); ctx.arc(onode.x, onode.y, 24, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(' + pCol + ',.95)';
+  ctx.beginPath(); ctx.arc(onode.x, onode.y, 11, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#05060d'; ctx.font = '700 8px ui-monospace,monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(Math.round(p * 100) + '%', onode.x, onode.y + 0.5);
+  ctx.fillStyle = 'rgba(233,239,252,.88)'; ctx.font = '600 9px ui-sans-serif,system-ui,sans-serif';
+  ctx.fillText('WIN PROB', onode.x, onode.y - 22);
+  ctx.fillStyle = 'rgba(138,151,184,.65)'; ctx.font = '8px ui-monospace,monospace';
+  ctx.fillText('raw ' + Math.round((Number(trace.raw_p) || 0) * 100) + '% · n=' + (trace.samples || 0), onode.x, onode.y + 22);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ['INPUTS', 'HIDDEN ' + hidden.length, 'OUTPUT'].forEach((lbl, li) => {
+    ctx.fillStyle = 'rgba(138,151,184,.55)'; ctx.font = '8px ui-monospace,monospace';
+    ctx.fillText(lbl, cx + (li === 0 ? -W * 0.29 : (li === 1 ? -28 : W * 0.22)), H - 18);
+  });
+  if (live) live.textContent = 'LIVE TRACE · n=' + (trace.samples || 0) + ' · p=' + Math.round(p * 100) + '%';
+}
+function startNeuralAnimation(){
+  if (neuralAnimStarted) return;
+  neuralAnimStarted = true;
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduced) return;
+  const loop = ts => {
+    if (!document.hidden && appPage === 'brain' && ts - lastNeuralDraw > 33) { lastNeuralDraw = ts; drawNeural3D(ts); }
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
 function renderBrain(){
   const nb = $('#neural-body');
   const nm = $('#neural-meta');
@@ -1419,25 +1888,36 @@ function renderBrain(){
   const acc = Number(n && n.accuracy) || 0;
   const loss = Number(n && n.loss) || 0;
   const norm = Number(n && n.weights_norm) || 0;
-  const ready = !!(n && n.ready);
-  if (nm) nm.textContent = n ? (smp + ' samples') : 'offline';
+  const minN = Number(n && n.min_samples) || 30;
+  const active = !!(n && n.active);
+  const ev = (n && n.eval) || {};
+  const needs = Math.max(0, minN - smp);
+  if (nm) nm.textContent = n ? (smp + ' samples · ' + (active ? 'ACTIVE' : (needs > 0 ? needs + ' to go before scoring' : 'waiting for skill'))) : 'offline';
   if (nb) {
     if (!n) {
       nb.innerHTML = '<div class="empty">Neural network warming up… It trains online from every closed trade.</div>';
     } else {
       const recent = Array.isArray(n.recent) ? n.recent.slice(-6).reverse() : [];
+      const stateBadge = active ? '<span class="badge keep" style="margin-left:6px">ACTIVE</span>' :
+        (n.enabled === false ? '<span class="badge demo" style="margin-left:6px">OFFLINE</span>' :
+          '<span class="badge demo" style="margin-left:6px">' + (smp < minN ? 'WARMING UP' : 'NO SKILL YET') + '</span>');
+      const skillPct = Math.max(0, Math.min(100, (Number(ev.skill) || 0) * 100));
       nb.innerHTML =
         '<div class="neural-top">' +
-          '<div class="nstat"><small>Samples</small><b>' + num(smp, 0) + '</b></div>' +
+          '<div class="nstat"><small>Samples</small><b>' + num(smp, 0) + ' <span class="muted" style="font-size:11px">/ ' + num(minN, 0) + '</span></b></div>' +
           '<div class="nstat"><small>Accuracy</small><b class="' + (acc >= 0.55 ? 'pos' : acc > 0 ? '' : 'muted') + '">' + (smp ? pct(acc * 100) : '—') + '</b></div>' +
-          '<div class="nstat"><small>Loss</small><b>' + num(loss, 3) + '</b></div>' +
-          '<div class="nstat"><small>Weights</small><b>' + num(norm, 2) + '</b></div>' +
+          '<div class="nstat"><small>Recent skill</small><b class="' + (Number(ev.skill) > 0 ? 'pos' : (Number(ev.skill) < 0 ? 'neg' : 'muted')) + '">' + (ev.skill !== undefined ? ((Number(ev.skill) >= 0 ? '+' : '') + num(ev.skill, 2)) : '—') + '</b></div>' +
+          '<div class="nstat"><small>Confidence</small><b>' + num((Number(n.confidence) || 0) * 100, 0) + '%</b></div>' +
         '</div>' +
-        '<div class="bar-row"><span>Confidence ' + (ready ? '<span class="badge keep" style="margin-left:6px">ACTIVE</span>' : '<span class="badge demo" style="margin-left:6px">' + (n.enabled === false ? 'OFFLINE' : 'WARMING UP') + '</span>') + '</span><span>' + num(n.input_dim || 0, 0) + '×' + num(n.hidden_dim || 0, 0) + ' MLP</span></div>' +
-        '<div class="bar ' + (acc >= 0.55 ? 'gr' : '') + '"><i style="width:' + Math.max(0, Math.min(100, smp ? acc * 100 : 0)).toFixed(1) + '%"></i></div>' +
-        '<div class="bar-row"><span>Prediction accuracy</span><b>' + (smp ? pct(acc * 100) : '—') + '</b></div>' +
-        (recent.length ? '<div style="margin-top:12px"><div class="bar-row"><span>Recent predictions</span></div><div class="chips">' +
-          recent.map(r => '<span class="pchip">' + esc(typeof r === 'string' ? r : JSON.stringify(r)) + '</span>').join('') + '</div></div>' : '');
+        '<div class="bar-row"><span>Learning gate ' + stateBadge + '</span><span>' + num(n.input_dim || 0, 0) + '×' + num(n.hidden_dim || 0, 0) + ' MLP</span></div>' +
+        '<div class="bar ' + (smp >= minN ? 'gr' : 'cy') + '"><i style="width:' + Math.max(0, Math.min(100, smp / minN * 100)).toFixed(1) + '%"></i></div>' +
+        '<div class="bar-row"><span>Samples before the net is allowed to score</span><b>' + num(smp, 0) + ' / ' + num(minN, 0) + '</b></div>' +
+        '<div class="bar-row"><span>Recent out-of-sample skill vs base rate (n=' + num(ev.n || 0, 0) + ', accuracy ' + (ev.accuracy !== undefined ? pct((Number(ev.accuracy) || 0) * 100) : '—') + ')</span><b>' + (ev.skill !== undefined ? ((Number(ev.skill) >= 0 ? '+' : '') + num(ev.skill, 2)) : '—') + '</b></div>' +
+        '<div class="bar ' + (skillPct > 0 ? 'gr' : '') + '"><i style="width:' + skillPct.toFixed(1) + '%"></i></div>' +
+        '<div class="sub" style="font-size:11px;margin-top:9px">Loss ' + num(loss, 3) + ' · weights ' + num(norm, 2) + '. The brain stays neutral until ' + minN + '+ samples and positive recent skill. Then it tilts rank and risk slightly, never enough to override risk rails.</div>' +
+        (recent.length ? '<div style="margin-top:10px"><div class="bar-row"><span>Recent predictions (online score before each update)</span></div><div class="chips">' +
+          recent.map(r => '<span class="pchip">' + (typeof r === 'string' ? esc(r) : ('p=' + num((Number(r.p) || 0) * 100, 0) + '% · ' + (Number(r.y) > 0 ? 'WIN' : 'LOSS'))) + '</span>').join('') + '</div></div>' : '') +
+        (n.last_trace && n.last_trace.inputs ? '<div class="sub" style="font-size:11px;margin-top:8px">Last real trace: ' + esc(n.last_trace.inputs.map(x => x.name + '=' + x.value).join(' · ')) + ' → p ' + pct((Number(n.last_trace.p) || 0) * 100) + '</div>' : '');
     }
   }
   // leaders
@@ -1450,6 +1930,9 @@ function renderBrain(){
       '<td class="num ' + signCls(x.exp_r) + '">' + num(x.exp_r, 2) + '</td></tr>'
     ).join('') : '<tr><td colspan="6"><div class="empty">No ranked setups yet — trade history builds this.</div></td></tr>';
   }
+  renderRefinement(B && B.refinement);
+  renderValidation(B && B.validation, B && B.validation_cycle);
+  drawNeural3D(performance.now());
   // sessions
   const st = $('#sessions-table') && $('#sessions-table').querySelector('tbody');
   if (st) {
@@ -1798,7 +2281,16 @@ function drawNeuron(){
   const teams = nodes.filter(n => n.kind === 'team');
   const agents = nodes.filter(n => n.kind === 'agent');
   const models = nodes.filter(n => n.kind === 'model');
-  const activeAgents = neuronActive ? new Set(agents.filter(a => neuronActive.has(a.id)).map(a => a.id)) : null;
+  const act = novaActivity();
+  const lastRun = act.last_run || {};
+  const lastIds = Array.isArray(lastRun.agents) ? lastRun.agents : [];
+  const srcSet = (neuronActive && neuronActive.size) ? neuronActive : new Set(lastIds);
+  const activeAgents = srcSet.size ? new Set(agents.filter(a => srcSet.has(a.id)).map(a => a.id)) : null;
+  const usageBook = act.agents || {};
+  const usageOf = id => {
+    const node = agents.find(a => a.id === id) || {};
+    return Math.max(Number((usageBook[id] || {}).count) || 0, Number(node.uses) || 0);
+  };
   const activeTeams = new Set();
   if (activeAgents) agents.forEach(a => { if (activeAgents.has(a.id)) activeTeams.add('team:' + (a.team || '')); });
   const cx = W / 2, cy = H / 2;
@@ -1885,14 +2377,17 @@ function drawNeuron(){
       ctx.fillText(String(n.label || '').replace(/_/g, ' ').slice(0, 15), p.x, p.y + 7);
     } else {
       const on = activeAgents && activeAgents.has(n.id);
+      const uses = usageOf(n.id);
+      const used = uses > 0;
       const dim = activeAgents && !on;
-      ctx.globalAlpha = on ? 1 : (dim ? 0.2 : 0.85);
-      if (on) {
-        ctx.fillStyle = 'rgba(45,226,255,.25)';
-        ctx.beginPath(); ctx.arc(p.x, p.y, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = on ? 1 : (dim ? (used ? 0.48 : 0.16) : (used ? 0.95 : 0.68));
+      if (used || on) {
+        const glowR = 6.5 + Math.min(9, Math.sqrt(uses) * 2);
+        ctx.fillStyle = on ? 'rgba(45,226,255,.28)' : 'rgba(155,140,255,.16)';
+        ctx.beginPath(); ctx.arc(p.x, p.y, glowR, 0, Math.PI * 2); ctx.fill();
       }
       ctx.fillStyle = n.color || '#2de2ff';
-      ctx.beginPath(); ctx.arc(p.x, p.y, on ? 4.5 : 2.4, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x, p.y, on ? 4.5 : (used ? 3.2 : 2.1), 0, Math.PI * 2); ctx.fill();
       if (on) {
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 1;
@@ -1901,21 +2396,26 @@ function drawNeuron(){
     }
     ctx.restore();
   });
+  cv._nodePos = pos;
+  cv._nodes = nodes;
   const meta = $('#neuron-meta');
-  if (meta) meta.textContent = ((activeAgents && activeAgents.size) ? activeAgents.size + ' agents used in last answer · ' : '') + agents.length + ' agents · ' + teams.length + ' teams · ' + models.length + ' providers';
+  if (meta) meta.textContent = ((activeAgents && activeAgents.size) ? activeAgents.size + ' lit · ' : '') + agents.length + ' agents · ' + teams.length + ' teams · ' + (act.runs ? act.runs + ' runs · ' : '') + Object.keys(usageBook).length + ' used';
   const lg = $('#neuron-legend');
   if (lg) {
     lg.innerHTML = teams.map(t => '<span class="pchip"><i class="dotc" style="background:' + esc(t.color || '#2de2ff') + '"></i>' + esc(t.label || '') + ' (' + (Number(t.count) || 0) + ')</span>').join('') +
       models.map(m => '<span class="pchip">' + esc(m.label || '') + (m.ready ? ' ✓' : ' —') + '</span>').join('');
   }
-  const act = $('#neuron-active');
-  if (act) {
+  const actEl = $('#neuron-active');
+  if (actEl) {
     if (activeAgents && activeAgents.size) {
       const picked = agents.filter(a => activeAgents.has(a.id)).map(a => a.label || a.id);
       const extra = picked.length > 8 ? ' +' + (picked.length - 8) + ' more' : '';
-      act.textContent = 'Lighting up ' + picked.length + ' agents used for the last answer: ' + picked.slice(0, 8).join(' · ') + extra;
+      const src = (neuronActive && neuronActive.size) ? 'the last answer' : ('the last ' + (lastRun.mode || 'Nova') + ' run via ' + (lastRun.model || 'Nova'));
+      actEl.textContent = 'Lighting up ' + picked.length + ' agents used for ' + src + ': ' + picked.slice(0, 8).join(' · ') + extra + '. Bigger halos = used more often. Click any node.    ';
+    } else if (act.updated) {
+      actEl.textContent = 'Recorded ' + (act.runs || 0) + ' runs and ' + (act.total_agents_used || 0) + ' agent calls. Click any node for real usage.';
     } else {
-      act.textContent = 'Ask Nova a question. The agents used for the answer light up on this map.';
+      actEl.textContent = 'Ask Nova a question. The agents actually used for the answer light up on this map. Click any node for details.';
     }
   }
 }
@@ -2003,19 +2503,34 @@ function renderAgents(team){
   }
   const list = [];
   teams.forEach(t => { if (!active || active === t.id) (Array.isArray(t.agents) ? t.agents : []).forEach(a => list.push({a: a, t: t})); });
+  const act = novaActivity();
+  const lastRun = act.last_run || {};
+  const lastIds = new Set(Array.isArray(lastRun.agents) ? lastRun.agents : []);
+  const nodes = (NV && NV.neuron && Array.isArray(NV.neuron.nodes)) ? NV.neuron.nodes : [];
+  agentView = {};
   const grid = $('#agent-grid');
   if (grid) {
-    grid.innerHTML = list.length ? list.map(x =>
-      '<div class="agent-card" style="border-left-color:' + esc(x.t.color || '#9b8cff') + '"><b>' + esc(x.a.title || x.a.id || '') + '</b><small>' + esc(x.t.name || '') + '</small><p>' + esc(x.a.focus || '') + '</p></div>'
-    ).join('') : '<div class="empty">No agents loaded yet. Refresh when the mainframe is connected.</div>';
+    grid.innerHTML = list.length ? list.map(x => {
+      const id = x.a.id || '';
+      agentView[id] = {a: x.a, t: x.t};
+      const book = (act.agents && act.agents[id]) || {};
+      const node = nodes.find(n => n.id === id) || {};
+      const uses = Math.max(Number(book.count) || 0, Number(node.uses) || 0);
+      const specialist = Math.max(Number(book.specialist) || 0, Number(node.specialist_runs) || 0);
+      const tags = [];
+      if (uses) tags.push('<span class="activity-tag' + (lastIds.has(id) ? ' hot' : '') + '">' + (lastIds.has(id) ? '● last run · ' : '') + uses + '× used</span>');
+      if (specialist) tags.push('<span class="activity-tag">' + specialist + ' specialist</span>');
+      if (!uses) tags.push('<span class="activity-tag" style="border-color:var(--line);color:var(--dim);background:transparent">ready · unused</span>');
+      return '<div class="agent-card" data-pop="agent" data-agent-id="' + esc(id) + '" role="button" tabindex="0" title="Open agent details" style="border-left-color:' + esc(x.t.color || '#9b8cff') + '"><b>' + esc(x.a.title || id || '') + '</b><small>' + esc(x.t.name || '') + '</small><p>' + esc(x.a.focus || '') + '</p><div class="a-use">' + tags.join('') + '</div></div>';
+    }).join('') : '<div class="empty">No agents loaded yet. Refresh when the mainframe is connected.</div>';
   }
   const sub = $('#agents-sub');
-  if (sub) sub.textContent = (Number(r.count) || 0) + ' lightweight agents in ' + teams.length + ' teams. Nova picks the matching ones for each task and merges their work.' + (active ? (' Showing: ' + active + '.') : '');
+  if (sub) sub.textContent = (Number(r.count) || 0) + ' agents in ' + teams.length + ' teams. Real usage is recorded each time Nova answers; lit agents worked in the last run.' + (lastRun.ts ? (' Last run: ' + ago(lastRun.ts) + ' · ' + (lastRun.agents || []).length + ' agents.') : '') + (active ? (' Showing: ' + active + '.') : '');
   const cnt = $('#agents-count');
   if (cnt) cnt.textContent = list.length + ' shown';
 }
 
-/* ---------- background neural cloud ---------- */
+/* ---------- background neural cloud (driven by real state) ---------- */
 function startBackground(){
   const bg = $('#bg');
   if (!bg) return;
@@ -2039,12 +2554,25 @@ function startBackground(){
   resize(); seed();
   window.addEventListener('resize', resize);
   let t = 0;
+  function stateInfo(){
+    const running = !!(S && S.status && S.status.running);
+    const neural = !!(B && B.neural && B.neural.active);
+    const samples = Number(B && B.neural && B.neural.samples) || 0;
+    const act = novaActivity();
+    const usage = (act.agents && typeof act.agents === 'object') ? act.agents : {};
+    const usedIds = Object.keys(usage);
+    const last = (act.last_run && Array.isArray(act.last_run.agents)) ? act.last_run.agents : [];
+    const failed = Number((B && B.validation && Array.isArray(B.validation.failed)) ? B.validation.failed.length : 0);
+    const strong = Number((B && B.validation && Array.isArray(B.validation.strong)) ? B.validation.strong.length : 0);
+    return {running: running, neural: neural, samples: samples, usedIds: usedIds, last: last, failed: failed, strong: strong};
+  }
   function frame(){
     if (document.hidden) { requestAnimationFrame(frame); return; }
     t += 0.0035;
+    const info = stateInfo();
     g.fillStyle = 'rgba(5,6,11,.30)';
     g.fillRect(0, 0, W, H);
-    const R = Math.min(W, H) * (0.26 + 0.025 * Math.sin(t * 2.4));
+    const R = Math.min(W, H) * (0.25 + (info.neural ? 0.028 : 0.014) * Math.sin(t * 2.4));
     const cx = W * 0.5, cy = H * 0.42, ca = Math.cos(t), sa = Math.sin(t);
     const pr = P.map(p => {
       const x = p[0], y = p[1], z = p[2];
@@ -2052,27 +2580,46 @@ function startBackground(){
       const s = 1 / (1.9 - Z * 0.5);
       return [cx + X * R * s * 1.7, cy + y * R * s * 1.7, s, Z];
     });
+    const linkCol = info.neural ? '245,194,107' : '124,92,255';
+    const linkBase = (info.neural ? 0.16 : 0.09) + Math.min(0.06, info.samples / 2000);
+    const hotLink = info.neural && info.usedIds.length > 0;
     for (let i = 0; i < pr.length; i++) {
       const a = pr[i];
       for (let j = i + 1; j < Math.min(i + 7, pr.length); j++) {
         const b = pr[j], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
         if (d < R * 0.30) {
-          g.strokeStyle = 'rgba(255,46,77,' + Math.max(0, 0.16 - d / R * 0.4).toFixed(3) + ')';
+          let alpha = Math.max(0, linkBase - d / R * 0.36);
+          let col = linkCol;
+          if (hotLink && i < info.last.length * 2) { alpha += 0.12; col = '45,226,255'; }
+          g.strokeStyle = 'rgba(' + col + ',' + alpha.toFixed(3) + ')';
           g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
         }
       }
     }
     pr.forEach((p, i) => {
-      g.fillStyle = i % 11 === 0 ? 'rgba(255,46,77,.55)' : (i % 5 === 0 ? 'rgba(245,194,107,.45)' : 'rgba(45,226,255,.34)');
+      let fill = 'rgba(45,226,255,.30)';
+      let rr = 1.0 + p[2] * 1.2;
+      if (i < info.last.length) { fill = 'rgba(45,226,255,.78)'; rr += 0.7; }
+      else if (i < info.last.length + info.usedIds.length) { fill = 'rgba(155,140,255,.62)'; rr += 0.3; }
+      else if (info.failed && i % 17 === 0) fill = 'rgba(255,46,77,.58)';
+      else if (info.strong && i % 13 === 0) fill = 'rgba(46,230,168,.55)';
+      else if (i % 5 === 0) fill = 'rgba(245,194,107,.40)';
+      g.fillStyle = fill;
       g.beginPath();
-      g.arc(p[0], p[1], 1.1 + p[2] * 1.3, 0, Math.PI * 2);
+      g.arc(p[0], p[1], rr, 0, Math.PI * 2);
       g.fill();
     });
-    const gr = g.createRadialGradient(cx, cy, 0, cx, cy, R * 0.55);
-    gr.addColorStop(0, 'rgba(255,46,77,.10)');
-    gr.addColorStop(1, 'rgba(255,46,77,0)');
+    const coreCol = info.running ? '45,226,255' : (info.neural ? '245,194,107' : '124,92,255');
+    const gr = g.createRadialGradient(cx, cy, 0, cx, cy, R * 0.60);
+    gr.addColorStop(0, 'rgba(' + coreCol + ',' + (info.running ? 0.16 : 0.10) + ')');
+    gr.addColorStop(1, 'rgba(' + coreCol + ',0)');
     g.fillStyle = gr;
     g.fillRect(cx - R, cy - R, R * 2, R * 2);
+    if (info.neural) {
+      g.strokeStyle = 'rgba(245,194,107,.14)';
+      g.lineWidth = 1;
+      g.beginPath(); g.arc(cx, cy, R * (0.94 + 0.05 * Math.sin(t * 3.1)), 0, Math.PI * 2); g.stroke();
+    }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
@@ -2084,24 +2631,11 @@ function tickClock(){
   if (el) el.textContent = new Date().toISOString().slice(11, 19) + ' UTC';
 }
 function initNav(){
-  const links = $$('nav.nav a').filter(a => (a.getAttribute('href') || '').startsWith('#'));
-  links.forEach(a => a.addEventListener('click', () => {
-    links.forEach(x => x.classList.remove('active'));
-    a.classList.add('active');
+  appPage = applyPage();
+  $$('nav.nav a[data-page]').forEach(a => a.addEventListener('click', e => {
+    // Real page URLs: let normal navigation load /mf/<page>.
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
   }));
-  if ('IntersectionObserver' in window) {
-    const map = {};
-    links.forEach(a => { const id = (a.getAttribute('href') || '').replace('#', ''); if (id) map[id] = a; });
-    const obs = new IntersectionObserver(entries => {
-      entries.forEach(en => {
-        if (en.isIntersecting && map[en.target.id]) {
-          links.forEach(x => x.classList.remove('active'));
-          map[en.target.id].classList.add('active');
-        }
-      });
-    }, {rootMargin: '-30% 0px -60% 0px'});
-    Object.keys(map).forEach(id => { const el = document.getElementById(id); if (el) obs.observe(el); });
-  }
 }
 
 /* ---------- desk swarm job ---------- */
@@ -2187,6 +2721,43 @@ function bind(){
       dr.textContent = old;
     }
   });
+  const pc = $('#pop-close'); if (pc) pc.addEventListener('click', closePopout);
+  document.addEventListener('click', e => {
+    const t = e.target;
+    const closer = t && t.closest ? t.closest('[data-pop-close], #pop-close') : null;
+    if (closer) { closePopout(); return; }
+    const pop = t && t.closest ? t.closest('[data-pop]') : null;
+    if (pop) {
+      const kind = pop.getAttribute('data-pop');
+      if (kind === 'agent') popAgent(pop.getAttribute('data-agent-id'));
+      else if (kind === 'market') popMarket(pop.getAttribute('data-symbol'));
+      else if (kind === 'strategy') popStrategy(pop.getAttribute('data-idx'));
+      return;
+    }
+    if (popoutOpen && t && t.closest && !t.closest('.pop-card')) closePopout();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && popoutOpen) { closePopout(); return; }
+    if (e.key === 'Enter' || e.key === ' ') {
+      const pop = e.target && e.target.closest ? e.target.closest('[data-pop]') : null;
+      if (pop) { e.preventDefault(); pop.click(); }
+    }
+  });
+  const nc = $('#neuron-canvas');
+  if (nc) nc.addEventListener('click', e => {
+    const pos = nc._nodePos, nodes = nc._nodes;
+    if (!pos || !nodes || !nodes.length) return;
+    const rect = nc.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    let best = null, bd = 1e9;
+    nodes.forEach(n => {
+      const p = pos[n.id];
+      if (!p) return;
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d < bd) { bd = d; best = n; }
+    });
+    if (best && bd <= 26) popNeuronNode(best);
+  });
   const lu = $('#local-url'); if (lu) lu.addEventListener('input', () => { lu.dataset.touched = '1'; });
   const lm = $('#local-model'); if (lm) lm.addEventListener('input', () => { lm.dataset.touched = '1'; });
   const cs = $('#chat-send'); if (cs) cs.addEventListener('click', sendChat);
@@ -2263,14 +2834,16 @@ function bind(){
       novaAsk(v, 'auto');
     }
   });
-  window.addEventListener('resize', () => { drawEquity(); drawNeuron(); });
+  window.addEventListener('resize', () => { drawEquity(); drawNeuron(); drawNeural3D(performance.now()); });
   window.addEventListener('beforeunload', () => { if (pollTimer) clearInterval(pollTimer); if (deskJobTimer) clearInterval(deskJobTimer); });
 }
 
 async function boot(){
+  appPage = applyPage();
   bind();
   startBackground();
   initNav();
+  startNeuralAnimation();
   tickClock();
   setInterval(tickClock, 1000);
   addMsg('Nova Prime online. I can see your book, risk rails, brain stats, AI providers, the Quant Desk and the latest research. Ask me anything.', 'a');

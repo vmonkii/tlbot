@@ -766,7 +766,7 @@ class UserTradingEngine:
         risk_percent = min_risk + ((max_risk - min_risk) * quality)
         # Learned risk scaling per strategy/session (0.4x-1.5x), capped by the
         # user's own max risk % and floored at 0.25%.
-        self._last_risk_mult = self._brain_risk_multiplier()
+        self._last_risk_mult = self._brain_risk_multiplier(signal)
         risk_percent = max(0.25, min(max_risk, risk_percent * self._last_risk_mult))
 
         self._last_signal_quality = quality
@@ -1260,6 +1260,14 @@ class UserTradingEngine:
             ok, why = self._brain.entry_allowed(self._user_id, strategy.symbol, strategy.strategy_mode, hour)
             if not ok:
                 return False, why
+            vfn = getattr(self._brain, "validation_block", None)
+            if callable(vfn):
+                vblock, vwhy = vfn(
+                    self._user_id, strategy.symbol, strategy.strategy_mode,
+                    int(strategy.timeframe_seconds),
+                )
+                if vblock:
+                    return False, vwhy
             gate_x = float(self._brain_settings().get("fee_gate_x", 1.5) or 0.0)
             if gate_x > 0:
                 sl_price, tp_price = self._compute_entry_bracket(
@@ -1280,7 +1288,7 @@ class UserTradingEngine:
             return False, "Could not validate learning or fee gate."
         return True, ""
 
-    def _brain_risk_multiplier(self) -> float:
+    def _brain_risk_multiplier(self, signal: StrategySignal | None = None) -> float:
         if self._brain is None:
             return 1.0
         try:
@@ -1291,6 +1299,8 @@ class UserTradingEngine:
                 strategy.strategy_mode,
                 int(strategy.timeframe_seconds),
                 datetime.now(timezone.utc).hour,
+                quality=float(getattr(signal, "quality_score", 0.0) or 0.0) if signal is not None else None,
+                side=int(getattr(signal, "entry_signal", 0) or 0) if signal is not None else None,
             )
             return float(mult)
         except Exception:  # noqa: BLE001

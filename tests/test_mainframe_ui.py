@@ -131,6 +131,23 @@ def test_logout(client):
     assert client.get("/mf/api/state").status_code == 401
 
 
+def test_route_pages_and_learning_payloads(client):
+    html = client.get("/mf").get_data(as_text=True)
+    for page in ("nova", "overview", "markets", "strategies", "models", "brain", "risk", "agents", "freebuff", "chat"):
+        r = client.get("/mf/" + page)
+        assert r.status_code == 200, page
+    assert client.get("/mf/desk").status_code == 200
+    assert client.get("/mf/not-a-page").status_code == 404
+    for needle in ('id="popout"', 'id="neural-canvas"', 'id="refinement-body"', 'id="validation-body"',
+                   'href="/mf/brain"', 'href="/mf/models"', 'data-pop="agent"'):
+        assert needle in html, needle
+    login(client)
+    brain = client.get("/mf/api/brain").get_json()
+    assert "refinement" in brain and "validation" in brain and "validation_cycle" in brain
+    nova = client.get("/mf/api/nova").get_json()
+    assert "activity" in nova and "nodes" in nova.get("neuron", {})
+
+
 def test_register_handlers_on_real_telegram_app():
     """The /web handlers must register on python-telegram-bot without errors."""
     from telegram.ext import Application, CallbackQueryHandler, CommandHandler

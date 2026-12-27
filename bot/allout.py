@@ -2080,8 +2080,18 @@ class AllOutScanner:
                     trail = float(s.trail_distance)
                     act = max(0.0, float(getattr(s, 'trail_activation', 0.0) or 0.0))
                     lock = max(0.0, float(getattr(s, 'trail_lock_in', 0.0) or 0.0))
-            score, mult, reason = self.brain.paper_rank(self.uid, symbol, mode, tf, time.gmtime(now).tm_hour,
-                                                        'real' if self.plan.real else True)
+            score, mult, reason = self.brain.paper_rank(
+                self.uid, symbol, mode, tf, time.gmtime(now).tm_hour,
+                'real' if self.plan.real else True,
+                quality=float(getattr(s, 'quality_score', 0.0) or 0.0),
+                side=int(s.entry_signal or 0),
+            )
+            if score is None and str(reason or '').startswith('live backtest:'):
+                # Current-price replay has enough trades and this setup failed:
+                # skip it instead of taking a known-losing edge.
+                blocked += 1
+                self.skip = reason
+                continue
             if score is None:  # learned stats never block a trade; rank it last
                 score, mult = -1.0, 0.5
             risk_pct = min(base.max_risk_percent, base.min_risk_percent * mult)

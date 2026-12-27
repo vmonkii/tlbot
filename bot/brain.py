@@ -123,6 +123,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "defaults_version": ALLOUT_DEFAULTS_VERSION,
     },
     "last_advice_hash": "",
+    "refinement_seen": "",
     "daily": {
         "on": True,                # daily self-review: re-weights pairs / sessions / setups / weekdays
         "plan": {},                # today's weights {"w": {key: weight}, ...}
@@ -385,13 +386,102 @@ class Brain:
             return 0.5
 
     def neural_state(self, user_id: int) -> dict[str, Any]:
-        """Shape for the Mainframe neural panel: samples, accuracy, loss, weights norm, recent predictions."""
+        """Shape for the Mainframe neural panel: samples, accuracy, loss, skill, real trace."""
         try:
             return self._neural.state(user_id)
         except Exception:  # noqa: BLE001
             return {"enabled": False, "samples": 0, "accuracy": 0.0, "loss": 0.0,
                     "input_dim": 0, "hidden_dim": 0, "weights_norm": 0.0, "updated": 0.0,
-                    "ready": False, "recent": []}
+                    "ready": False, "active": False, "trusted": False, "min_samples": neural.MIN_SAMPLES_FOR_SCORE,
+                    "samples_until_active": neural.MIN_SAMPLES_FOR_SCORE, "confidence": 0.0,
+                    "eval": {"n": 0, "skill": 0.0, "accuracy": 0.0, "brier": 0.0, "enough": False},
+                    "recent": [], "last_trace": {}}
+
+    def neural_explain(self, user_id: int, features: dict[str, Any]) -> dict[str, Any]:
+        """Prediction plus real hidden-neuron trace for a setup. Never raises."""
+        try:
+            return self._neural.explain(user_id, features or {})
+        except Exception:  # noqa: BLE001
+            return {"p": 0.5, "active": False, "trace": {}}
+
+    def neural_adjustment(self, user_id: int, symbol: str, mode: str, tf: int, hour: int, *,
+                          quality: float | None = None, side: int | None = None,
+                          opened_at: float | None = None) -> dict[str, Any]:
+        """Real neural output for one setup, gated by samples + recent skill.
+
+        Returns a small score tilt (-0.25..0.25) and risk multiplier (0.85..1.15).
+        It is neutral (0 / 1.0) until the net has 30+ samples and its recent
+        out-of-sample predictions beat the base-rate guess.
+        """
+        neutral = {"active": False, "p": 0.5, "edge": 0.0, "score": 0.0, "mult": 1.0,
+                   "samples": 0, "skill": 0.0, "reason": "warming up", "trace": {}}
+        try:
+            if not self._settings_cached(user_id).get("adapt", True):
+                return {**neutral, "reason": "adapt off"}
+            st = self._neural.state(user_id)
+            samples = int(st.get("samples", 0))
+            skill = float(((st.get("eval") or {}).get("skill")) or 0.0)
+            if not st.get("active"):
+                why = (f"warming up {samples}/{neural.MIN_SAMPLES_FOR_SCORE}" if samples < neural.MIN_SAMPLES_FOR_SCORE
+                       else "recent predictions have no skill yet")
+                return {**neutral, "samples": samples, "skill": skill, "reason": why}
+            ts = float(opened_at or time.time())
+            feat = neural.features_for_setup(
+                mode=mode, symbol=symbol, tf=int(tf or 0), hour=int(hour or 0),
+                dow=time.gmtime(ts).tm_wday, side=side, quality=quality,
+            )
+            ex = self._neural.explain(user_id, feat)
+            if not ex.get("active"):
+                return {**neutral, "samples": samples, "skill": skill, "reason": "no recent skill"}
+            p = float(ex.get("p", 0.5))
+            edge = max(-1.0, min(1.0, (p - 0.5) * 2.0))
+            return {
+                "active": True, "p": round(p, 4), "edge": round(edge, 4),
+                "score": round(0.25 * edge, 4),
+                "mult": round(max(0.85, min(1.15, 1.0 + 0.15 * edge)), 4),
+                "samples": samples, "skill": round(skill, 4),
+                "reason": f"neural {p * 100:.0f}% win prob (n={samples}, skill {skill:+.2f})",
+                "trace": ex.get("trace") or {},
+            }
+        except Exception:  # noqa: BLE001 - learning must never break a trade
+            return neutral
+
+    def _validation_cell(self, user_id: int, symbol: str, mode: str, tf: int) -> dict[str, Any] | None:
+        """Latest background backtest cell for this setup+market, if any."""
+        try:
+            from bot import live_validation
+            return live_validation.lookup(user_id, symbol, mode, tf)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _validation_adjustment(self, user_id: int, symbol: str, mode: str, tf: int) -> tuple[float, str, bool]:
+        """(risk multiplier, reason, block). Conservative: needs real replay trades."""
+        cell = self._validation_cell(user_id, symbol, mode, tf)
+        if not cell:
+            return 1.0, "", False
+        n = int(cell.get("n") or 0)
+        status = str(cell.get("status") or "")
+        exp_r = float(cell.get("exp_r") or 0.0)
+        recent = float(cell.get("recent_exp_r") or 0.0)
+        if n < 20:
+            return 1.0, "", False
+        if status == "fail" and exp_r < -0.10 and recent < 0.0:
+            return 0.0, f"live backtest: {mode} on {symbol} failed recent data ({exp_r:+.2f}R over {n} trades)", True
+        if status == "weak":
+            return 0.8, f"live backtest weak {exp_r:+.2f}R", False
+        if status == "strong" and exp_r > 0.05:
+            return 1.08, f"live backtest strong {exp_r:+.2f}R", False
+        return 1.0, "", False
+
+    def validation_block(self, user_id: int, symbol: str, mode: str, tf: int) -> tuple[bool, str]:
+        """True when recent background replay says this setup is failing on this market."""
+        try:
+            if not self._settings_cached(user_id).get("adapt", True):
+                return False, ""
+            _mult, why, block = self._validation_adjustment(user_id, symbol, mode, tf)
+            return bool(block), why
+        except Exception:  # noqa: BLE001 - learning must never break trading
+            return False, ""
 
     def neural_reset(self, user_id: int) -> None:
         try:
@@ -472,7 +562,8 @@ class Brain:
         return float(row[0]), float(row[1]), int(row[2]), float(row[3])
 
     def paper_rank(self, user_id: int, symbol: str, mode: str, tf: int,
-                   hour: int, scan: bool | str = True) -> tuple[float | None, float, str]:
+                   hour: int, scan: bool | str = True, quality: float | None = None,
+                   side: int | None = None) -> tuple[float | None, float, str]:
         """Rank only this scanner's net fills (simulated, or "real" account fills), using neutral priors."""
         if not self._settings_cached(user_id).get("adapt", True):
             return 0.0, 1.0, "adapt off"
@@ -498,7 +589,20 @@ class Brain:
         if dmult <= 0:
             return None, 0.0, dwhy
         mult *= dmult
-        return mean + explore + 0.1 * (dmult - 1.0), max(0.35, min(1.5, mult)), ""
+        # Live background backtest on current price data: weak edges lose size,
+        # failed edges are skipped; strong verified edges get a small boost.
+        vmult, vwhy, vblock = self._validation_adjustment(user_id, symbol, mode, tf)
+        if vblock:
+            return None, 0.0, vwhy
+        if vmult != 1.0:
+            mult *= vmult
+        # The neural net only acts after 30+ trades and recent real skill.
+        n_adj = self.neural_adjustment(user_id, symbol, mode, tf, hour, quality=quality, side=side)
+        score = mean + explore + 0.1 * (dmult - 1.0) + float(n_adj.get("score") or 0.0)
+        mult *= float(n_adj.get("mult") or 1.0)
+        reasons = [x for x in (vwhy if vmult != 1.0 else "",
+                               n_adj.get("reason", "") if n_adj.get("active") else "") if x]
+        return score, max(0.35, min(1.5, mult)), "; ".join(reasons)
 
     def arm_score(self, user_id: int, symbol: str, mode: str, tf: int) -> float:
         """Expected net R for an arm: arm data if present, else mode+symbol, else the prior."""
@@ -511,7 +615,9 @@ class Brain:
             return shrunk_r(st, mode)
         return prior_r(mode)
 
-    def risk_multiplier(self, user_id: int, symbol: str, mode: str, tf: int, hour: int) -> tuple[float, str]:
+    def risk_multiplier(self, user_id: int, symbol: str, mode: str, tf: int, hour: int, *,
+                        quality: float | None = None, side: int | None = None,
+                        opened_at: float | None = None) -> tuple[float, str]:
         """(multiplier, reason). 1.0 until there is enough data."""
         s = self._settings_cached(user_id)
         if not s.get("adapt", True):
@@ -529,7 +635,17 @@ class Brain:
         if ss and ss["n"] >= MIN_SESSION_TRADES_SCALE:
             m_sess = max(0.6, min(1.3, 1.0 + 1.5 * ss["exp_r"]))
             why.append(f"session {m_sess:.2f}x")
-        return max(0.4, min(1.5, m_arm * m_sess)), ", ".join(why) or "learning"
+        vmult, vwhy, _vblock = self._validation_adjustment(user_id, symbol, mode, tf)
+        if vmult != 1.0:
+            why.append(vwhy)
+            if vmult <= 0:
+                vmult = 0.5
+        n_adj = self.neural_adjustment(user_id, symbol, mode, tf, hour, quality=quality,
+                                        side=side, opened_at=opened_at)
+        nmult = float(n_adj.get("mult") or 1.0)
+        if n_adj.get("active") and nmult != 1.0:
+            why.append(f"neural {float(n_adj.get('p', 0.5)) * 100:.0f}%")
+        return max(0.4, min(1.5, m_arm * m_sess * max(0.5, vmult) * nmult)), ", ".join(why) or "learning"
 
     def entry_allowed(self, user_id: int, symbol: str, mode: str, hour: int) -> tuple[bool, str]:
         s = self._settings_cached(user_id)
@@ -967,6 +1083,111 @@ class Brain:
             out.append({"block": blk, "label": f"{blk * SESSION_HOURS:02d}-{blk * SESSION_HOURS + SESSION_HOURS:02d} UTC",
                         "verdict": verdict, **st})
         return out
+
+    def refinement_report(self, user_id: int) -> dict[str, Any]:
+        """Plain-language view of what works, what needs help and what is still learning.
+
+        Nothing is judged from a handful of trades: arms need 20 closed trades
+        before they can be labelled working/needs help; 8-19 are watched, under
+        8 are collecting data. Sessions follow the same sample rules.
+        """
+        try:
+            s = self.settings(user_id)
+            g = self._grouped(user_id)
+            ns = self.neural_state(user_id)
+            rows = []
+            for (mode, sym, tf), st in g["arm"].items():
+                n = int(st.get("n") or 0)
+                if n <= 0:
+                    continue
+                exp_r = float(st.get("exp_r") or 0.0)
+                lcb = st.get("exp_lcb")
+                recent = float(st.get("recent_exp") or 0.0)
+                if n < 8:
+                    status = "collecting"
+                elif n < MIN_ARM_TRADES_FOR_SCALE:
+                    status = "watching" if exp_r > -0.10 else "refine"
+                elif exp_r >= 0.05:
+                    status = "working"
+                elif exp_r <= -0.15 or (lcb is not None and float(lcb) < 0 and recent < 0):
+                    status = "needs_help"
+                else:
+                    status = "refine"
+                rows.append({"mode": mode, "symbol": sym, "tf": int(tf or 0), "n": n,
+                             "exp_r": round(exp_r, 3), "recent_exp_r": round(recent, 3),
+                             "win_rate": round(float(st.get("wr") or 0.0), 3),
+                             "profit_factor": st.get("pf"), "status": status})
+            rows.sort(key=lambda x: (x["status"] != "needs_help", -abs(x["exp_r"]), -x["n"]))
+            sessions = []
+            for x in self.session_report(user_id):
+                sessions.append({"label": x.get("label"), "n": int(x.get("n") or 0),
+                                 "exp_r": round(float(x.get("exp_r") or 0.0), 3),
+                                 "verdict": x.get("verdict")})
+            try:
+                from bot import live_validation
+                val = live_validation.summary(user_id)
+            except Exception:  # noqa: BLE001
+                val = {"available": False, "cells": 0, "failed": [], "weak": [], "strong": [], "updated": 0.0}
+            thinking = []
+            if not ns.get("active"):
+                if int(ns.get("samples") or 0) < int(ns.get("min_samples") or neural.MIN_SAMPLES_FOR_SCORE):
+                    thinking.append(f"Neural net: {int(ns.get('samples') or 0)}/{int(ns.get('min_samples') or neural.MIN_SAMPLES_FOR_SCORE)} closed trades. Still neutral.")
+                else:
+                    thinking.append("Neural net: enough samples, waiting for recent predictions to beat the base rate.")
+            else:
+                thinking.append(f"Neural net active: {int(ns.get('samples') or 0)} samples, recent skill {float((ns.get('eval') or {}).get('skill') or 0):+.2f}.")
+            if int(g.get("rows") or 0) < 8:
+                thinking.append(f"Brain: collecting trades ({int(g.get('rows') or 0)}/8) before changing any setup.")
+            return {
+                "generated_at": time.time(),
+                "trades": int(g.get("rows") or 0),
+                "thresholds": {"watch": 8, "judge": MIN_ARM_TRADES_FOR_SCALE, "session_skip": MIN_SESSION_TRADES},
+                "working": [x for x in rows if x["status"] == "working"][:8],
+                "needs_help": [x for x in rows if x["status"] == "needs_help"][:8],
+                "refine": [x for x in rows if x["status"] == "refine"][:8],
+                "watching": [x for x in rows if x["status"] in ("watching", "collecting")][:8],
+                "sessions": sessions,
+                "neural": {"active": bool(ns.get("active")), "samples": int(ns.get("samples") or 0),
+                            "min_samples": int(ns.get("min_samples") or neural.MIN_SAMPLES_FOR_SCORE),
+                            "samples_until_active": int(ns.get("samples_until_active") or 0),
+                            "skill": float((ns.get("eval") or {}).get("skill") or 0.0)},
+                "validation": val,
+                "thinking": thinking,
+                "daily": (s.get("daily") or {}).get("last_report") or "",
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"generated_at": time.time(), "trades": 0, "working": [], "needs_help": [],
+                    "refine": [], "watching": [], "sessions": [], "validation": {"available": False},
+                    "neural": {}, "thinking": [], "daily": "", "error": str(exc)[:120]}
+
+    def log_refinement(self, user_id: int) -> str | None:
+        """Write one decision when the refinement picture changes. Returns the logged line."""
+        rep = self.refinement_report(user_id)
+        def _keys(items: list[dict[str, Any]]) -> list[str]:
+            return [f"{x.get('symbol') or ''}|{x.get('mode') or ''}|{x.get('tf') or ''}|{x.get('status') or ''}" for x in items]
+        failed = [f"{x.get('symbol')}|{x.get('mode')}|{x.get('tf')}" for x in (rep.get("validation") or {}).get("failed", [])]
+        digest = json.dumps({"help": _keys(rep.get("needs_help", [])), "work": _keys(rep.get("working", [])),
+                             "refine": _keys(rep.get("refine", [])), "failed": sorted(failed),
+                             "neural": bool((rep.get("neural") or {}).get("active"))}, sort_keys=True)
+        s = self.settings(user_id)
+        if digest == s.get("refinement_seen"):
+            return None
+        bits = []
+        if rep.get("needs_help"):
+            x = rep["needs_help"][0]
+            bits.append(f"needs help: {x['symbol']} {x['mode']} {x['exp_r']:+.2f}R n={x['n']}")
+        if rep.get("working"):
+            x = rep["working"][0]
+            bits.append(f"working: {x['symbol']} {x['mode']} {x['exp_r']:+.2f}R n={x['n']}")
+        if rep.get("refine"):
+            x = rep["refine"][0]
+            bits.append(f"refine: {x['symbol']} {x['mode']} {x['exp_r']:+.2f}R n={x['n']}")
+        if failed:
+            bits.append(f"live backtest failed: {', '.join(failed[:3])}")
+        line = " | ".join(bits) or "no setup has enough evidence to judge yet"
+        self.update_settings(user_id, {"refinement_seen": digest})
+        self.log_decision(user_id, "refinement", line)
+        return line
 
     def export_user(self, user_id: int) -> dict[str, Any]:
         s = self.settings(user_id)

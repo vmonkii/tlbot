@@ -33,6 +33,8 @@ BACKUP_FILES: tuple[str, ...] = (
     "brain.db",
     "brain.json",
     "neural_weights.json",
+    "live_backtest.json",
+    "nova_activity.json",
     "mainframe.json",
     "ronin_memory.json",
     "ronin_chat_log.json",

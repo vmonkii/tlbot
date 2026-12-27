@@ -1,0 +1,135 @@
+"""Brain learning loop: neural gate, background replay validation and Nova agent activity."""
+from __future__ import annotations
+
+import os
+import random
+import time
+from types import SimpleNamespace
+
+import pytest
+
+
+def _bars(n=600, tf=300):
+    random.seed(2)
+    out, px, t = [], 100.0, 1_700_000_000
+    for i in range(n):
+        px *= 1 + (0.0004 if i % 2 else -0.0002) + random.uniform(-0.001, 0.001)
+        o = px
+        c = o * (1 + random.uniform(-0.001, 0.001))
+        out.append((t + i * tf, o, max(o, c) * 1.0015, min(o, c) * 0.9985, c))
+    return out
+
+
+class _Store:
+    def __init__(self, cfg, db_path):
+        self.cfg = cfg
+        self._db_path = db_path
+
+    def get_user_config(self, uid):
+        return self.cfg
+
+
+def _store(tmp_path, mode="rapid_rsi2_scalp"):
+    from bot.models import StrategySettings
+
+    cfg = SimpleNamespace(strategy=StrategySettings(symbol="BTCUSD", strategy_mode=mode, timeframe_seconds=300))
+    return _Store(cfg, str(tmp_path / "bot.db"))
+
+
+def test_neural_waits_for_30_samples_then_acts_only_with_skill(tmp_path):
+    from bot import neural
+    from bot.brain import Brain
+
+    brain = Brain(tmp_path / "brain.db")
+    feat = neural.features_for_setup(mode="alpha", symbol="AAA", tf=60, hour=8, dow=1, side=1, quality=0.8)
+    for i in range(29):
+        brain.neural_learn(7, feat, i % 2 == 0)
+    st = brain.neural_state(7)
+    assert st["samples"] == 29 and st["samples_until_active"] == 1
+    assert brain.neural_score(7, feat) == 0.5
+    assert st["active"] is False and st["confidence"] == 0.0
+    assert brain.neural_adjustment(7, "AAA", "alpha", 60, 8, quality=0.8, side=1)["active"] is False
+
+    for i in range(31):
+        brain.neural_learn(7, feat, i % 2 == 0)
+    st = brain.neural_state(7)
+    assert st["samples"] == 60 and st["active"] is True
+    assert st["eval"]["enough"] is True and st["eval"]["skill"] > 0
+    assert st["confidence"] > 0.35
+    trace = st["last_trace"]
+    assert trace and trace["inputs"] and trace["inputs"][0]["weights"]
+    names = {x["name"] for x in trace["inputs"]}
+    assert {"mode", "symbol", "hour", "side", "quality"} <= names
+    adj = brain.neural_adjustment(7, "AAA", "alpha", 60, 8, quality=0.8, side=1)
+    assert adj["active"] is True and adj["samples"] == 60 and adj["trace"]
+
+
+def test_live_validation_replays_real_modes_and_brain_uses_it(tmp_path, monkeypatch):
+    from bot import live_validation as lv
+    from bot.brain import Brain
+
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
+    store = _store(tmp_path)
+    res = lv.run_once(7, store=store, fetch_fn=lambda s, tf, lim: _bars(), max_groups=1)
+    assert res["ok"] is True and res["ran"], res
+    assert res["ran"][0]["symbol"] == "BTCUSD" and res["ran"][0]["tf"] == 300
+    cell = lv.lookup(7, "BTCUSD", "rapid_rsi2_scalp", 300)
+    assert cell is not None and cell["n"] >= 0
+    summ = lv.summary(7)
+    assert summ["available"] and summ["checked_today"] >= 1 and summ["trades"] > 0
+
+    brain = Brain.for_store(store)
+    data = lv._load()
+    cells = data["users"]["7"]["cells"]
+    now = time.time()
+    cells[lv.cell_key("BTCUSD", "orb_retest_5m", 300)] = {
+        "symbol": "BTCUSD", "mode": "orb_retest_5m", "tf": 300, "n": 30,
+        "exp_r": -0.40, "recent_exp_r": -0.30, "status": "fail", "checked_at": now}
+    cells[lv.cell_key("BTCUSD", "ifvg_inversion", 300)] = {
+        "symbol": "BTCUSD", "mode": "ifvg_inversion", "tf": 300, "n": 30,
+        "exp_r": 0.20, "recent_exp_r": 0.10, "status": "strong", "checked_at": now}
+    cells[lv.cell_key("BTCUSD", "rapid_zscore_scalp", 300)] = {
+        "symbol": "BTCUSD", "mode": "rapid_zscore_scalp", "tf": 300, "n": 19,
+        "exp_r": -0.30, "recent_exp_r": -0.30, "status": "weak", "checked_at": now}
+    lv._save(data)
+
+    blocked, why = brain.validation_block(7, "BTCUSD", "orb_retest_5m", 300)
+    assert blocked is True and why.startswith("live backtest:")
+    score, mult, reason = brain.paper_rank(7, "BTCUSD", "orb_retest_5m", 300, 12, True, quality=0.8, side=1)
+    assert score is None and mult == 0.0 and "live backtest:" in reason
+    score, mult, reason = brain.paper_rank(7, "BTCUSD", "rapid_zscore_scalp", 300, 12, True, quality=0.8, side=1)
+    # under 20 replay trades: still neutral (base explore size), never blocked
+    assert score is not None and mult == 0.5 and "live backtest" not in reason
+    score, mult, reason = brain.paper_rank(7, "BTCUSD", "ifvg_inversion", 300, 12, True, quality=0.8, side=1)
+    assert score is not None and mult == pytest.approx(0.54) and "live backtest strong" in reason
+    assert brain.risk_multiplier(7, "BTCUSD", "ifvg_inversion", 300, 12, quality=0.8, side=1)[0] == pytest.approx(1.08)
+    assert brain.risk_multiplier(7, "BTCUSD", "orb_retest_5m", 300, 12, quality=0.8, side=1)[0] <= 0.5
+    rep = brain.refinement_report(7)
+    assert rep["validation"]["available"] is True
+    assert any(c["mode"] == "orb_retest_5m" for c in rep["validation"]["failed"])
+    assert brain.decisions(7, 5)
+
+
+def test_freebuff_answer_uses_real_agents_and_records_activity(tmp_path, monkeypatch):
+    from bot import freebuff_tasks, nova
+
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
+    monkeypatch.setattr(freebuff_tasks, "chat_available", lambda: True)
+    monkeypatch.setattr(freebuff_tasks, "ask_readonly", lambda q, **kw: ("Freebuff answer as Nova", "done"))
+    monkeypatch.setattr(nova, "_live_llm_providers", lambda: [])
+    res = nova.ask("Review my risk and the latest crypto news", "auto", uid=7)
+    assert res["mode"] == "freebuff" and res["ok"] is True
+    assert res["count"] == len(res["agents"]) >= 3
+    assert "nova_core" in res["agents"] and "risk_manager" in res["agents"]
+    assert res["stages"] and any(s["team"] == "risk" for s in res["stages"])
+    act = nova.activity_payload(7)
+    assert act["runs"] == 1 and act["last_run"]["mode"] == "freebuff"
+    assert act["agents"]["risk_manager"]["count"] >= 1
+    safe = set(res["agents"])
+    assert safe == set(act["last_run"]["agents"])
+    nm = nova.neuron_map({"uid": 7})
+    lit = {n["id"] for n in nm["nodes"] if n.get("active")}
+    assert safe <= lit
+    assert any(int(n.get("uses") or 0) >= 1 for n in nm["nodes"] if n["id"] == "risk_manager")
+    pp = nova.panel_payload(uid=7)
+    assert pp["activity"]["runs"] == 1 and pp["neuron"]["nodes"]

@@ -35,6 +35,8 @@ data/persona.txt
 data/copy_state.json
 data/vest_selectors.json
 data/mainframe_preview.png
+data/live_backtest.json
+data/nova_activity.json
 
 # personal chat exports / local database files (never commit)
 *.db

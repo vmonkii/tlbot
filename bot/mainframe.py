@@ -350,7 +350,8 @@ def market_payload() -> dict[str, Any]:
 def brain_payload(uid: Any = None) -> dict[str, Any]:
     uid = _uid() if uid is None else uid
     out: dict[str, Any] = {"uid": uid, "neural": None, "leaders": [], "sessions": [], "decisions": [],
-                           "today": None, "lessons": cfg().get("lessons", [])[-10:]}
+                           "today": None, "lessons": cfg().get("lessons", [])[-10:],
+                           "refinement": None, "validation": None, "validation_cycle": {}}
     if uid is None:
         return out
     try:
@@ -386,8 +387,19 @@ def brain_payload(uid: Any = None) -> dict[str, Any]:
             out["today"] = brain.today_summary(uid)
         except Exception:
             pass
+        try:
+            rr = getattr(brain, "refinement_report", None)
+            out["refinement"] = rr(uid) if callable(rr) else None
+        except Exception as exc:  # noqa: BLE001
+            out["refinement_error"] = str(exc)[:120]
     except Exception as exc:  # noqa: BLE001
         out["error"] = str(exc)[:160]
+    try:
+        from bot import live_validation
+        out["validation"] = live_validation.summary(uid)
+        out["validation_cycle"] = live_validation.last_cycle()
+    except Exception as exc:  # noqa: BLE001
+        out["validation_error"] = str(exc)[:120]
     return out
 
 
@@ -705,8 +717,19 @@ def state() -> dict:
             out["neural"] = ns(uid) if callable(ns) else None
         except Exception:
             out["neural"] = None
+        try:
+            rr = getattr(b, "refinement_report", None)
+            out["refinement"] = rr(uid) if callable(rr) else None
+        except Exception:
+            out["refinement"] = None
     except Exception as exc:  # noqa: BLE001
         out["brain_err"] = str(exc)[:120]
+    try:
+        from bot import live_validation
+        out["validation"] = live_validation.summary(uid)
+        out["validation_cycle"] = live_validation.last_cycle()
+    except Exception:
+        out["validation"] = None
     try:
         out["risk"] = risk_payload(uid, status_dict)
     except Exception as exc:  # noqa: BLE001
@@ -841,6 +864,15 @@ def make_app():
     @app.get("/mf/desk")
     def desk_page():
         return send_from_directory(web, "desk.html")
+
+    _PAGES = {"nova", "overview", "markets", "strategies", "brain", "risk", "agents",
+              "models", "ai", "freebuff", "chat"}
+
+    @app.get("/mf/<page_name>")
+    def named_page(page_name: str):
+        if page_name not in _PAGES:
+            return jsonify({"error": "not found"}), 404
+        return send_from_directory(web, "mainframe.html")
 
     @app.get("/mf/login")
     def login():
@@ -1188,4 +1220,9 @@ def start(store, manager, tg_app=None) -> None:
     threading.Thread(target=_keepalive_forever, args=(urls, keepalive_interval()),
                      name="mainframe-keepalive", daemon=True).start()
     threading.Thread(target=_learn_loop, name="mainframe-learn", daemon=True).start()
+    try:
+        from bot import live_validation
+        live_validation.start_loop(lambda: _ctx.get("store"))
+    except Exception as exc:  # noqa: BLE001 - validation must never stop the server
+        log.warning("Live validation loop not started: %s", exc)
     log.info("Mainframe web on :%s (%s)", port, public_url() or (urls[0] if urls else "set PUBLIC_URL"))
