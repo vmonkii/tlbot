@@ -152,6 +152,21 @@ set the environment variables on that host, and mount a persistent disk or set
 `MONGODB_URI`. Free plans change often and may need billing now. Do not run two
 hosts with the same bot token.
 
+### Host rule: one bot at a time
+
+Use **GitHub Actions as the primary host** and keep a second host only as a
+standby fallback. The primary host runs the bot; the fallback stays off.
+
+- Primary: GitHub Actions. It is free for public copies, starts a fresh run on
+  the same state, and queues the next run before the 6-hour limit.
+- Fallback: a second host (for example Render). Keep it **suspended** and set
+  **Auto-Deploy = Off** so a push cannot start it by accident.
+- To switch to the fallback: stop or disable the GitHub Actions workflow first,
+  then resume the fallback host and deploy the latest `main` by hand.
+- To switch back: suspend the fallback host first, then start GitHub Actions.
+- Never run both at once. Two copies with the same bot token fight over Telegram
+  polling and can place duplicate trades.
+
 ---
 
 ## 5. MongoDB (optional locally, required for GitHub Actions)
