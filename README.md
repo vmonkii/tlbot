@@ -135,6 +135,7 @@ Open your bot in Telegram and use these commands:
 | `/permission on|off|status` | Deep changes: ask first (default) or let the bot act by itself |
 | `/changes`                | List recent bot changes: disabled setups and rule changes        |
 | `/revert [number]`        | Undo a change, or `/revert` for the newest active change         |
+| `/web`                    | Open the Web Mainframe (free tunnel on GitHub Actions)            |
 
 > Before `/run` works you must have: broker set, credentials saved, account
 > selected. The bot will tell you exactly what is missing if any step is skipped.

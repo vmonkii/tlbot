@@ -203,11 +203,14 @@ leaks, rotate it in the provider's dashboard.
 
 ## 7. First start in Telegram
 
-To open the **Web Mainframe**, the bot must run on a host with a public HTTPS
-address (for example a Render web service, or your own server behind a tunnel).
-Set `MAINFRAME_PASSWORD`, then send `/web` in Telegram. The bot needs `PUBLIC_URL`
-set to that HTTPS address when the host does not provide it. GitHub Actions has
-no public web address, so `/web` there asks for `PUBLIC_URL`.
+To open the **Web Mainframe**, send `/web` in Telegram. On GitHub Actions the bot
+starts a free Cloudflare quick tunnel automatically and gives you a fresh HTTPS
+link. The link changes when the bot restarts; send `/web` again for the new one.
+Wait about 20 seconds after a new run starts if it says the link is starting.
+Set `MAINFRAME_TUNNEL=off` to disable the free tunnel. On Render or your own
+server, set `PUBLIC_URL` to the public HTTPS address (Render provides
+`RENDER_EXTERNAL_URL` automatically). Set `MAINFRAME_PASSWORD` before exposing
+the Web Mainframe.
 
 1. Send `/start` to your bot.
 2. Read the **risk disclosure** and tap **I understand — show setup**.

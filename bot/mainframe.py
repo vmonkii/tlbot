@@ -4,7 +4,7 @@ Runs inside main.py (shares store/manager). Every entry point is try/except-guar
 """
 from __future__ import annotations
 
-import hashlib, json, logging, os, secrets, threading, time, urllib.parse, urllib.request, uuid
+import atexit, hashlib, json, logging, os, re, secrets, shutil, subprocess, tempfile, threading, time, urllib.parse, urllib.request, uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -20,6 +20,14 @@ _ctx: dict[str, Any] = {}
 _mkt_lock = threading.Lock()
 _mkt_cache: dict[str, Any] = {"ts": 0.0, "rows": []}
 _brain_cache: dict[int, tuple[float, Any]] = {}
+_tunnel_lock = threading.Lock()
+_tunnel_proc: subprocess.Popen | None = None
+_tunnel_url = ""
+_tunnel_status = "off"
+_tunnel_error = ""
+_tunnel_thread_started = False
+_TUNNEL_URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+_CLOUDFLARED_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
 
 
 # ---------- settings (data/mainframe.json) ----------
@@ -110,7 +118,134 @@ def _signer():
 
 
 def public_url() -> str:
-    return (os.getenv("PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").rstrip("/")
+    base = (os.getenv("PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+    if base:
+        return base
+    with _tunnel_lock:
+        return _tunnel_url.strip().rstrip("/")
+
+
+def tunnel_enabled() -> bool:
+    """Start the free Cloudflare tunnel on GitHub Actions (or if asked), unless a public URL exists."""
+    flag = os.getenv("MAINFRAME_TUNNEL", "").strip().lower()
+    if flag in ("0", "off", "false", "no", "disable", "disabled"):
+        return False
+    if (os.getenv("PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip():
+        return False
+    if flag in ("1", "on", "true", "yes", "auto"):
+        return True
+    return os.getenv("GITHUB_ACTIONS", "").strip().lower() == "true"
+
+
+def tunnel_state() -> dict[str, Any]:
+    with _tunnel_lock:
+        return {"enabled": tunnel_enabled(), "status": _tunnel_status,
+                "url": _tunnel_url, "error": _tunnel_error}
+
+
+def _tunnel_url_from_line(line: str) -> str:
+    m = _TUNNEL_URL_RE.search(line or "")
+    return m.group(0).rstrip("/") if m else ""
+
+
+def _cloudflared_bin() -> Path:
+    """Use cloudflared if installed, else download the free Linux binary once per run."""
+    found = shutil.which("cloudflared")
+    if found:
+        return Path(found)
+    path = Path(tempfile.gettempdir()) / "tlbot-cloudflared"
+    try:
+        if path.exists() and os.access(path, os.X_OK) and path.stat().st_size > 1_000_000:
+            return path
+    except OSError:
+        pass
+    tmp = path.with_suffix(".download")
+    req = urllib.request.Request(_CLOUDFLARED_URL, headers={"User-Agent": "tlbot-mainframe"})
+    with urllib.request.urlopen(req, timeout=180) as r, open(tmp, "wb") as f:
+        shutil.copyfileobj(r, f)
+    if tmp.stat().st_size < 1_000_000:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise RuntimeError("cloudflared download was too small")
+    os.chmod(tmp, 0o755)
+    tmp.replace(path)
+    return path
+
+
+def _stop_tunnel() -> None:
+    with _tunnel_lock:
+        proc = _tunnel_proc
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:  # noqa: BLE001
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _run_free_tunnel(port: int) -> None:
+    """Keep a Cloudflare quick tunnel open; restart it if it drops."""
+    global _tunnel_proc, _tunnel_url, _tunnel_status, _tunnel_error
+    delay = 5.0
+    while True:
+        with _tunnel_lock:
+            _tunnel_status = "starting"
+            _tunnel_error = ""
+            _tunnel_url = ""
+        proc = None
+        try:
+            binary = _cloudflared_bin()
+            proc = subprocess.Popen(
+                [str(binary), "tunnel", "--url", f"http://127.0.0.1:{int(port)}", "--no-autoupdate"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            )
+            with _tunnel_lock:
+                _tunnel_proc = proc
+            saw_url = False
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    url = _tunnel_url_from_line(line)
+                    if url and not saw_url:
+                        saw_url = True
+                        delay = 5.0
+                        with _tunnel_lock:
+                            _tunnel_url = url
+                            _tunnel_status = "ready"
+                            _tunnel_error = ""
+                        log.info("Mainframe free tunnel ready: %s", url)
+            rc = proc.wait()
+            raise RuntimeError(f"cloudflared exited ({rc})")
+        except Exception as exc:  # noqa: BLE001 - web UI must never stop the bot
+            with _tunnel_lock:
+                _tunnel_status = "failed"
+                _tunnel_error = f"{type(exc).__name__}: {exc}"[:240]
+                _tunnel_url = ""
+                _tunnel_proc = None
+            log.warning("Mainframe free tunnel failed: %s (retry in %.0fs)", _tunnel_error, delay)
+        time.sleep(delay)
+        delay = min(60.0, delay * 2)
+
+
+def start_free_tunnel(port: int) -> bool:
+    """Start the free tunnel thread once (GitHub Actions has no public port)."""
+    global _tunnel_thread_started, _tunnel_status, _tunnel_error
+    if not tunnel_enabled():
+        return False
+    with _tunnel_lock:
+        if _tunnel_thread_started:
+            return True
+        _tunnel_thread_started = True
+        _tunnel_status = "starting"
+        _tunnel_error = ""
+    atexit.register(_stop_tunnel)
+    threading.Thread(target=_run_free_tunnel, args=(int(port),), name="mainframe-tunnel", daemon=True).start()
+    log.info("Starting free Mainframe tunnel for port %s", port)
+    return True
 
 
 def keepalive_urls() -> list[str]:
@@ -1179,9 +1314,21 @@ def register(tg_app) -> None:
         link = login_link(uid)
         msg = update.effective_message or update.callback_query.message
         if not link or not link.startswith("https://"):
-            await msg.reply_text("Set PUBLIC_URL (https) on the server to enable the web mainframe.")
+            state = tunnel_state()
+            if state.get("enabled") and state.get("status") == "starting":
+                await msg.reply_text("⏳ The free public link is starting. Wait 20 seconds, then send /web again.")
+            elif state.get("enabled") and state.get("status") == "failed":
+                await msg.reply_text("⚠️ The free public link could not start yet. I keep trying. Send /web again in a minute.\n"
+                                     + str(state.get("error") or "")[:200])
+            else:
+                await msg.reply_text("Set PUBLIC_URL (https) on the server to enable the web mainframe. "
+                                     "On GitHub Actions the free tunnel starts automatically.")
             return
-        await msg.reply_text("🟣 Nova Mainframe online. Link is single-use-ish and expires in 15 min.",
+        note = "Link expires in 15 min."
+        if not (os.getenv("PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL")) and str(link).startswith("https://") \
+                and _tunnel_url and link.startswith(_tunnel_url):
+            note = "Free tunnel link. It changes when the bot restarts. Link expires in 15 min."
+        await msg.reply_text("🟣 Nova Mainframe online. " + note,
                              reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🌐 Open Mainframe", url=link)]]))
 
     async def _cb(update, context):
@@ -1216,6 +1363,10 @@ def start(store, manager, tg_app=None) -> None:
             time.sleep(3.0)
 
     threading.Thread(target=_serve, name="mainframe-web", daemon=True).start()
+    try:
+        start_free_tunnel(port)
+    except Exception as exc:  # noqa: BLE001 - tunnel must never stop the bot or web server
+        log.warning("Mainframe free tunnel not started: %s", exc)
     urls = keepalive_urls()
     threading.Thread(target=_keepalive_forever, args=(urls, keepalive_interval()),
                      name="mainframe-keepalive", daemon=True).start()
