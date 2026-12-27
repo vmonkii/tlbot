@@ -1,0 +1,119 @@
+# The Quant Desk's settings for tlbot.
+# bot/desk.py holds the live defaults. This file documents every value so a role and the owner see
+# the same thresholds. Runtime changes live with the pipeline (data/desk/pipeline/), never in git.
+# docs/design.md says what each value decides.
+
+owner:
+  portfolios: []              # the owner's own portfolios, by name: what the owner already trades, so the
+                              # head of desk steers research toward what they lack
+  goal: ""                    # one line: what the book is for (e.g. "best mix for a 10K prop challenge")
+  research_portfolio: ""      # optional: a portfolio the owner hands to the desk to improve
+  goal_constraints: []        # the goal account's rules a card must follow, e.g. weekend_flat
+
+windows:
+  history_years: 10           # the most recent N years of common history (or all of it, when shorter)
+  holdout_share: 0.20         # the most recent share of that window, sealed until the hold-out stage
+                              # one sealed date for the whole desk: every card shares one development window
+
+pass_bar:                     # baseline (V1), optimization confirmation (V2) and hold-out (V6)
+  min_profit_factor: 1.15
+  hedge_min_profit_factor: 1.0  # a hedge card must not lose after costs; it stays only if it improves the mix
+  min_trades_per_8_years: 100 # scaled to each window's length
+
+account:                      # the simulated account every backtest runs on, so results compare
+  currency: USD
+  initial_balance: 100000
+  leverage: 30
+
+costs:
+  # tlbot's research.py charges one round-trip cost per asset class as a share of price (conservative
+  # taker fees plus slippage). These are the live defaults in research.py COST_PCT.
+  round_trip_pct:
+    crypto: 0.0012
+    fx: 0.00012
+    indices: 0.00025
+    metals: 0.0002
+    energy: 0.0005
+    futures: 0.0001
+  futures_abs:                # absolute round-trip cost in price units for the Yahoo futures proxies
+    ES: 0.34
+    NQ: 0.48
+    GC: 0.15
+    CL: 0.02
+  # Broker-specific costs: when the owner knows them, a card records the real commission and spread.
+  # The desk's own copy of a card's costs is written in the card, never assumed.
+
+sizing:
+  default_risk_percent: 0.5   # risk per trade at the stop when the source gives no sizing
+
+research:
+  min_edge_to_cost: 3         # the average move per trade must be at least this many round-trip costs;
+                              # 0 = no cost bar before a backtest: record the costs, V1 and V3 judge them
+  # tlbot's research harness splits each dataset 70% train / 30% test. A desk card asks for the 80/20
+  # split in windows; when the cached data cannot provide an unseen hold-out, the quant records a gap.
+
+optimization:                 # V2: the card's parameters tuned in blocks, once through
+  max_parameters_per_block: 2 # related parameters swept together; never more
+  max_runs_per_sweep: 2000    # one block's grid
+  rank_by: recoveryFactor     # net profit / maximum drawdown
+  min_improvement: 0.10       # keep a pick only when recovery factor rises at least this share...
+  max_profit_giveback: 0.20   # ...and net profit falls at most this share, both against current values
+
+robustness:                   # V3
+  stressed_slippage_factor: 3 # cost multiplied by this on the stressed run
+  min_profit_factor_stressed: 1.0
+  hedge_min_profit_factor_stressed: 0.95
+  monte_carlo_max_ruined_share: 0      # tlbot has no Monte Carlo tool yet: gap, the card waits
+  monte_carlo_max_dd_p95_percent: 50
+  related_min_share_profitable: 0.5    # fewer related instruments in profit: warning, never a fail
+  blocks: 4                            # the development window cut into this many equal blocks...
+  min_profitable_blocks: 3             # ...of which at least this many end with profit factor > 1
+
+walk_forward:                 # V4, on the development window only; warning, never a fail
+  in_sample_months: 36
+  out_of_sample_months: 12
+  min_folds: 3
+  max_grid_points: 400
+  selection_metric: recoveryFactor
+  min_efficiency: 0.5
+  min_profitable_folds_share: 0.6
+  # tlbot has no walk-forward runner yet: the quant writes the "not walked forward: tlbot gap" warning
+
+validation:                   # V5: the deflated-Sharpe report; tlbot gap today, the card waits
+  deflated_sharpe_fail: 0.5   # below this: more likely luck than not; retired
+  deflated_sharpe_warn: 0.95  # below this: a warning on the card
+  long_biased_share: 0.5      # long at least this share: not beating buy-and-hold is a warning
+
+incubation:                   # P: demo trades matched to the backtest of the same days; tlbot gap today
+  demo_account: ""            # tlbot's desk cannot deploy or pause the engine; the owner controls it
+  min_trades: 20
+  min_weeks: 4
+  max_months: 3
+  check_every_days: 7         # how often the verifier matches live trades against the backtest
+
+portfolio:                    # checks for a portfolio on the owner's own capital
+  max_pair_correlation: 0.6   # of daily returns, for any two strategies in one portfolio (gap today)
+  max_peak_margin_percent: 80 # peak combined margin, % of combined equity at that moment (gap today)
+  max_dd_p95_percent: 50      # portfolio Monte Carlo worst 5% drawdown (gap today)
+
+prop:
+  rule_sets: []               # as named by the owner; tlbot has no prop simulation tool (gap today)
+  account_sizes: []           # sizes to study; empty = every size the rule set offers
+  account_currency: ""        # the challenge account's currency
+  horizon_months: 24
+
+autonomy:
+  demo_deployments: false     # tlbot's desk never deploys; this stays false
+  sweeps: true                # standing yes to sweep run counts where the research harness supports them
+  run_desk: true              # /desk run all may dispatch the roles as a swarm
+  owner_attention:            # the only things the desk brings to the owner
+    - question                # a question the settings, charter, playbooks and owner's rulings don't answer
+    - research_portfolio      # a validated strategy proposed for the owner's book, or any change to it
+    - live                    # anything about the live book or a real-money account
+    - spending                # a plan change, a purchase, a prop challenge
+
+wip:                          # cards allowed in a stage's ready/ before the stage before it stops
+  leads_waiting: 10
+  cards_waiting_build: 5
+  cards_waiting_verify: 3
+  cards_waiting_validate: 3

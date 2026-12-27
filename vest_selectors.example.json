@@ -1,0 +1,14 @@
+{
+  "email_input": "CAPTURE_ME",
+  "password_input": "CAPTURE_ME",
+  "login_submit": "CAPTURE_ME",
+  "logged_in_marker": "CAPTURE_ME",
+  "symbol_search": "CAPTURE_ME",
+  "symbol_result": "CAPTURE_ME (use {symbol})",
+  "qty_input": "CAPTURE_ME",
+  "buy_button": "CAPTURE_ME",
+  "sell_button": "CAPTURE_ME",
+  "confirm_button": "CAPTURE_ME",
+  "close_position_button": "CAPTURE_ME",
+  "position_row": "CAPTURE_ME (use {symbol})"
+}

@@ -1,0 +1,3075 @@
+{
+ "generated_at": "2026-12-17 08:47 UTC",
+ "variants_tested": 11139,
+ "datasets": 116,
+ "datasets_count": 116,
+ "winners": [
+  {
+   "rank": 1,
+   "name": "ronin_fvg_reclaim",
+   "title": "Ronin FVG Sweep Reclaim",
+   "mode": "ronin_fvg_reclaim",
+   "family": "coh_sweep",
+   "source": "research",
+   "code_of_honor": true,
+   "verdict": "KEEP",
+   "trades": 1709,
+   "win_rate": 32.07,
+   "expectancy": 0.1003,
+   "profit_factor": 1.142,
+   "total_r": 171.35,
+   "max_dd": 595.21,
+   "positive_datasets_pct": 57.7,
+   "timeframe": "1d",
+   "params": {
+    "swing_n": 5,
+    "htf_n": 100,
+    "confirm": "reclaim",
+    "poi": "fvg",
+    "buf": 0.5,
+    "rr": 3.0,
+    "kz": "ny_am",
+    "trend": "ema100",
+    "tp_mode": "rr",
+    "atr_p": 14,
+    "max_hold": 120,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 2,
+    "daily_stop_r": 2.5,
+    "daily_target_r": 4.0,
+    "loss_streak_pause": 2,
+    "description": "coh_sweep swing_n=5 htf_n=100 confirm=reclaim poi=fvg buf=0.5 rr=3.0 kz=ny_am trend=ema100 tp_mode=rr atr_p=14 hold=120"
+   },
+   "train": {
+    "trades": 1196,
+    "expectancy": 0.0186,
+    "win_rate": 30.18,
+    "total_r": 22.22,
+    "profit_factor": 1.025,
+    "max_dd": 485.16,
+    "positive_datasets_pct": 46.2
+   },
+   "test": {
+    "trades": 513,
+    "expectancy": 0.2906,
+    "win_rate": 36.45,
+    "total_r": 149.09,
+    "profit_factor": 1.446,
+    "max_dd": 240.95,
+    "positive_datasets_pct": 53.8
+   },
+   "by_timeframe": {
+    "15m": {
+     "trades": 151,
+     "total_r": 14.72,
+     "expectancy": 0.0976
+    },
+    "1d": {
+     "trades": 288,
+     "total_r": 96.99,
+     "expectancy": 0.3368
+    },
+    "1h": {
+     "trades": 543,
+     "total_r": 54.37,
+     "expectancy": 0.1001
+    },
+    "1m": {
+     "trades": 86,
+     "total_r": -28.54,
+     "expectancy": -0.3319
+    },
+    "3m": {
+     "trades": 54,
+     "total_r": -5.82,
+     "expectancy": -0.1079
+    },
+    "4h": {
+     "trades": 348,
+     "total_r": 34.77,
+     "expectancy": 0.0999
+    },
+    "5m": {
+     "trades": 239,
+     "total_r": 4.86,
+     "expectancy": 0.0203
+    }
+   },
+   "by_asset": {
+    "crypto": {
+     "trades": 663,
+     "total_r": 107.17,
+     "expectancy": 0.1616
+    },
+    "futures": {
+     "trades": 785,
+     "total_r": 59.75,
+     "expectancy": 0.0761
+    },
+    "fx": {
+     "trades": 261,
+     "total_r": 4.43,
+     "expectancy": 0.0169
+    }
+   },
+   "score": 1.2934
+  },
+  {
+   "rank": 2,
+   "name": "ronin_range_choch",
+   "title": "Ronin Range Sweep CHoCH",
+   "mode": "ronin_range_choch",
+   "family": "coh_trinity",
+   "source": "research",
+   "code_of_honor": true,
+   "verdict": "KEEP",
+   "trades": 307,
+   "win_rate": 35.83,
+   "expectancy": 0.1861,
+   "profit_factor": 1.289,
+   "total_r": 57.13,
+   "max_dd": 147.73,
+   "positive_datasets_pct": 34.5,
+   "timeframe": "1h",
+   "params": {
+    "poi": "range",
+    "swing_n": 8,
+    "htf_n": 50,
+    "buf": 0.5,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "ny_am",
+    "trend": "ema50",
+    "confirm": "choch",
+    "max_hold": 120,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 2,
+    "daily_stop_r": 2.5,
+    "daily_target_r": 4.0,
+    "loss_streak_pause": 2,
+    "description": "coh_trinity poi=range swing_n=8 htf_n=50 buf=0.5 rr=3.0 tp_mode=rr kz=ny_am trend=ema50 confirm=choch hold=120"
+   },
+   "train": {
+    "trades": 226,
+    "expectancy": 0.1044,
+    "win_rate": 34.07,
+    "total_r": 23.57,
+    "profit_factor": 1.157,
+    "max_dd": 122.35,
+    "positive_datasets_pct": 23.0
+   },
+   "test": {
+    "trades": 81,
+    "expectancy": 0.4143,
+    "win_rate": 40.74,
+    "total_r": 33.58,
+    "profit_factor": 1.708,
+    "max_dd": 45.4,
+    "positive_datasets_pct": 12.6
+   },
+   "by_timeframe": {
+    "15m": {
+     "trades": 38,
+     "total_r": 9.51,
+     "expectancy": 0.2508
+    },
+    "1d": {
+     "trades": 28,
+     "total_r": -2.2,
+     "expectancy": -0.0781
+    },
+    "1h": {
+     "trades": 126,
+     "total_r": 36.95,
+     "expectancy": 0.2931
+    },
+    "1m": {
+     "trades": 22,
+     "total_r": -3.91,
+     "expectancy": -0.1775
+    },
+    "3m": {
+     "trades": 3,
+     "total_r": -3.81,
+     "expectancy": -1.2705
+    },
+    "4h": {
+     "trades": 48,
+     "total_r": 12.44,
+     "expectancy": 0.2592
+    },
+    "5m": {
+     "trades": 42,
+     "total_r": 8.15,
+     "expectancy": 0.1938
+    }
+   },
+   "by_asset": {
+    "crypto": {
+     "trades": 100,
+     "total_r": 18.48,
+     "expectancy": 0.1849
+    },
+    "futures": {
+     "trades": 173,
+     "total_r": 22.53,
+     "expectancy": 0.1302
+    },
+    "fx": {
+     "trades": 34,
+     "total_r": 16.12,
+     "expectancy": 0.4744
+    }
+   },
+   "score": 1.2226
+  },
+  {
+   "rank": 3,
+   "name": "ronin_range_choch_fast",
+   "title": "Ronin Range Sweep CHoCH \u00b7 Fast",
+   "mode": "ronin_range_choch_fast",
+   "family": "coh_trinity",
+   "source": "research",
+   "code_of_honor": true,
+   "verdict": "KEEP",
+   "trades": 366,
+   "win_rate": 35.25,
+   "expectancy": 0.1667,
+   "profit_factor": 1.255,
+   "total_r": 61.01,
+   "max_dd": 175.13,
+   "positive_datasets_pct": 38.0,
+   "timeframe": "1h",
+   "params": {
+    "poi": "range",
+    "swing_n": 5,
+    "htf_n": 50,
+    "buf": 0.5,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "ny_am",
+    "trend": "ema50",
+    "confirm": "choch",
+    "max_hold": 120,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 2,
+    "daily_stop_r": 2.5,
+    "daily_target_r": 4.0,
+    "loss_streak_pause": 2,
+    "description": "coh_trinity poi=range swing_n=5 htf_n=50 buf=0.5 rr=3.0 tp_mode=rr kz=ny_am trend=ema50 confirm=choch hold=120"
+   },
+   "train": {
+    "trades": 269,
+    "expectancy": 0.0858,
+    "win_rate": 33.46,
+    "total_r": 23.05,
+    "profit_factor": 1.127,
+    "max_dd": 145.32,
+    "positive_datasets_pct": 23.9
+   },
+   "test": {
+    "trades": 97,
+    "expectancy": 0.3914,
+    "win_rate": 40.21,
+    "total_r": 37.98,
+    "profit_factor": 1.658,
+    "max_dd": 54.7,
+    "positive_datasets_pct": 18.5
+   },
+   "by_timeframe": {
+    "15m": {
+     "trades": 43,
+     "total_r": 4.19,
+     "expectancy": 0.0976
+    },
+    "1d": {
+     "trades": 37,
+     "total_r": -4.65,
+     "expectancy": -0.1256
+    },
+    "1h": {
+     "trades": 144,
+     "total_r": 33.46,
+     "expectancy": 0.2324
+    },
+    "1m": {
+     "trades": 24,
+     "total_r": -6.28,
+     "expectancy": -0.2613
+    },
+    "3m": {
+     "trades": 3,
+     "total_r": -3.81,
+     "expectancy": -1.2705
+    },
+    "4h": {
+     "trades": 65,
+     "total_r": 26.82,
+     "expectancy": 0.4128
+    },
+    "5m": {
+     "trades": 50,
+     "total_r": 11.28,
+     "expectancy": 0.2255
+    }
+   },
+   "by_asset": {
+    "crypto": {
+     "trades": 122,
+     "total_r": 21.55,
+     "expectancy": 0.1767
+    },
+    "futures": {
+     "trades": 204,
+     "total_r": 24.34,
+     "expectancy": 0.1193
+    },
+    "fx": {
+     "trades": 40,
+     "total_r": 15.12,
+     "expectancy": 0.3783
+    }
+   },
+   "score": 1.2215
+  },
+  {
+   "rank": 4,
+   "name": "ronin_range_choch_slow",
+   "title": "Ronin Range Sweep CHoCH \u00b7 Slow",
+   "mode": "ronin_range_choch_slow",
+   "family": "coh_trinity",
+   "source": "research",
+   "code_of_honor": true,
+   "verdict": "KEEP",
+   "trades": 269,
+   "win_rate": 36.06,
+   "expectancy": 0.1745,
+   "profit_factor": 1.272,
+   "total_r": 46.95,
+   "max_dd": 131.64,
+   "positive_datasets_pct": 30.0,
+   "timeframe": "1h",
+   "params": {
+    "poi": "range",
+    "swing_n": 13,
+    "htf_n": 50,
+    "buf": 0.5,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "ny_am",
+    "trend": "ema50",
+    "confirm": "choch",
+    "max_hold": 120,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 2,
+    "daily_stop_r": 2.5,
+    "daily_target_r": 4.0,
+    "loss_streak_pause": 2,
+    "description": "coh_trinity poi=range swing_n=13 htf_n=50 buf=0.5 rr=3.0 tp_mode=rr kz=ny_am trend=ema50 confirm=choch hold=120"
+   },
+   "train": {
+    "trades": 203,
+    "expectancy": 0.0957,
+    "win_rate": 34.48,
+    "total_r": 19.42,
+    "profit_factor": 1.144,
+    "max_dd": 109.54,
+    "positive_datasets_pct": 18.8
+   },
+   "test": {
+    "trades": 66,
+    "expectancy": 0.4171,
+    "win_rate": 40.91,
+    "total_r": 27.55,
+    "profit_factor": 1.723,
+    "max_dd": 36.12,
+    "positive_datasets_pct": 11.2
+   },
+   "by_timeframe": {
+    "15m": {
+     "trades": 34,
+     "total_r": 0.04,
+     "expectancy": 0.0013
+    },
+    "1d": {
+     "trades": 21,
+     "total_r": -5.61,
+     "expectancy": -0.2661
+    },
+    "1h": {
+     "trades": 116,
+     "total_r": 42.99,
+     "expectancy": 0.3705
+    },
+    "1m": {
+     "trades": 20,
+     "total_r": -1.74,
+     "expectancy": -0.0866
+    },
+    "3m": {
+     "trades": 3,
+     "total_r": -3.81,
+     "expectancy": -1.2705
+    },
+    "4h": {
+     "trades": 34,
+     "total_r": 7.79,
+     "expectancy": 0.2289
+    },
+    "5m": {
+     "trades": 41,
+     "total_r": 7.29,
+     "expectancy": 0.1776
+    }
+   },
+   "by_asset": {
+    "crypto": {
+     "trades": 86,
+     "total_r": 20.23,
+     "expectancy": 0.2354
+    },
+    "futures": {
+     "trades": 154,
+     "total_r": 16.99,
+     "expectancy": 0.1102
+    },
+    "fx": {
+     "trades": 29,
+     "total_r": 9.73,
+     "expectancy": 0.3356
+    }
+   },
+   "score": 1.1147
+  },
+  {
+   "rank": 5,
+   "name": "ronin_range_choch_tight",
+   "title": "Ronin Range Sweep CHoCH \u00b7 Tight",
+   "mode": "ronin_range_choch_tight",
+   "family": "coh_trinity",
+   "source": "research",
+   "code_of_honor": true,
+   "verdict": "KEEP",
+   "trades": 368,
+   "win_rate": 32.61,
+   "expectancy": 0.1261,
+   "profit_factor": 1.182,
+   "total_r": 46.38,
+   "max_dd": 190.3,
+   "positive_datasets_pct": 34.8,
+   "timeframe": "1h",
+   "params": {
+    "poi": "range",
+    "swing_n": 5,
+    "htf_n": 50,
+    "buf": 0.0,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "ny_am",
+    "trend": "ema50",
+    "confirm": "choch",
+    "max_hold": 120,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 2,
+    "daily_stop_r": 2.5,
+    "daily_target_r": 4.0,
+    "loss_streak_pause": 2,
+    "description": "coh_trinity poi=range swing_n=5 htf_n=50 buf=0.0 rr=3.0 tp_mode=rr kz=ny_am trend=ema50 confirm=choch hold=120"
+   },
+   "train": {
+    "trades": 270,
+    "expectancy": 0.0623,
+    "win_rate": 31.48,
+    "total_r": 16.81,
+    "profit_factor": 1.088,
+    "max_dd": 155.72,
+    "positive_datasets_pct": 25.0
+   },
+   "test": {
+    "trades": 98,
+    "expectancy": 0.302,
+    "win_rate": 35.71,
+    "total_r": 29.62,
+    "profit_factor": 1.459,
+    "max_dd": 61.49,
+    "positive_datasets_pct": 16.3
+   },
+   "by_timeframe": {
+    "15m": {
+     "trades": 43,
+     "total_r": 0.9,
+     "expectancy": 0.0216
+    },
+    "1d": {
+     "trades": 37,
+     "total_r": 10.39,
+     "expectancy": 0.2809
+    },
+    "1h": {
+     "trades": 145,
+     "total_r": 24.57,
+     "expectancy": 0.1694
+    },
+    "1m": {
+     "trades": 25,
+     "total_r": -19.59,
+     "expectancy": -0.7838
+    },
+    "3m": {
+     "trades": 3,
+     "total_r": -4.02,
+     "expectancy": -1.3421
+    },
+    "4h": {
+     "trades": 65,
+     "total_r": 23.58,
+     "expectancy": 0.3628
+    },
+    "5m": {
+     "trades": 50,
+     "total_r": 10.55,
+     "expectancy": 0.2113
+    }
+   },
+   "by_asset": {
+    "crypto": {
+     "trades": 122,
+     "total_r": 10.23,
+     "expectancy": 0.0839
+    },
+    "futures": {
+     "trades": 205,
+     "total_r": 17.08,
+     "expectancy": 0.0834
+    },
+    "fx": {
+     "trades": 41,
+     "total_r": 19.07,
+     "expectancy": 0.4651
+    }
+   },
+   "score": 0.8915
+  }
+ ],
+ "top5": [
+  {
+   "rank": 1,
+   "name": "ronin_fvg_reclaim",
+   "title": "Ronin FVG Sweep Reclaim",
+   "mode": "ronin_fvg_reclaim",
+   "family": "coh_sweep",
+   "source": "research",
+   "code_of_honor": true,
+   "verdict": "KEEP",
+   "trades": 1709,
+   "win_rate": 32.07,
+   "expectancy": 0.1003,
+   "profit_factor": 1.142,
+   "total_r": 171.35,
+   "max_dd": 595.21,
+   "positive_datasets_pct": 57.7,
+   "timeframe": "1d",
+   "params": {
+    "swing_n": 5,
+    "htf_n": 100,
+    "confirm": "reclaim",
+    "poi": "fvg",
+    "buf": 0.5,
+    "rr": 3.0,
+    "kz": "ny_am",
+    "trend": "ema100",
+    "tp_mode": "rr",
+    "atr_p": 14,
+    "max_hold": 120,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 2,
+    "daily_stop_r": 2.5,
+    "daily_target_r": 4.0,
+    "loss_streak_pause": 2,
+    "description": "coh_sweep swing_n=5 htf_n=100 confirm=reclaim poi=fvg buf=0.5 rr=3.0 kz=ny_am trend=ema100 tp_mode=rr atr_p=14 hold=120"
+   },
+   "train": {
+    "trades": 1196,
+    "expectancy": 0.0186,
+    "win_rate": 30.18,
+    "total_r": 22.22,
+    "profit_factor": 1.025,
+    "max_dd": 485.16,
+    "positive_datasets_pct": 46.2
+   },
+   "test": {
+    "trades": 513,
+    "expectancy": 0.2906,
+    "win_rate": 36.45,
+    "total_r": 149.09,
+    "profit_factor": 1.446,
+    "max_dd": 240.95,
+    "positive_datasets_pct": 53.8
+   },
+   "by_timeframe": {
+    "15m": {
+     "trades": 151,
+     "total_r": 14.72,
+     "expectancy": 0.0976
+    },
+    "1d": {
+     "trades": 288,
+     "total_r": 96.99,
+     "expectancy": 0.3368
+    },
+    "1h": {
+     "trades": 543,
+     "total_r": 54.37,
+     "expectancy": 0.1001
+    },
+    "1m": {
+     "trades": 86,
+     "total_r": -28.54,
+     "expectancy": -0.3319
+    },
+    "3m": {
+     "trades": 54,
+     "total_r": -5.82,
+     "expectancy": -0.1079
+    },
+    "4h": {
+     "trades": 348,
+     "total_r": 34.77,
+     "expectancy": 0.0999
+    },
+    "5m": {
+     "trades": 239,
+     "total_r": 4.86,
+     "expectancy": 0.0203
+    }
+   },
+   "by_asset": {
+    "crypto": {
+     "trades": 663,
+     "total_r": 107.17,
+     "expectancy": 0.1616
+    },
+    "futures": {
+     "trades": 785,
+     "total_r": 59.75,
+     "expectancy": 0.0761
+    },
+    "fx": {
+     "trades": 261,
+     "total_r": 4.43,
+     "expectancy": 0.0169
+    }
+   },
+   "score": 1.2934
+  },
+  {
+   "rank": 2,
+   "name": "ronin_range_choch",
+   "title": "Ronin Range Sweep CHoCH",
+   "mode": "ronin_range_choch",
+   "family": "coh_trinity",
+   "source": "research",
+   "code_of_honor": true,
+   "verdict": "KEEP",
+   "trades": 307,
+   "win_rate": 35.83,
+   "expectancy": 0.1861,
+   "profit_factor": 1.289,
+   "total_r": 57.13,
+   "max_dd": 147.73,
+   "positive_datasets_pct": 34.5,
+   "timeframe": "1h",
+   "params": {
+    "poi": "range",
+    "swing_n": 8,
+    "htf_n": 50,
+    "buf": 0.5,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "ny_am",
+    "trend": "ema50",
+    "confirm": "choch",
+    "max_hold": 120,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 2,
+    "daily_stop_r": 2.5,
+    "daily_target_r": 4.0,
+    "loss_streak_pause": 2,
+    "description": "coh_trinity poi=range swing_n=8 htf_n=50 buf=0.5 rr=3.0 tp_mode=rr kz=ny_am trend=ema50 confirm=choch hold=120"
+   },
+   "train": {
+    "trades": 226,
+    "expectancy": 0.1044,
+    "win_rate": 34.07,
+    "total_r": 23.57,
+    "profit_factor": 1.157,
+    "max_dd": 122.35,
+    "positive_datasets_pct": 23.0
+   },
+   "test": {
+    "trades": 81,
+    "expectancy": 0.4143,
+    "win_rate": 40.74,
+    "total_r": 33.58,
+    "profit_factor": 1.708,
+    "max_dd": 45.4,
+    "positive_datasets_pct": 12.6
+   },
+   "by_timeframe": {
+    "15m": {
+     "trades": 38,
+     "total_r": 9.51,
+     "expectancy": 0.2508
+    },
+    "1d": {
+     "trades": 28,
+     "total_r": -2.2,
+     "expectancy": -0.0781
+    },
+    "1h": {
+     "trades": 126,
+     "total_r": 36.95,
+     "expectancy": 0.2931
+    },
+    "1m": {
+     "trades": 22,
+     "total_r": -3.91,
+     "expectancy": -0.1775
+    },
+    "3m": {
+     "trades": 3,
+     "total_r": -3.81,
+     "expectancy": -1.2705
+    },
+    "4h": {
+     "trades": 48,
+     "total_r": 12.44,
+     "expectancy": 0.2592
+    },
+    "5m": {
+     "trades": 42,
+     "total_r": 8.15,
+     "expectancy": 0.1938
+    }
+   },
+   "by_asset": {
+    "crypto": {
+     "trades": 100,
+     "total_r": 18.48,
+     "expectancy": 0.1849
+    },
+    "futures": {
+     "trades": 173,
+     "total_r": 22.53,
+     "expectancy": 0.1302
+    },
+    "fx": {
+     "trades": 34,
+     "total_r": 16.12,
+     "expectancy": 0.4744
+    }
+   },
+   "score": 1.2226
+  },
+  {
+   "rank": 3,
+   "name": "ronin_range_choch_fast",
+   "title": "Ronin Range Sweep CHoCH \u00b7 Fast",
+   "mode": "ronin_range_choch_fast",
+   "family": "coh_trinity",
+   "source": "research",
+   "code_of_honor": true,
+   "verdict": "KEEP",
+   "trades": 366,
+   "win_rate": 35.25,
+   "expectancy": 0.1667,
+   "profit_factor": 1.255,
+   "total_r": 61.01,
+   "max_dd": 175.13,
+   "positive_datasets_pct": 38.0,
+   "timeframe": "1h",
+   "params": {
+    "poi": "range",
+    "swing_n": 5,
+    "htf_n": 50,
+    "buf": 0.5,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "ny_am",
+    "trend": "ema50",
+    "confirm": "choch",
+    "max_hold": 120,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 2,
+    "daily_stop_r": 2.5,
+    "daily_target_r": 4.0,
+    "loss_streak_pause": 2,
+    "description": "coh_trinity poi=range swing_n=5 htf_n=50 buf=0.5 rr=3.0 tp_mode=rr kz=ny_am trend=ema50 confirm=choch hold=120"
+   },
+   "train": {
+    "trades": 269,
+    "expectancy": 0.0858,
+    "win_rate": 33.46,
+    "total_r": 23.05,
+    "profit_factor": 1.127,
+    "max_dd": 145.32,
+    "positive_datasets_pct": 23.9
+   },
+   "test": {
+    "trades": 97,
+    "expectancy": 0.3914,
+    "win_rate": 40.21,
+    "total_r": 37.98,
+    "profit_factor": 1.658,
+    "max_dd": 54.7,
+    "positive_datasets_pct": 18.5
+   },
+   "by_timeframe": {
+    "15m": {
+     "trades": 43,
+     "total_r": 4.19,
+     "expectancy": 0.0976
+    },
+    "1d": {
+     "trades": 37,
+     "total_r": -4.65,
+     "expectancy": -0.1256
+    },
+    "1h": {
+     "trades": 144,
+     "total_r": 33.46,
+     "expectancy": 0.2324
+    },
+    "1m": {
+     "trades": 24,
+     "total_r": -6.28,
+     "expectancy": -0.2613
+    },
+    "3m": {
+     "trades": 3,
+     "total_r": -3.81,
+     "expectancy": -1.2705
+    },
+    "4h": {
+     "trades": 65,
+     "total_r": 26.82,
+     "expectancy": 0.4128
+    },
+    "5m": {
+     "trades": 50,
+     "total_r": 11.28,
+     "expectancy": 0.2255
+    }
+   },
+   "by_asset": {
+    "crypto": {
+     "trades": 122,
+     "total_r": 21.55,
+     "expectancy": 0.1767
+    },
+    "futures": {
+     "trades": 204,
+     "total_r": 24.34,
+     "expectancy": 0.1193
+    },
+    "fx": {
+     "trades": 40,
+     "total_r": 15.12,
+     "expectancy": 0.3783
+    }
+   },
+   "score": 1.2215
+  },
+  {
+   "rank": 4,
+   "name": "ronin_range_choch_slow",
+   "title": "Ronin Range Sweep CHoCH \u00b7 Slow",
+   "mode": "ronin_range_choch_slow",
+   "family": "coh_trinity",
+   "source": "research",
+   "code_of_honor": true,
+   "verdict": "KEEP",
+   "trades": 269,
+   "win_rate": 36.06,
+   "expectancy": 0.1745,
+   "profit_factor": 1.272,
+   "total_r": 46.95,
+   "max_dd": 131.64,
+   "positive_datasets_pct": 30.0,
+   "timeframe": "1h",
+   "params": {
+    "poi": "range",
+    "swing_n": 13,
+    "htf_n": 50,
+    "buf": 0.5,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "ny_am",
+    "trend": "ema50",
+    "confirm": "choch",
+    "max_hold": 120,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 2,
+    "daily_stop_r": 2.5,
+    "daily_target_r": 4.0,
+    "loss_streak_pause": 2,
+    "description": "coh_trinity poi=range swing_n=13 htf_n=50 buf=0.5 rr=3.0 tp_mode=rr kz=ny_am trend=ema50 confirm=choch hold=120"
+   },
+   "train": {
+    "trades": 203,
+    "expectancy": 0.0957,
+    "win_rate": 34.48,
+    "total_r": 19.42,
+    "profit_factor": 1.144,
+    "max_dd": 109.54,
+    "positive_datasets_pct": 18.8
+   },
+   "test": {
+    "trades": 66,
+    "expectancy": 0.4171,
+    "win_rate": 40.91,
+    "total_r": 27.55,
+    "profit_factor": 1.723,
+    "max_dd": 36.12,
+    "positive_datasets_pct": 11.2
+   },
+   "by_timeframe": {
+    "15m": {
+     "trades": 34,
+     "total_r": 0.04,
+     "expectancy": 0.0013
+    },
+    "1d": {
+     "trades": 21,
+     "total_r": -5.61,
+     "expectancy": -0.2661
+    },
+    "1h": {
+     "trades": 116,
+     "total_r": 42.99,
+     "expectancy": 0.3705
+    },
+    "1m": {
+     "trades": 20,
+     "total_r": -1.74,
+     "expectancy": -0.0866
+    },
+    "3m": {
+     "trades": 3,
+     "total_r": -3.81,
+     "expectancy": -1.2705
+    },
+    "4h": {
+     "trades": 34,
+     "total_r": 7.79,
+     "expectancy": 0.2289
+    },
+    "5m": {
+     "trades": 41,
+     "total_r": 7.29,
+     "expectancy": 0.1776
+    }
+   },
+   "by_asset": {
+    "crypto": {
+     "trades": 86,
+     "total_r": 20.23,
+     "expectancy": 0.2354
+    },
+    "futures": {
+     "trades": 154,
+     "total_r": 16.99,
+     "expectancy": 0.1102
+    },
+    "fx": {
+     "trades": 29,
+     "total_r": 9.73,
+     "expectancy": 0.3356
+    }
+   },
+   "score": 1.1147
+  },
+  {
+   "rank": 5,
+   "name": "ronin_range_choch_tight",
+   "title": "Ronin Range Sweep CHoCH \u00b7 Tight",
+   "mode": "ronin_range_choch_tight",
+   "family": "coh_trinity",
+   "source": "research",
+   "code_of_honor": true,
+   "verdict": "KEEP",
+   "trades": 368,
+   "win_rate": 32.61,
+   "expectancy": 0.1261,
+   "profit_factor": 1.182,
+   "total_r": 46.38,
+   "max_dd": 190.3,
+   "positive_datasets_pct": 34.8,
+   "timeframe": "1h",
+   "params": {
+    "poi": "range",
+    "swing_n": 5,
+    "htf_n": 50,
+    "buf": 0.0,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "ny_am",
+    "trend": "ema50",
+    "confirm": "choch",
+    "max_hold": 120,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 2,
+    "daily_stop_r": 2.5,
+    "daily_target_r": 4.0,
+    "loss_streak_pause": 2,
+    "description": "coh_trinity poi=range swing_n=5 htf_n=50 buf=0.0 rr=3.0 tp_mode=rr kz=ny_am trend=ema50 confirm=choch hold=120"
+   },
+   "train": {
+    "trades": 270,
+    "expectancy": 0.0623,
+    "win_rate": 31.48,
+    "total_r": 16.81,
+    "profit_factor": 1.088,
+    "max_dd": 155.72,
+    "positive_datasets_pct": 25.0
+   },
+   "test": {
+    "trades": 98,
+    "expectancy": 0.302,
+    "win_rate": 35.71,
+    "total_r": 29.62,
+    "profit_factor": 1.459,
+    "max_dd": 61.49,
+    "positive_datasets_pct": 16.3
+   },
+   "by_timeframe": {
+    "15m": {
+     "trades": 43,
+     "total_r": 0.9,
+     "expectancy": 0.0216
+    },
+    "1d": {
+     "trades": 37,
+     "total_r": 10.39,
+     "expectancy": 0.2809
+    },
+    "1h": {
+     "trades": 145,
+     "total_r": 24.57,
+     "expectancy": 0.1694
+    },
+    "1m": {
+     "trades": 25,
+     "total_r": -19.59,
+     "expectancy": -0.7838
+    },
+    "3m": {
+     "trades": 3,
+     "total_r": -4.02,
+     "expectancy": -1.3421
+    },
+    "4h": {
+     "trades": 65,
+     "total_r": 23.58,
+     "expectancy": 0.3628
+    },
+    "5m": {
+     "trades": 50,
+     "total_r": 10.55,
+     "expectancy": 0.2113
+    }
+   },
+   "by_asset": {
+    "crypto": {
+     "trades": 122,
+     "total_r": 10.23,
+     "expectancy": 0.0839
+    },
+    "futures": {
+     "trades": 205,
+     "total_r": 17.08,
+     "expectancy": 0.0834
+    },
+    "fx": {
+     "trades": 41,
+     "total_r": 19.07,
+     "expectancy": 0.4651
+    }
+   },
+   "score": 0.8915
+  }
+ ],
+ "honorable_mentions": [
+  {
+   "name": "ronin_breakout_retest",
+   "title": "Ronin Breakout Retest (honorable mention)",
+   "mode": "ronin_breakout_retest",
+   "family": "coh_breakout",
+   "params": {
+    "range_n": 20,
+    "retest": 1,
+    "trend": "ema50",
+    "buf": 0.5,
+    "rr": 3.0,
+    "kz": "ny_am",
+    "max_hold": 120,
+    "trail_atr": 0.0,
+    "trail_after_r": 1.0,
+    "max_trades_day": 2,
+    "daily_stop_r": 2.5,
+    "daily_target_r": 4.0,
+    "loss_streak_pause": 2
+   },
+   "trades": 1094,
+   "win_rate": 30.8,
+   "expectancy": 0.0652,
+   "profit_factor": 1.088,
+   "total_r": 71.3,
+   "max_dd": 454.18,
+   "positive_datasets_pct": 45.6,
+   "train_expectancy": 0.0372,
+   "test_expectancy": 0.1399,
+   "verdict": "KEEP (watch) - PF 1.09 just under 1.10 threshold"
+  }
+ ],
+ "notes": [
+  "4 of the 5 winners are the same Range Sweep CHoCH edge with different swing lookbacks / stop buffers - that is what the out-of-sample data supports.",
+  "1-second timeframe: 78 of 569 full candidates got any 1s trades at all; the 0.12% crypto round-trip fee is larger than typical 1s moves, so no 1s variant passed the fee gate. The 5 winners trade 5m-1d and skip 1s automatically.",
+  "London killzone (07:00-10:00 UTC) versions tested stronger than the NY versions, but they fail the Code of Honor NY 06:00-09:00 MST rule and are excluded.",
+  "All numbers are NET of round-trip fees, entry at next bar open, same-bar SL/TP counts as a loss. Train = first 70%, test = last 30% of every dataset."
+ ],
+ "honor_passing": 15,
+ "honor_candidates": 250,
+ "top_non_honor": [
+  {
+   "family": "ema_cross",
+   "honor": false,
+   "params": {
+    "fast": 13,
+    "slow": 50,
+    "trend": "ema200",
+    "stop_atr": 2.0,
+    "rr": 3.0,
+    "kz": "london"
+   },
+   "trades": 1091,
+   "expectancy": 0.1423,
+   "profit_factor": 1.188,
+   "total_r": 155.23,
+   "positive_pct": 62.6,
+   "train_exp": -0.0311,
+   "test_exp": 0.5475,
+   "by_timeframe": {
+    "15m": {
+     "trades": 111,
+     "total_r": 16.88,
+     "expectancy": 0.1521
+    },
+    "1d": {
+     "trades": 272,
+     "total_r": 123.74,
+     "expectancy": 0.4549
+    },
+    "1h": {
+     "trades": 176,
+     "total_r": 16.62,
+     "expectancy": 0.0945
+    },
+    "1m": {
+     "trades": 137,
+     "total_r": -0.75,
+     "expectancy": -0.0054
+    },
+    "1s": {
+     "trades": 1,
+     "total_r": 1.12,
+     "expectancy": 1.1237
+    },
+    "3m": {
+     "trades": 50,
+     "total_r": -16.42,
+     "expectancy": -0.3285
+    },
+    "4h": {
+     "trades": 112,
+     "total_r": 28.61,
+     "expectancy": 0.2553
+    },
+    "5m": {
+     "trades": 232,
+     "total_r": -14.57,
+     "expectancy": -0.0628
+    }
+   }
+  },
+  {
+   "family": "ema_cross",
+   "honor": false,
+   "params": {
+    "fast": 13,
+    "slow": 50,
+    "trend": "ema200",
+    "stop_atr": 1.5,
+    "rr": 3.0,
+    "kz": "london"
+   },
+   "trades": 1148,
+   "expectancy": 0.1147,
+   "profit_factor": 1.147,
+   "total_r": 131.69,
+   "positive_pct": 54.7,
+   "train_exp": -0.0208,
+   "test_exp": 0.4327,
+   "by_timeframe": {
+    "15m": {
+     "trades": 113,
+     "total_r": -1.49,
+     "expectancy": -0.0132
+    },
+    "1d": {
+     "trades": 306,
+     "total_r": 131.14,
+     "expectancy": 0.4286
+    },
+    "1h": {
+     "trades": 179,
+     "total_r": 19.64,
+     "expectancy": 0.1097
+    },
+    "1m": {
+     "trades": 145,
+     "total_r": -24.27,
+     "expectancy": -0.1674
+    },
+    "3m": {
+     "trades": 51,
+     "total_r": -3.94,
+     "expectancy": -0.0776
+    },
+    "4h": {
+     "trades": 118,
+     "total_r": 21.71,
+     "expectancy": 0.184
+    },
+    "5m": {
+     "trades": 236,
+     "total_r": -11.1,
+     "expectancy": -0.0471
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": false,
+   "params": {
+    "poi": "range",
+    "swing_n": 13,
+    "htf_n": 200,
+    "buf": 0.0,
+    "rr": 2.0,
+    "tp_mode": "liq",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   },
+   "trades": 444,
+   "expectancy": 0.2548,
+   "profit_factor": 1.341,
+   "total_r": 113.1,
+   "positive_pct": 45.9,
+   "train_exp": 0.1829,
+   "test_exp": 0.4015,
+   "by_timeframe": {
+    "15m": {
+     "trades": 35,
+     "total_r": 21.06,
+     "expectancy": 0.6019
+    },
+    "1d": {
+     "trades": 134,
+     "total_r": 2.95,
+     "expectancy": 0.0221
+    },
+    "1h": {
+     "trades": 133,
+     "total_r": 73.19,
+     "expectancy": 0.5504
+    },
+    "1m": {
+     "trades": 25,
+     "total_r": -4.16,
+     "expectancy": -0.1666
+    },
+    "3m": {
+     "trades": 10,
+     "total_r": -8.62,
+     "expectancy": -0.8614
+    },
+    "4h": {
+     "trades": 25,
+     "total_r": -7.12,
+     "expectancy": -0.2851
+    },
+    "5m": {
+     "trades": 82,
+     "total_r": 35.8,
+     "expectancy": 0.4366
+    }
+   }
+  },
+  {
+   "family": "ema_cross",
+   "honor": false,
+   "params": {
+    "fast": 13,
+    "slow": 50,
+    "trend": "ema100",
+    "stop_atr": 2.0,
+    "rr": 3.0,
+    "kz": "london"
+   },
+   "trades": 1429,
+   "expectancy": 0.1293,
+   "profit_factor": 1.17,
+   "total_r": 184.68,
+   "positive_pct": 57.0,
+   "train_exp": 0.0301,
+   "test_exp": 0.3644,
+   "by_timeframe": {
+    "15m": {
+     "trades": 145,
+     "total_r": 35.84,
+     "expectancy": 0.2472
+    },
+    "1d": {
+     "trades": 353,
+     "total_r": 152.81,
+     "expectancy": 0.4329
+    },
+    "1h": {
+     "trades": 229,
+     "total_r": 3.81,
+     "expectancy": 0.0167
+    },
+    "1m": {
+     "trades": 182,
+     "total_r": -26.68,
+     "expectancy": -0.1464
+    },
+    "1s": {
+     "trades": 1,
+     "total_r": 1.12,
+     "expectancy": 1.1237
+    },
+    "3m": {
+     "trades": 68,
+     "total_r": -15.49,
+     "expectancy": -0.2277
+    },
+    "4h": {
+     "trades": 139,
+     "total_r": 36.24,
+     "expectancy": 0.2607
+    },
+    "5m": {
+     "trades": 312,
+     "total_r": -2.97,
+     "expectancy": -0.0095
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": false,
+   "params": {
+    "poi": "range",
+    "swing_n": 20,
+    "htf_n": 200,
+    "buf": 0.0,
+    "rr": 2.0,
+    "tp_mode": "liq",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   },
+   "trades": 359,
+   "expectancy": 0.2844,
+   "profit_factor": 1.383,
+   "total_r": 102.09,
+   "positive_pct": 40.7,
+   "train_exp": 0.2309,
+   "test_exp": 0.4026,
+   "by_timeframe": {
+    "15m": {
+     "trades": 26,
+     "total_r": 26.13,
+     "expectancy": 1.0053
+    },
+    "1d": {
+     "trades": 108,
+     "total_r": 8.53,
+     "expectancy": 0.0793
+    },
+    "1h": {
+     "trades": 96,
+     "total_r": 46.57,
+     "expectancy": 0.4851
+    },
+    "1m": {
+     "trades": 21,
+     "total_r": -3.61,
+     "expectancy": -0.1724
+    },
+    "3m": {
+     "trades": 10,
+     "total_r": -8.62,
+     "expectancy": -0.8614
+    },
+    "4h": {
+     "trades": 21,
+     "total_r": -2.94,
+     "expectancy": -0.1401
+    },
+    "5m": {
+     "trades": 77,
+     "total_r": 36.03,
+     "expectancy": 0.4679
+    }
+   }
+  },
+  {
+   "family": "bollinger",
+   "honor": false,
+   "params": {
+    "bb_p": 50,
+    "bb_std": 3.0,
+    "confirm": "close",
+    "stop_atr": 1.5,
+    "rr": 2.0,
+    "trend": "ema200",
+    "kz": "ny_am"
+   },
+   "trades": 126,
+   "expectancy": 0.3512,
+   "profit_factor": 1.619,
+   "total_r": 44.23,
+   "positive_pct": 35.5,
+   "train_exp": 0.2673,
+   "test_exp": 0.5075,
+   "by_timeframe": {
+    "15m": {
+     "trades": 24,
+     "total_r": 13.16,
+     "expectancy": 0.5482
+    },
+    "1d": {
+     "trades": 30,
+     "total_r": -0.56,
+     "expectancy": -0.0185
+    },
+    "1h": {
+     "trades": 44,
+     "total_r": 16.48,
+     "expectancy": 0.3747
+    },
+    "1m": {
+     "trades": 4,
+     "total_r": 0.27,
+     "expectancy": 0.0689
+    },
+    "3m": {
+     "trades": 2,
+     "total_r": -0.04,
+     "expectancy": -0.0195
+    },
+    "4h": {
+     "trades": 14,
+     "total_r": 12.53,
+     "expectancy": 0.8952
+    },
+    "5m": {
+     "trades": 8,
+     "total_r": 2.39,
+     "expectancy": 0.2991
+    }
+   }
+  },
+  {
+   "family": "coh_sweep",
+   "honor": true,
+   "params": {
+    "swing_n": 5,
+    "htf_n": 100,
+    "confirm": "engulf",
+    "poi": "fvg",
+    "buf": 0.5,
+    "rr": 3.0,
+    "kz": "ny_am",
+    "trend": "ema100",
+    "tp_mode": "rr",
+    "atr_p": 14
+   },
+   "trades": 1555,
+   "expectancy": 0.0855,
+   "profit_factor": 1.12,
+   "total_r": 133.09,
+   "positive_pct": 59.6,
+   "train_exp": -0.0115,
+   "test_exp": 0.3181,
+   "by_timeframe": {
+    "15m": {
+     "trades": 141,
+     "total_r": -5.82,
+     "expectancy": -0.0413
+    },
+    "1d": {
+     "trades": 246,
+     "total_r": 96.29,
+     "expectancy": 0.3914
+    },
+    "1h": {
+     "trades": 484,
+     "total_r": 47.01,
+     "expectancy": 0.0971
+    },
+    "1m": {
+     "trades": 86,
+     "total_r": -30.05,
+     "expectancy": -0.3495
+    },
+    "3m": {
+     "trades": 48,
+     "total_r": -2.1,
+     "expectancy": -0.0439
+    },
+    "4h": {
+     "trades": 327,
+     "total_r": 36.28,
+     "expectancy": 0.1109
+    },
+    "5m": {
+     "trades": 223,
+     "total_r": -8.52,
+     "expectancy": -0.0382
+    }
+   }
+  },
+  {
+   "family": "ema_cross",
+   "honor": false,
+   "params": {
+    "fast": 5,
+    "slow": 100,
+    "trend": "ema200",
+    "stop_atr": 2.0,
+    "rr": 3.0,
+    "kz": "london"
+   },
+   "trades": 1155,
+   "expectancy": 0.0578,
+   "profit_factor": 1.074,
+   "total_r": 66.66,
+   "positive_pct": 52.8,
+   "train_exp": -0.0804,
+   "test_exp": 0.4003,
+   "by_timeframe": {
+    "15m": {
+     "trades": 123,
+     "total_r": 15.45,
+     "expectancy": 0.1257
+    },
+    "1d": {
+     "trades": 266,
+     "total_r": 87.64,
+     "expectancy": 0.3295
+    },
+    "1h": {
+     "trades": 220,
+     "total_r": 40.47,
+     "expectancy": 0.1841
+    },
+    "1m": {
+     "trades": 139,
+     "total_r": -9.21,
+     "expectancy": -0.0663
+    },
+    "1s": {
+     "trades": 2,
+     "total_r": -1.83,
+     "expectancy": -0.9128
+    },
+    "3m": {
+     "trades": 55,
+     "total_r": -30.67,
+     "expectancy": -0.5575
+    },
+    "4h": {
+     "trades": 104,
+     "total_r": 0.75,
+     "expectancy": 0.0074
+    },
+    "5m": {
+     "trades": 246,
+     "total_r": -35.94,
+     "expectancy": -0.1462
+    }
+   }
+  },
+  {
+   "family": "coh_sweep",
+   "honor": true,
+   "params": {
+    "swing_n": 5,
+    "htf_n": 100,
+    "confirm": "reclaim",
+    "poi": "fvg",
+    "buf": 0.5,
+    "rr": 3.0,
+    "kz": "ny_am",
+    "trend": "ema100",
+    "tp_mode": "rr",
+    "atr_p": 14
+   },
+   "trades": 1709,
+   "expectancy": 0.1003,
+   "profit_factor": 1.142,
+   "total_r": 171.35,
+   "positive_pct": 57.7,
+   "train_exp": 0.0186,
+   "test_exp": 0.2906,
+   "by_timeframe": {
+    "15m": {
+     "trades": 151,
+     "total_r": 14.72,
+     "expectancy": 0.0976
+    },
+    "1d": {
+     "trades": 288,
+     "total_r": 96.99,
+     "expectancy": 0.3368
+    },
+    "1h": {
+     "trades": 543,
+     "total_r": 54.37,
+     "expectancy": 0.1001
+    },
+    "1m": {
+     "trades": 86,
+     "total_r": -28.54,
+     "expectancy": -0.3319
+    },
+    "3m": {
+     "trades": 54,
+     "total_r": -5.82,
+     "expectancy": -0.1079
+    },
+    "4h": {
+     "trades": 348,
+     "total_r": 34.77,
+     "expectancy": 0.0999
+    },
+    "5m": {
+     "trades": 239,
+     "total_r": 4.86,
+     "expectancy": 0.0203
+    }
+   }
+  },
+  {
+   "family": "ema_cross",
+   "honor": false,
+   "params": {
+    "fast": 13,
+    "slow": 50,
+    "trend": "off",
+    "stop_atr": 2.0,
+    "rr": 3.0,
+    "kz": "london"
+   },
+   "trades": 1688,
+   "expectancy": 0.0933,
+   "profit_factor": 1.121,
+   "total_r": 157.53,
+   "positive_pct": 57.9,
+   "train_exp": 0.0149,
+   "test_exp": 0.2796,
+   "by_timeframe": {
+    "15m": {
+     "trades": 164,
+     "total_r": 47.53,
+     "expectancy": 0.2897
+    },
+    "1d": {
+     "trades": 404,
+     "total_r": 104.41,
+     "expectancy": 0.2585
+    },
+    "1h": {
+     "trades": 292,
+     "total_r": 4.67,
+     "expectancy": 0.016
+    },
+    "1m": {
+     "trades": 204,
+     "total_r": -41.31,
+     "expectancy": -0.2024
+    },
+    "1s": {
+     "trades": 1,
+     "total_r": 1.12,
+     "expectancy": 1.1237
+    },
+    "3m": {
+     "trades": 90,
+     "total_r": 8.41,
+     "expectancy": 0.0935
+    },
+    "4h": {
+     "trades": 169,
+     "total_r": 26.84,
+     "expectancy": 0.1588
+    },
+    "5m": {
+     "trades": 364,
+     "total_r": 5.86,
+     "expectancy": 0.0161
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": true,
+   "params": {
+    "poi": "range",
+    "swing_n": 8,
+    "htf_n": 50,
+    "buf": 0.5,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "ny_am",
+    "trend": "ema50",
+    "confirm": "choch"
+   },
+   "trades": 307,
+   "expectancy": 0.1861,
+   "profit_factor": 1.289,
+   "total_r": 57.13,
+   "positive_pct": 34.5,
+   "train_exp": 0.1044,
+   "test_exp": 0.4143,
+   "by_timeframe": {
+    "15m": {
+     "trades": 38,
+     "total_r": 9.51,
+     "expectancy": 0.2508
+    },
+    "1d": {
+     "trades": 28,
+     "total_r": -2.2,
+     "expectancy": -0.0781
+    },
+    "1h": {
+     "trades": 126,
+     "total_r": 36.95,
+     "expectancy": 0.2931
+    },
+    "1m": {
+     "trades": 22,
+     "total_r": -3.91,
+     "expectancy": -0.1775
+    },
+    "3m": {
+     "trades": 3,
+     "total_r": -3.81,
+     "expectancy": -1.2705
+    },
+    "4h": {
+     "trades": 48,
+     "total_r": 12.44,
+     "expectancy": 0.2592
+    },
+    "5m": {
+     "trades": 42,
+     "total_r": 8.15,
+     "expectancy": 0.1938
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": true,
+   "params": {
+    "poi": "range",
+    "swing_n": 5,
+    "htf_n": 50,
+    "buf": 0.5,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "ny_am",
+    "trend": "ema50",
+    "confirm": "choch"
+   },
+   "trades": 366,
+   "expectancy": 0.1667,
+   "profit_factor": 1.255,
+   "total_r": 61.01,
+   "positive_pct": 38.0,
+   "train_exp": 0.0858,
+   "test_exp": 0.3914,
+   "by_timeframe": {
+    "15m": {
+     "trades": 43,
+     "total_r": 4.19,
+     "expectancy": 0.0976
+    },
+    "1d": {
+     "trades": 37,
+     "total_r": -4.65,
+     "expectancy": -0.1256
+    },
+    "1h": {
+     "trades": 144,
+     "total_r": 33.46,
+     "expectancy": 0.2324
+    },
+    "1m": {
+     "trades": 24,
+     "total_r": -6.28,
+     "expectancy": -0.2613
+    },
+    "3m": {
+     "trades": 3,
+     "total_r": -3.81,
+     "expectancy": -1.2705
+    },
+    "4h": {
+     "trades": 65,
+     "total_r": 26.82,
+     "expectancy": 0.4128
+    },
+    "5m": {
+     "trades": 50,
+     "total_r": 11.28,
+     "expectancy": 0.2255
+    }
+   }
+  },
+  {
+   "family": "ema_cross",
+   "honor": false,
+   "params": {
+    "fast": 13,
+    "slow": 50,
+    "trend": "off",
+    "stop_atr": 1.5,
+    "rr": 3.0,
+    "kz": "london"
+   },
+   "trades": 1850,
+   "expectancy": 0.0917,
+   "profit_factor": 1.116,
+   "total_r": 169.64,
+   "positive_pct": 51.9,
+   "train_exp": 0.0052,
+   "test_exp": 0.2984,
+   "by_timeframe": {
+    "15m": {
+     "trades": 172,
+     "total_r": 48.99,
+     "expectancy": 0.2849
+    },
+    "1d": {
+     "trades": 494,
+     "total_r": 177.82,
+     "expectancy": 0.3599
+    },
+    "1h": {
+     "trades": 303,
+     "total_r": -9.59,
+     "expectancy": -0.0316
+    },
+    "1m": {
+     "trades": 227,
+     "total_r": -75.45,
+     "expectancy": -0.3323
+    },
+    "3m": {
+     "trades": 96,
+     "total_r": 12.95,
+     "expectancy": 0.135
+    },
+    "4h": {
+     "trades": 183,
+     "total_r": 13.57,
+     "expectancy": 0.0742
+    },
+    "5m": {
+     "trades": 375,
+     "total_r": 1.35,
+     "expectancy": 0.0035
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": false,
+   "params": {
+    "poi": "range",
+    "swing_n": 20,
+    "htf_n": 200,
+    "buf": 0.25,
+    "rr": 2.0,
+    "tp_mode": "liq",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   },
+   "trades": 358,
+   "expectancy": 0.2368,
+   "profit_factor": 1.322,
+   "total_r": 84.79,
+   "positive_pct": 37.0,
+   "train_exp": 0.2032,
+   "test_exp": 0.3104,
+   "by_timeframe": {
+    "15m": {
+     "trades": 26,
+     "total_r": 22.81,
+     "expectancy": 0.8773
+    },
+    "1d": {
+     "trades": 108,
+     "total_r": -4.52,
+     "expectancy": -0.0419
+    },
+    "1h": {
+     "trades": 96,
+     "total_r": 31.27,
+     "expectancy": 0.3257
+    },
+    "1m": {
+     "trades": 21,
+     "total_r": 1.25,
+     "expectancy": 0.0594
+    },
+    "3m": {
+     "trades": 10,
+     "total_r": -8.2,
+     "expectancy": -0.8211
+    },
+    "4h": {
+     "trades": 21,
+     "total_r": -3.41,
+     "expectancy": -0.1629
+    },
+    "5m": {
+     "trades": 76,
+     "total_r": 45.59,
+     "expectancy": 0.6
+    }
+   }
+  },
+  {
+   "family": "ema_cross",
+   "honor": false,
+   "params": {
+    "fast": 13,
+    "slow": 50,
+    "trend": "ema100",
+    "stop_atr": 1.5,
+    "rr": 3.0,
+    "kz": "london"
+   },
+   "trades": 1528,
+   "expectancy": 0.0986,
+   "profit_factor": 1.125,
+   "total_r": 150.64,
+   "positive_pct": 51.9,
+   "train_exp": 0.0206,
+   "test_exp": 0.2884,
+   "by_timeframe": {
+    "15m": {
+     "trades": 149,
+     "total_r": 30.13,
+     "expectancy": 0.2022
+    },
+    "1d": {
+     "trades": 410,
+     "total_r": 173.57,
+     "expectancy": 0.4233
+    },
+    "1h": {
+     "trades": 235,
+     "total_r": -1.66,
+     "expectancy": -0.0071
+    },
+    "1m": {
+     "trades": 194,
+     "total_r": -69.84,
+     "expectancy": -0.3599
+    },
+    "3m": {
+     "trades": 74,
+     "total_r": -5.41,
+     "expectancy": -0.073
+    },
+    "4h": {
+     "trades": 148,
+     "total_r": 25.87,
+     "expectancy": 0.1748
+    },
+    "5m": {
+     "trades": 318,
+     "total_r": -2.02,
+     "expectancy": -0.0064
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": true,
+   "params": {
+    "poi": "range",
+    "swing_n": 13,
+    "htf_n": 50,
+    "buf": 0.5,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "ny_am",
+    "trend": "ema50",
+    "confirm": "choch"
+   },
+   "trades": 269,
+   "expectancy": 0.1745,
+   "profit_factor": 1.272,
+   "total_r": 46.95,
+   "positive_pct": 30.0,
+   "train_exp": 0.0957,
+   "test_exp": 0.4171,
+   "by_timeframe": {
+    "15m": {
+     "trades": 34,
+     "total_r": 0.04,
+     "expectancy": 0.0013
+    },
+    "1d": {
+     "trades": 21,
+     "total_r": -5.61,
+     "expectancy": -0.2661
+    },
+    "1h": {
+     "trades": 116,
+     "total_r": 42.99,
+     "expectancy": 0.3705
+    },
+    "1m": {
+     "trades": 20,
+     "total_r": -1.74,
+     "expectancy": -0.0866
+    },
+    "3m": {
+     "trades": 3,
+     "total_r": -3.81,
+     "expectancy": -1.2705
+    },
+    "4h": {
+     "trades": 34,
+     "total_r": 7.79,
+     "expectancy": 0.2289
+    },
+    "5m": {
+     "trades": 41,
+     "total_r": 7.29,
+     "expectancy": 0.1776
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": false,
+   "params": {
+    "poi": "range",
+    "swing_n": 13,
+    "htf_n": 200,
+    "buf": 0.25,
+    "rr": 2.0,
+    "tp_mode": "liq",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   },
+   "trades": 442,
+   "expectancy": 0.1968,
+   "profit_factor": 1.266,
+   "total_r": 87.04,
+   "positive_pct": 38.8,
+   "train_exp": 0.1519,
+   "test_exp": 0.2888,
+   "by_timeframe": {
+    "15m": {
+     "trades": 35,
+     "total_r": 22.85,
+     "expectancy": 0.6529
+    },
+    "1d": {
+     "trades": 134,
+     "total_r": -9.49,
+     "expectancy": -0.0709
+    },
+    "1h": {
+     "trades": 132,
+     "total_r": 43.2,
+     "expectancy": 0.3271
+    },
+    "1m": {
+     "trades": 25,
+     "total_r": 0.87,
+     "expectancy": 0.0349
+    },
+    "3m": {
+     "trades": 10,
+     "total_r": -8.2,
+     "expectancy": -0.8211
+    },
+    "4h": {
+     "trades": 25,
+     "total_r": -7.58,
+     "expectancy": -0.3035
+    },
+    "5m": {
+     "trades": 81,
+     "total_r": 45.39,
+     "expectancy": 0.5605
+    }
+   }
+  },
+  {
+   "family": "bollinger",
+   "honor": false,
+   "params": {
+    "bb_p": 50,
+    "bb_std": 3.0,
+    "confirm": "close",
+    "stop_atr": 1.5,
+    "rr": 1.5,
+    "trend": "ema200",
+    "kz": "ny_am"
+   },
+   "trades": 127,
+   "expectancy": 0.242,
+   "profit_factor": 1.477,
+   "total_r": 30.72,
+   "positive_pct": 35.5,
+   "train_exp": 0.1637,
+   "test_exp": 0.3848,
+   "by_timeframe": {
+    "15m": {
+     "trades": 24,
+     "total_r": 11.66,
+     "expectancy": 0.4857
+    },
+    "1d": {
+     "trades": 31,
+     "total_r": -1.57,
+     "expectancy": -0.0507
+    },
+    "1h": {
+     "trades": 44,
+     "total_r": 8.48,
+     "expectancy": 0.1929
+    },
+    "1m": {
+     "trades": 4,
+     "total_r": 1.77,
+     "expectancy": 0.4439
+    },
+    "3m": {
+     "trades": 2,
+     "total_r": -0.54,
+     "expectancy": -0.2695
+    },
+    "4h": {
+     "trades": 14,
+     "total_r": 8.03,
+     "expectancy": 0.5738
+    },
+    "5m": {
+     "trades": 8,
+     "total_r": 2.89,
+     "expectancy": 0.3616
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": false,
+   "params": {
+    "poi": "range",
+    "swing_n": 5,
+    "htf_n": 200,
+    "buf": 0.0,
+    "rr": 2.0,
+    "tp_mode": "liq",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   },
+   "trades": 681,
+   "expectancy": 0.1592,
+   "profit_factor": 1.205,
+   "total_r": 108.48,
+   "positive_pct": 45.3,
+   "train_exp": 0.1188,
+   "test_exp": 0.2494,
+   "by_timeframe": {
+    "15m": {
+     "trades": 59,
+     "total_r": 32.85,
+     "expectancy": 0.5565
+    },
+    "1d": {
+     "trades": 181,
+     "total_r": -9.75,
+     "expectancy": -0.0538
+    },
+    "1h": {
+     "trades": 236,
+     "total_r": 63.47,
+     "expectancy": 0.2689
+    },
+    "1m": {
+     "trades": 41,
+     "total_r": -6.53,
+     "expectancy": -0.1593
+    },
+    "3m": {
+     "trades": 15,
+     "total_r": -1.09,
+     "expectancy": -0.0732
+    },
+    "4h": {
+     "trades": 36,
+     "total_r": -4.74,
+     "expectancy": -0.1313
+    },
+    "5m": {
+     "trades": 113,
+     "total_r": 34.27,
+     "expectancy": 0.3032
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": false,
+   "params": {
+    "poi": "range",
+    "swing_n": 20,
+    "htf_n": 200,
+    "buf": 0.0,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   },
+   "trades": 362,
+   "expectancy": 0.1883,
+   "profit_factor": 1.261,
+   "total_r": 68.14,
+   "positive_pct": 40.7,
+   "train_exp": 0.1468,
+   "test_exp": 0.2786,
+   "by_timeframe": {
+    "15m": {
+     "trades": 29,
+     "total_r": 22.84,
+     "expectancy": 0.7882
+    },
+    "1d": {
+     "trades": 108,
+     "total_r": -0.62,
+     "expectancy": -0.0054
+    },
+    "1h": {
+     "trades": 96,
+     "total_r": 23.19,
+     "expectancy": 0.2416
+    },
+    "1m": {
+     "trades": 21,
+     "total_r": -4.46,
+     "expectancy": -0.2129
+    },
+    "3m": {
+     "trades": 10,
+     "total_r": -9.62,
+     "expectancy": -0.9614
+    },
+    "4h": {
+     "trades": 21,
+     "total_r": -1.62,
+     "expectancy": -0.0774
+    },
+    "5m": {
+     "trades": 77,
+     "total_r": 38.43,
+     "expectancy": 0.4991
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": false,
+   "params": {
+    "poi": "range",
+    "swing_n": 13,
+    "htf_n": 200,
+    "buf": 0.0,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   },
+   "trades": 447,
+   "expectancy": 0.1695,
+   "profit_factor": 1.234,
+   "total_r": 75.75,
+   "positive_pct": 44.7,
+   "train_exp": 0.1272,
+   "test_exp": 0.2549,
+   "by_timeframe": {
+    "15m": {
+     "trades": 38,
+     "total_r": 16.78,
+     "expectancy": 0.4418
+    },
+    "1d": {
+     "trades": 134,
+     "total_r": -5.6,
+     "expectancy": -0.0417
+    },
+    "1h": {
+     "trades": 133,
+     "total_r": 44.78,
+     "expectancy": 0.3368
+    },
+    "1m": {
+     "trades": 25,
+     "total_r": -6.0,
+     "expectancy": -0.2406
+    },
+    "3m": {
+     "trades": 10,
+     "total_r": -9.62,
+     "expectancy": -0.9614
+    },
+    "4h": {
+     "trades": 25,
+     "total_r": -5.8,
+     "expectancy": -0.2325
+    },
+    "5m": {
+     "trades": 82,
+     "total_r": 41.21,
+     "expectancy": 0.5025
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": true,
+   "params": {
+    "poi": "range",
+    "swing_n": 20,
+    "htf_n": 50,
+    "buf": 0.5,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "ny_am",
+    "trend": "ema50",
+    "confirm": "choch"
+   },
+   "trades": 211,
+   "expectancy": 0.0789,
+   "profit_factor": 1.12,
+   "total_r": 16.62,
+   "positive_pct": 35.1,
+   "train_exp": -0.0656,
+   "test_exp": 0.4786,
+   "by_timeframe": {
+    "15m": {
+     "trades": 27,
+     "total_r": -2.8,
+     "expectancy": -0.1035
+    },
+    "1d": {
+     "trades": 17,
+     "total_r": -5.58,
+     "expectancy": -0.3268
+    },
+    "1h": {
+     "trades": 86,
+     "total_r": 21.64,
+     "expectancy": 0.2516
+    },
+    "1m": {
+     "trades": 17,
+     "total_r": -1.57,
+     "expectancy": -0.092
+    },
+    "3m": {
+     "trades": 3,
+     "total_r": -3.81,
+     "expectancy": -1.2705
+    },
+    "4h": {
+     "trades": 24,
+     "total_r": 3.93,
+     "expectancy": 0.1631
+    },
+    "5m": {
+     "trades": 37,
+     "total_r": 4.81,
+     "expectancy": 0.13
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": false,
+   "params": {
+    "poi": "range",
+    "swing_n": 20,
+    "htf_n": 200,
+    "buf": 0.25,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   },
+   "trades": 359,
+   "expectancy": 0.2015,
+   "profit_factor": 1.284,
+   "total_r": 72.37,
+   "positive_pct": 39.5,
+   "train_exp": 0.178,
+   "test_exp": 0.2533,
+   "by_timeframe": {
+    "15m": {
+     "trades": 27,
+     "total_r": 20.77,
+     "expectancy": 0.769
+    },
+    "1d": {
+     "trades": 108,
+     "total_r": 2.22,
+     "expectancy": 0.0204
+    },
+    "1h": {
+     "trades": 96,
+     "total_r": 23.48,
+     "expectancy": 0.2446
+    },
+    "1m": {
+     "trades": 21,
+     "total_r": 0.14,
+     "expectancy": 0.0061
+    },
+    "3m": {
+     "trades": 10,
+     "total_r": -9.2,
+     "expectancy": -0.9211
+    },
+    "4h": {
+     "trades": 21,
+     "total_r": -1.38,
+     "expectancy": -0.0663
+    },
+    "5m": {
+     "trades": 76,
+     "total_r": 36.34,
+     "expectancy": 0.4784
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": false,
+   "params": {
+    "poi": "range",
+    "swing_n": 13,
+    "htf_n": 200,
+    "buf": 0.25,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   },
+   "trades": 444,
+   "expectancy": 0.1654,
+   "profit_factor": 1.231,
+   "total_r": 73.45,
+   "positive_pct": 42.4,
+   "train_exp": 0.1227,
+   "test_exp": 0.2525,
+   "by_timeframe": {
+    "15m": {
+     "trades": 36,
+     "total_r": 18.8,
+     "expectancy": 0.5224
+    },
+    "1d": {
+     "trades": 134,
+     "total_r": -4.21,
+     "expectancy": -0.0314
+    },
+    "1h": {
+     "trades": 133,
+     "total_r": 39.71,
+     "expectancy": 0.2984
+    },
+    "1m": {
+     "trades": 25,
+     "total_r": -1.25,
+     "expectancy": -0.0499
+    },
+    "3m": {
+     "trades": 10,
+     "total_r": -9.2,
+     "expectancy": -0.9211
+    },
+    "4h": {
+     "trades": 25,
+     "total_r": -5.55,
+     "expectancy": -0.2223
+    },
+    "5m": {
+     "trades": 81,
+     "total_r": 35.15,
+     "expectancy": 0.434
+    }
+   }
+  },
+  {
+   "family": "ema_cross",
+   "honor": false,
+   "params": {
+    "fast": 5,
+    "slow": 34,
+    "trend": "ema200",
+    "stop_atr": 2.0,
+    "rr": 3.0,
+    "kz": "ny_am"
+   },
+   "trades": 2068,
+   "expectancy": 0.0854,
+   "profit_factor": 1.113,
+   "total_r": 176.71,
+   "positive_pct": 54.7,
+   "train_exp": 0.0345,
+   "test_exp": 0.2106,
+   "by_timeframe": {
+    "15m": {
+     "trades": 212,
+     "total_r": 66.04,
+     "expectancy": 0.3115
+    },
+    "1d": {
+     "trades": 363,
+     "total_r": 71.14,
+     "expectancy": 0.196
+    },
+    "1h": {
+     "trades": 545,
+     "total_r": 69.02,
+     "expectancy": 0.1266
+    },
+    "1m": {
+     "trades": 238,
+     "total_r": -80.55,
+     "expectancy": -0.3385
+    },
+    "3m": {
+     "trades": 71,
+     "total_r": -29.91,
+     "expectancy": -0.4214
+    },
+    "4h": {
+     "trades": 260,
+     "total_r": 60.67,
+     "expectancy": 0.2333
+    },
+    "5m": {
+     "trades": 379,
+     "total_r": 20.3,
+     "expectancy": 0.0536
+    }
+   }
+  },
+  {
+   "family": "ema_cross",
+   "honor": false,
+   "params": {
+    "fast": 13,
+    "slow": 50,
+    "trend": "ema200",
+    "stop_atr": 2.0,
+    "rr": 2.0,
+    "kz": "london"
+   },
+   "trades": 1109,
+   "expectancy": 0.0596,
+   "profit_factor": 1.089,
+   "total_r": 66.15,
+   "positive_pct": 52.8,
+   "train_exp": -0.0336,
+   "test_exp": 0.2788,
+   "by_timeframe": {
+    "15m": {
+     "trades": 111,
+     "total_r": 2.88,
+     "expectancy": 0.026
+    },
+    "1d": {
+     "trades": 288,
+     "total_r": 81.62,
+     "expectancy": 0.2833
+    },
+    "1h": {
+     "trades": 177,
+     "total_r": 5.45,
+     "expectancy": 0.0308
+    },
+    "1m": {
+     "trades": 137,
+     "total_r": -15.1,
+     "expectancy": -0.1102
+    },
+    "3m": {
+     "trades": 50,
+     "total_r": -8.42,
+     "expectancy": -0.1685
+    },
+    "4h": {
+     "trades": 114,
+     "total_r": 17.29,
+     "expectancy": 0.1516
+    },
+    "5m": {
+     "trades": 232,
+     "total_r": -17.57,
+     "expectancy": -0.0757
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": false,
+   "params": {
+    "poi": "range",
+    "swing_n": 20,
+    "htf_n": 200,
+    "buf": 0.5,
+    "rr": 2.0,
+    "tp_mode": "liq",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   },
+   "trades": 355,
+   "expectancy": 0.2154,
+   "profit_factor": 1.3,
+   "total_r": 76.46,
+   "positive_pct": 35.8,
+   "train_exp": 0.2081,
+   "test_exp": 0.2316,
+   "by_timeframe": {
+    "15m": {
+     "trades": 26,
+     "total_r": 22.87,
+     "expectancy": 0.8795
+    },
+    "1d": {
+     "trades": 107,
+     "total_r": -0.87,
+     "expectancy": -0.0082
+    },
+    "1h": {
+     "trades": 96,
+     "total_r": 27.73,
+     "expectancy": 0.289
+    },
+    "1m": {
+     "trades": 20,
+     "total_r": -5.42,
+     "expectancy": -0.2714
+    },
+    "3m": {
+     "trades": 10,
+     "total_r": -7.89,
+     "expectancy": -0.7894
+    },
+    "4h": {
+     "trades": 21,
+     "total_r": -3.82,
+     "expectancy": -0.1818
+    },
+    "5m": {
+     "trades": 75,
+     "total_r": 43.86,
+     "expectancy": 0.5849
+    }
+   }
+  },
+  {
+   "family": "ema_cross",
+   "honor": false,
+   "params": {
+    "fast": 13,
+    "slow": 50,
+    "trend": "ema200",
+    "stop_atr": 1.5,
+    "rr": 2.0,
+    "kz": "london"
+   },
+   "trades": 1156,
+   "expectancy": 0.0511,
+   "profit_factor": 1.075,
+   "total_r": 59.15,
+   "positive_pct": 50.0,
+   "train_exp": -0.0442,
+   "test_exp": 0.2761,
+   "by_timeframe": {
+    "15m": {
+     "trades": 113,
+     "total_r": -3.49,
+     "expectancy": -0.0309
+    },
+    "1d": {
+     "trades": 316,
+     "total_r": 100.29,
+     "expectancy": 0.3174
+    },
+    "1h": {
+     "trades": 181,
+     "total_r": 9.94,
+     "expectancy": 0.0549
+    },
+    "1m": {
+     "trades": 141,
+     "total_r": -34.26,
+     "expectancy": -0.243
+    },
+    "3m": {
+     "trades": 51,
+     "total_r": -9.94,
+     "expectancy": -0.1952
+    },
+    "4h": {
+     "trades": 118,
+     "total_r": -5.29,
+     "expectancy": -0.0448
+    },
+    "5m": {
+     "trades": 236,
+     "total_r": 1.9,
+     "expectancy": 0.008
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": false,
+   "params": {
+    "poi": "range",
+    "swing_n": 20,
+    "htf_n": 200,
+    "buf": 0.5,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   },
+   "trades": 356,
+   "expectancy": 0.1732,
+   "profit_factor": 1.247,
+   "total_r": 61.66,
+   "positive_pct": 37.0,
+   "train_exp": 0.1398,
+   "test_exp": 0.2469,
+   "by_timeframe": {
+    "15m": {
+     "trades": 26,
+     "total_r": 21.43,
+     "expectancy": 0.8235
+    },
+    "1d": {
+     "trades": 107,
+     "total_r": 1.76,
+     "expectancy": 0.0165
+    },
+    "1h": {
+     "trades": 96,
+     "total_r": 24.34,
+     "expectancy": 0.2536
+    },
+    "1m": {
+     "trades": 21,
+     "total_r": 0.6,
+     "expectancy": 0.0289
+    },
+    "3m": {
+     "trades": 10,
+     "total_r": -8.89,
+     "expectancy": -0.8894
+    },
+    "4h": {
+     "trades": 21,
+     "total_r": -5.57,
+     "expectancy": -0.2652
+    },
+    "5m": {
+     "trades": 75,
+     "total_r": 27.99,
+     "expectancy": 0.3731
+    }
+   }
+  },
+  {
+   "family": "coh_trinity",
+   "honor": false,
+   "params": {
+    "poi": "range",
+    "swing_n": 5,
+    "htf_n": 100,
+    "buf": 0.0,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   },
+   "trades": 759,
+   "expectancy": 0.1066,
+   "profit_factor": 1.144,
+   "total_r": 80.93,
+   "positive_pct": 45.4,
+   "train_exp": 0.0536,
+   "test_exp": 0.2358,
+   "by_timeframe": {
+    "15m": {
+     "trades": 66,
+     "total_r": 17.28,
+     "expectancy": 0.2619
+    },
+    "1d": {
+     "trades": 196,
+     "total_r": -21.32,
+     "expectancy": -0.1088
+    },
+    "1h": {
+     "trades": 260,
+     "total_r": 70.06,
+     "expectancy": 0.2694
+    },
+    "1m": {
+     "trades": 53,
+     "total_r": -8.73,
+     "expectancy": -0.1647
+    },
+    "1s": {
+     "trades": 1,
+     "total_r": -0.75,
+     "expectancy": -0.7488
+    },
+    "3m": {
+     "trades": 18,
+     "total_r": -11.89,
+     "expectancy": -0.6604
+    },
+    "4h": {
+     "trades": 40,
+     "total_r": -0.79,
+     "expectancy": -0.0196
+    },
+    "5m": {
+     "trades": 125,
+     "total_r": 37.07,
+     "expectancy": 0.2965
+    }
+   }
+  }
+ ],
+ "by_timeframe": {
+  "15m": {
+   "mode": "coh_sweep",
+   "honor": true,
+   "trades": 194,
+   "expectancy": 0.3491,
+   "total_r": 67.7,
+   "params": {
+    "swing_n": 10,
+    "htf_n": 100,
+    "confirm": "engulf",
+    "poi": "range",
+    "buf": 0.5,
+    "rr": 3.0,
+    "kz": "ny_am",
+    "trend": "off",
+    "tp_mode": "rr",
+    "atr_p": 14
+   }
+  },
+  "1d": {
+   "mode": "ema_cross",
+   "honor": false,
+   "trades": 494,
+   "expectancy": 0.3599,
+   "total_r": 177.82,
+   "params": {
+    "fast": 13,
+    "slow": 50,
+    "trend": "off",
+    "stop_atr": 1.5,
+    "rr": 3.0,
+    "kz": "london"
+   }
+  },
+  "1h": {
+   "mode": "coh_sweep",
+   "honor": true,
+   "trades": 1216,
+   "expectancy": 0.0833,
+   "total_r": 101.33,
+   "params": {
+    "swing_n": 5,
+    "htf_n": 100,
+    "confirm": "reclaim",
+    "poi": "none",
+    "buf": 0.5,
+    "rr": 3.0,
+    "kz": "ny_am",
+    "trend": "ema100",
+    "tp_mode": "rr",
+    "atr_p": 14
+   }
+  },
+  "1m": {
+   "mode": "coh_trinity",
+   "honor": false,
+   "trades": 41,
+   "expectancy": 0.4862,
+   "total_r": 19.95,
+   "params": {
+    "poi": "ob",
+    "swing_n": 20,
+    "htf_n": 100,
+    "buf": 0.25,
+    "rr": 3.0,
+    "tp_mode": "rr",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   }
+  },
+  "3m": {
+   "mode": "ema_cross",
+   "honor": false,
+   "trades": 96,
+   "expectancy": 0.135,
+   "total_r": 12.95,
+   "params": {
+    "fast": 13,
+    "slow": 50,
+    "trend": "off",
+    "stop_atr": 1.5,
+    "rr": 3.0,
+    "kz": "london"
+   }
+  },
+  "4h": {
+   "mode": "ema_cross",
+   "honor": false,
+   "trades": 412,
+   "expectancy": 0.2826,
+   "total_r": 116.44,
+   "params": {
+    "fast": 3,
+    "slow": 50,
+    "trend": "ema100",
+    "stop_atr": 1.5,
+    "rr": 3.0,
+    "kz": "ny_am"
+   }
+  },
+  "5m": {
+   "mode": "coh_trinity",
+   "honor": false,
+   "trades": 111,
+   "expectancy": 0.4224,
+   "total_r": 46.89,
+   "params": {
+    "poi": "range",
+    "swing_n": 5,
+    "htf_n": 200,
+    "buf": 0.5,
+    "rr": 2.0,
+    "tp_mode": "liq",
+    "kz": "london",
+    "trend": "off",
+    "confirm": "choch"
+   }
+  },
+  "1s": {
+   "mode": "none (fee gate)",
+   "honor": false,
+   "trades": 0,
+   "expectancy": 0.0,
+   "total_r": 0.0,
+   "params": {},
+   "note": "0.12% crypto round-trip fee is larger than typical 1s moves"
+  }
+ },
+ "timeframes": [
+  "15m",
+  "1d",
+  "1h",
+  "1m",
+  "1s",
+  "3m",
+  "4h",
+  "5m"
+ ],
+ "fees": {
+  "crypto_round_trip_pct": 0.12,
+  "fx_round_trip_pct": 0.012,
+  "futures": "commission + 1 tick slippage round trip",
+  "note": "All results are NET of round-trip fees. Entry at next bar open; same-bar SL/TP counts as a loss (conservative). Train = first 70%, test = last 30% of each dataset."
+ },
+ "rules": {
+  "code_of_honor": [
+   "HTF POI (OB/FVG/range/EMA) + LTF liquidity sweep + D-flip (CHoCH)",
+   "NY kill hours 06:00-09:00 MST = 13:00-16:00 UTC",
+   "SL beyond the swept leg extreme + ATR buffer",
+   "TP at RR 1:1-1:2+ or opposite HTF liquidity",
+   "max 2 trades/day, daily stop -2.5R, daily target +4R",
+   "pause after 2 consecutive losses",
+   "no averaging into losers; scaling only in profit (enforced by engine)"
+  ]
+ }
+}

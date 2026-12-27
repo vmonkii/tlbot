@@ -1,0 +1,1298 @@
+{
+ "generated_at": "2026-12-17 16:02 UTC",
+ "source_note": "Reel @italian_founder DhDSD6URMuc + AlgoTradingHub public templates; crypto time-of-day from Quantpedia/Janorium.",
+ "datasets": [
+  "ADAUSDT_1h",
+  "AVAXUSDT_1h",
+  "BNBUSDT_1h",
+  "BTCUSDT_1h",
+  "DOGEUSDT_1h",
+  "ES_F_1h",
+  "ES_F_5m",
+  "ETHUSDT_1h",
+  "GC_F_1h",
+  "LINKUSDT_1h",
+  "LTCUSDT_1h",
+  "NQ_F_1h",
+  "NQ_F_5m",
+  "SOLUSDT_1h",
+  "XRPUSDT_1h"
+ ],
+ "families": {
+  "ath_internal_bar_strength": {
+   "mode": "ath_internal_bar_strength",
+   "timeframe": "5m",
+   "params": {
+    "threshold": 0.05,
+    "exit_threshold": 0.5,
+    "max_sessions": 5
+   },
+   "all": {
+    "trades": 8,
+    "win_rate": 75.0,
+    "expectancy": 4.654,
+    "total_r": 37.23,
+    "profit_factor": 10.811,
+    "max_dd": 2.04,
+    "avg_win": 6.838,
+    "avg_loss": -1.898,
+    "positive_datasets_pct": 100.0,
+    "datasets": 2
+   },
+   "train": {
+    "trades": 5,
+    "win_rate": 80.0,
+    "expectancy": 5.5523,
+    "total_r": 27.76,
+    "profit_factor": 14.61,
+    "max_dd": 2.04,
+    "avg_win": 7.45,
+    "avg_loss": -2.04
+   },
+   "test": {
+    "trades": 3,
+    "win_rate": 66.67,
+    "expectancy": 3.1569,
+    "total_r": 9.47,
+    "profit_factor": 6.396,
+    "max_dd": 1.76,
+    "avg_win": 5.613,
+    "avg_loss": -1.755
+   },
+   "positive_datasets_pct": 100.0,
+   "passed": false,
+   "score": 46.9037,
+   "top": [
+    {
+     "params": {
+      "threshold": 0.05,
+      "exit_threshold": 0.5,
+      "max_sessions": 5
+     },
+     "all": {
+      "trades": 8,
+      "win_rate": 75.0,
+      "expectancy": 4.654,
+      "total_r": 37.23,
+      "profit_factor": 10.811,
+      "max_dd": 2.04,
+      "avg_win": 6.838,
+      "avg_loss": -1.898,
+      "positive_datasets_pct": 100.0,
+      "datasets": 2
+     },
+     "train": {
+      "trades": 5,
+      "win_rate": 80.0,
+      "expectancy": 5.5523,
+      "total_r": 27.76,
+      "profit_factor": 14.61,
+      "max_dd": 2.04,
+      "avg_win": 7.45,
+      "avg_loss": -2.04
+     },
+     "test": {
+      "trades": 3,
+      "win_rate": 66.67,
+      "expectancy": 3.1569,
+      "total_r": 9.47,
+      "profit_factor": 6.396,
+      "max_dd": 1.76,
+      "avg_win": 5.613,
+      "avg_loss": -1.755
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 46.9037
+    },
+    {
+     "params": {
+      "threshold": 0.05,
+      "exit_threshold": 0.5,
+      "max_sessions": 10
+     },
+     "all": {
+      "trades": 8,
+      "win_rate": 75.0,
+      "expectancy": 4.654,
+      "total_r": 37.23,
+      "profit_factor": 10.811,
+      "max_dd": 2.04,
+      "avg_win": 6.838,
+      "avg_loss": -1.898,
+      "positive_datasets_pct": 100.0,
+      "datasets": 2
+     },
+     "train": {
+      "trades": 5,
+      "win_rate": 80.0,
+      "expectancy": 5.5523,
+      "total_r": 27.76,
+      "profit_factor": 14.61,
+      "max_dd": 2.04,
+      "avg_win": 7.45,
+      "avg_loss": -2.04
+     },
+     "test": {
+      "trades": 3,
+      "win_rate": 66.67,
+      "expectancy": 3.1569,
+      "total_r": 9.47,
+      "profit_factor": 6.396,
+      "max_dd": 1.76,
+      "avg_win": 5.613,
+      "avg_loss": -1.755
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 46.9037
+    },
+    {
+     "params": {
+      "threshold": 0.05,
+      "exit_threshold": 0.5,
+      "max_sessions": 20
+     },
+     "all": {
+      "trades": 8,
+      "win_rate": 75.0,
+      "expectancy": 4.654,
+      "total_r": 37.23,
+      "profit_factor": 10.811,
+      "max_dd": 2.04,
+      "avg_win": 6.838,
+      "avg_loss": -1.898,
+      "positive_datasets_pct": 100.0,
+      "datasets": 2
+     },
+     "train": {
+      "trades": 5,
+      "win_rate": 80.0,
+      "expectancy": 5.5523,
+      "total_r": 27.76,
+      "profit_factor": 14.61,
+      "max_dd": 2.04,
+      "avg_win": 7.45,
+      "avg_loss": -2.04
+     },
+     "test": {
+      "trades": 3,
+      "win_rate": 66.67,
+      "expectancy": 3.1569,
+      "total_r": 9.47,
+      "profit_factor": 6.396,
+      "max_dd": 1.76,
+      "avg_win": 5.613,
+      "avg_loss": -1.755
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 46.9037
+    },
+    {
+     "params": {
+      "threshold": 0.1,
+      "exit_threshold": 0.5,
+      "max_sessions": 5
+     },
+     "all": {
+      "trades": 8,
+      "win_rate": 75.0,
+      "expectancy": 4.654,
+      "total_r": 37.23,
+      "profit_factor": 10.811,
+      "max_dd": 2.04,
+      "avg_win": 6.838,
+      "avg_loss": -1.898,
+      "positive_datasets_pct": 100.0,
+      "datasets": 2
+     },
+     "train": {
+      "trades": 5,
+      "win_rate": 80.0,
+      "expectancy": 5.5523,
+      "total_r": 27.76,
+      "profit_factor": 14.61,
+      "max_dd": 2.04,
+      "avg_win": 7.45,
+      "avg_loss": -2.04
+     },
+     "test": {
+      "trades": 3,
+      "win_rate": 66.67,
+      "expectancy": 3.1569,
+      "total_r": 9.47,
+      "profit_factor": 6.396,
+      "max_dd": 1.76,
+      "avg_win": 5.613,
+      "avg_loss": -1.755
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 46.9037
+    },
+    {
+     "params": {
+      "threshold": 0.1,
+      "exit_threshold": 0.5,
+      "max_sessions": 10
+     },
+     "all": {
+      "trades": 8,
+      "win_rate": 75.0,
+      "expectancy": 4.654,
+      "total_r": 37.23,
+      "profit_factor": 10.811,
+      "max_dd": 2.04,
+      "avg_win": 6.838,
+      "avg_loss": -1.898,
+      "positive_datasets_pct": 100.0,
+      "datasets": 2
+     },
+     "train": {
+      "trades": 5,
+      "win_rate": 80.0,
+      "expectancy": 5.5523,
+      "total_r": 27.76,
+      "profit_factor": 14.61,
+      "max_dd": 2.04,
+      "avg_win": 7.45,
+      "avg_loss": -2.04
+     },
+     "test": {
+      "trades": 3,
+      "win_rate": 66.67,
+      "expectancy": 3.1569,
+      "total_r": 9.47,
+      "profit_factor": 6.396,
+      "max_dd": 1.76,
+      "avg_win": 5.613,
+      "avg_loss": -1.755
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 46.9037
+    }
+   ]
+  },
+  "ath_turnaround_tuesday": {
+   "mode": "ath_turnaround_tuesday",
+   "timeframe": "1h",
+   "params": {
+    "sma_n": 40,
+    "entry_min": 545,
+    "exit_min": 1380,
+    "stop_atr": 0.0
+   },
+   "all": {
+    "trades": 135,
+    "win_rate": 57.78,
+    "expectancy": 0.8227,
+    "total_r": 111.07,
+    "profit_factor": 1.783,
+    "max_dd": 42.31,
+    "avg_win": 3.243,
+    "avg_loss": -2.489,
+    "positive_datasets_pct": 100.0,
+    "datasets": 3
+   },
+   "train": {
+    "trades": 76,
+    "win_rate": 64.47,
+    "expectancy": 1.4164,
+    "total_r": 107.64,
+    "profit_factor": 2.855,
+    "max_dd": 19.0,
+    "avg_win": 3.381,
+    "avg_loss": -2.149
+   },
+   "test": {
+    "trades": 59,
+    "win_rate": 49.15,
+    "expectancy": 0.0581,
+    "total_r": 3.43,
+    "profit_factor": 1.041,
+    "max_dd": 42.31,
+    "avg_win": 3.008,
+    "avg_loss": -2.794
+   },
+   "positive_datasets_pct": 100.0,
+   "passed": true,
+   "score": 6.5588,
+   "top": [
+    {
+     "params": {
+      "sma_n": 40,
+      "entry_min": 545,
+      "exit_min": 1380,
+      "stop_atr": 0.0
+     },
+     "all": {
+      "trades": 135,
+      "win_rate": 57.78,
+      "expectancy": 0.8227,
+      "total_r": 111.07,
+      "profit_factor": 1.783,
+      "max_dd": 42.31,
+      "avg_win": 3.243,
+      "avg_loss": -2.489,
+      "positive_datasets_pct": 100.0,
+      "datasets": 3
+     },
+     "train": {
+      "trades": 76,
+      "win_rate": 64.47,
+      "expectancy": 1.4164,
+      "total_r": 107.64,
+      "profit_factor": 2.855,
+      "max_dd": 19.0,
+      "avg_win": 3.381,
+      "avg_loss": -2.149
+     },
+     "test": {
+      "trades": 59,
+      "win_rate": 49.15,
+      "expectancy": 0.0581,
+      "total_r": 3.43,
+      "profit_factor": 1.041,
+      "max_dd": 42.31,
+      "avg_win": 3.008,
+      "avg_loss": -2.794
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 6.5588
+    },
+    {
+     "params": {
+      "sma_n": 40,
+      "entry_min": 570,
+      "exit_min": 1380,
+      "stop_atr": 0.0
+     },
+     "all": {
+      "trades": 135,
+      "win_rate": 57.78,
+      "expectancy": 0.8227,
+      "total_r": 111.07,
+      "profit_factor": 1.783,
+      "max_dd": 42.31,
+      "avg_win": 3.243,
+      "avg_loss": -2.489,
+      "positive_datasets_pct": 100.0,
+      "datasets": 3
+     },
+     "train": {
+      "trades": 76,
+      "win_rate": 64.47,
+      "expectancy": 1.4164,
+      "total_r": 107.64,
+      "profit_factor": 2.855,
+      "max_dd": 19.0,
+      "avg_win": 3.381,
+      "avg_loss": -2.149
+     },
+     "test": {
+      "trades": 59,
+      "win_rate": 49.15,
+      "expectancy": 0.0581,
+      "total_r": 3.43,
+      "profit_factor": 1.041,
+      "max_dd": 42.31,
+      "avg_win": 3.008,
+      "avg_loss": -2.794
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 6.5588
+    },
+    {
+     "params": {
+      "sma_n": 25,
+      "entry_min": 545,
+      "exit_min": 1380,
+      "stop_atr": 0.0
+     },
+     "all": {
+      "trades": 146,
+      "win_rate": 56.16,
+      "expectancy": 0.7238,
+      "total_r": 105.67,
+      "profit_factor": 1.669,
+      "max_dd": 38.38,
+      "avg_win": 3.215,
+      "avg_loss": -2.468,
+      "positive_datasets_pct": 100.0,
+      "datasets": 3
+     },
+     "train": {
+      "trades": 84,
+      "win_rate": 60.71,
+      "expectancy": 1.2418,
+      "total_r": 104.31,
+      "profit_factor": 2.503,
+      "max_dd": 17.94,
+      "avg_win": 3.406,
+      "avg_loss": -2.104
+     },
+     "test": {
+      "trades": 62,
+      "win_rate": 50.0,
+      "expectancy": 0.0219,
+      "total_r": 1.36,
+      "profit_factor": 1.015,
+      "max_dd": 38.38,
+      "avg_win": 2.901,
+      "avg_loss": -2.857
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 5.5604
+    },
+    {
+     "params": {
+      "sma_n": 25,
+      "entry_min": 570,
+      "exit_min": 1380,
+      "stop_atr": 0.0
+     },
+     "all": {
+      "trades": 146,
+      "win_rate": 56.16,
+      "expectancy": 0.7238,
+      "total_r": 105.67,
+      "profit_factor": 1.669,
+      "max_dd": 38.38,
+      "avg_win": 3.215,
+      "avg_loss": -2.468,
+      "positive_datasets_pct": 100.0,
+      "datasets": 3
+     },
+     "train": {
+      "trades": 84,
+      "win_rate": 60.71,
+      "expectancy": 1.2418,
+      "total_r": 104.31,
+      "profit_factor": 2.503,
+      "max_dd": 17.94,
+      "avg_win": 3.406,
+      "avg_loss": -2.104
+     },
+     "test": {
+      "trades": 62,
+      "win_rate": 50.0,
+      "expectancy": 0.0219,
+      "total_r": 1.36,
+      "profit_factor": 1.015,
+      "max_dd": 38.38,
+      "avg_win": 2.901,
+      "avg_loss": -2.857
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 5.5604
+    },
+    {
+     "params": {
+      "sma_n": 40,
+      "entry_min": 545,
+      "exit_min": 1380,
+      "stop_atr": 2.0
+     },
+     "all": {
+      "trades": 135,
+      "win_rate": 45.19,
+      "expectancy": 0.3031,
+      "total_r": 40.92,
+      "profit_factor": 1.301,
+      "max_dd": 30.7,
+      "avg_win": 2.898,
+      "avg_loss": -1.836,
+      "positive_datasets_pct": 100.0,
+      "datasets": 3
+     },
+     "train": {
+      "trades": 76,
+      "win_rate": 55.26,
+      "expectancy": 0.7565,
+      "total_r": 57.49,
+      "profit_factor": 1.911,
+      "max_dd": 16.09,
+      "avg_win": 2.872,
+      "avg_loss": -1.857
+     },
+     "test": {
+      "trades": 59,
+      "win_rate": 32.2,
+      "expectancy": -0.2809,
+      "total_r": -16.57,
+      "profit_factor": 0.772,
+      "max_dd": 30.7,
+      "avg_win": 2.956,
+      "avg_loss": -1.819
+     },
+     "positive_datasets_pct": 100.0,
+     "score": -0.6369
+    }
+   ]
+  },
+  "ath_friday_range_monday_short": {
+   "mode": "ath_friday_range_monday_short",
+   "timeframe": "5m",
+   "params": {
+    "stop_atr": 0.05,
+    "target_atr": 0.75
+   },
+   "all": {
+    "trades": 10,
+    "win_rate": 0.0,
+    "expectancy": -0.0518,
+    "total_r": -0.52,
+    "profit_factor": 0.0,
+    "max_dd": 0.52,
+    "avg_win": 0.0,
+    "avg_loss": -0.052,
+    "positive_datasets_pct": 0.0,
+    "datasets": 2
+   },
+   "train": {
+    "trades": 9,
+    "win_rate": 0.0,
+    "expectancy": -0.0519,
+    "total_r": -0.47,
+    "profit_factor": 0.0,
+    "max_dd": 0.47,
+    "avg_win": 0.0,
+    "avg_loss": -0.052
+   },
+   "test": {
+    "trades": 1,
+    "win_rate": 0.0,
+    "expectancy": -0.0506,
+    "total_r": -0.05,
+    "profit_factor": 0.0,
+    "max_dd": 0.05,
+    "avg_win": 0.0,
+    "avg_loss": -0.051
+   },
+   "positive_datasets_pct": 0.0,
+   "passed": false,
+   "score": -0.5821,
+   "top": [
+    {
+     "params": {
+      "stop_atr": 0.05,
+      "target_atr": 0.75
+     },
+     "all": {
+      "trades": 10,
+      "win_rate": 0.0,
+      "expectancy": -0.0518,
+      "total_r": -0.52,
+      "profit_factor": 0.0,
+      "max_dd": 0.52,
+      "avg_win": 0.0,
+      "avg_loss": -0.052,
+      "positive_datasets_pct": 0.0,
+      "datasets": 2
+     },
+     "train": {
+      "trades": 9,
+      "win_rate": 0.0,
+      "expectancy": -0.0519,
+      "total_r": -0.47,
+      "profit_factor": 0.0,
+      "max_dd": 0.47,
+      "avg_win": 0.0,
+      "avg_loss": -0.052
+     },
+     "test": {
+      "trades": 1,
+      "win_rate": 0.0,
+      "expectancy": -0.0506,
+      "total_r": -0.05,
+      "profit_factor": 0.0,
+      "max_dd": 0.05,
+      "avg_win": 0.0,
+      "avg_loss": -0.051
+     },
+     "positive_datasets_pct": 0.0,
+     "score": -0.5821
+    },
+    {
+     "params": {
+      "stop_atr": 0.05,
+      "target_atr": 1.0
+     },
+     "all": {
+      "trades": 10,
+      "win_rate": 0.0,
+      "expectancy": -0.0518,
+      "total_r": -0.52,
+      "profit_factor": 0.0,
+      "max_dd": 0.52,
+      "avg_win": 0.0,
+      "avg_loss": -0.052,
+      "positive_datasets_pct": 0.0,
+      "datasets": 2
+     },
+     "train": {
+      "trades": 9,
+      "win_rate": 0.0,
+      "expectancy": -0.0519,
+      "total_r": -0.47,
+      "profit_factor": 0.0,
+      "max_dd": 0.47,
+      "avg_win": 0.0,
+      "avg_loss": -0.052
+     },
+     "test": {
+      "trades": 1,
+      "win_rate": 0.0,
+      "expectancy": -0.0506,
+      "total_r": -0.05,
+      "profit_factor": 0.0,
+      "max_dd": 0.05,
+      "avg_win": 0.0,
+      "avg_loss": -0.051
+     },
+     "positive_datasets_pct": 0.0,
+     "score": -0.5821
+    },
+    {
+     "params": {
+      "stop_atr": 0.05,
+      "target_atr": 1.5
+     },
+     "all": {
+      "trades": 10,
+      "win_rate": 0.0,
+      "expectancy": -0.0518,
+      "total_r": -0.52,
+      "profit_factor": 0.0,
+      "max_dd": 0.52,
+      "avg_win": 0.0,
+      "avg_loss": -0.052,
+      "positive_datasets_pct": 0.0,
+      "datasets": 2
+     },
+     "train": {
+      "trades": 9,
+      "win_rate": 0.0,
+      "expectancy": -0.0519,
+      "total_r": -0.47,
+      "profit_factor": 0.0,
+      "max_dd": 0.47,
+      "avg_win": 0.0,
+      "avg_loss": -0.052
+     },
+     "test": {
+      "trades": 1,
+      "win_rate": 0.0,
+      "expectancy": -0.0506,
+      "total_r": -0.05,
+      "profit_factor": 0.0,
+      "max_dd": 0.05,
+      "avg_win": 0.0,
+      "avg_loss": -0.051
+     },
+     "positive_datasets_pct": 0.0,
+     "score": -0.5821
+    },
+    {
+     "params": {
+      "stop_atr": 0.1,
+      "target_atr": 0.75
+     },
+     "all": {
+      "trades": 10,
+      "win_rate": 0.0,
+      "expectancy": -0.1018,
+      "total_r": -1.02,
+      "profit_factor": 0.0,
+      "max_dd": 1.02,
+      "avg_win": 0.0,
+      "avg_loss": -0.102,
+      "positive_datasets_pct": 0.0,
+      "datasets": 2
+     },
+     "train": {
+      "trades": 9,
+      "win_rate": 0.0,
+      "expectancy": -0.1019,
+      "total_r": -0.92,
+      "profit_factor": 0.0,
+      "max_dd": 0.92,
+      "avg_win": 0.0,
+      "avg_loss": -0.102
+     },
+     "test": {
+      "trades": 1,
+      "win_rate": 0.0,
+      "expectancy": -0.1006,
+      "total_r": -0.1,
+      "profit_factor": 0.0,
+      "max_dd": 0.1,
+      "avg_win": 0.0,
+      "avg_loss": -0.101
+     },
+     "positive_datasets_pct": 0.0,
+     "score": -1.1431
+    },
+    {
+     "params": {
+      "stop_atr": 0.1,
+      "target_atr": 1.0
+     },
+     "all": {
+      "trades": 10,
+      "win_rate": 0.0,
+      "expectancy": -0.1018,
+      "total_r": -1.02,
+      "profit_factor": 0.0,
+      "max_dd": 1.02,
+      "avg_win": 0.0,
+      "avg_loss": -0.102,
+      "positive_datasets_pct": 0.0,
+      "datasets": 2
+     },
+     "train": {
+      "trades": 9,
+      "win_rate": 0.0,
+      "expectancy": -0.1019,
+      "total_r": -0.92,
+      "profit_factor": 0.0,
+      "max_dd": 0.92,
+      "avg_win": 0.0,
+      "avg_loss": -0.102
+     },
+     "test": {
+      "trades": 1,
+      "win_rate": 0.0,
+      "expectancy": -0.1006,
+      "total_r": -0.1,
+      "profit_factor": 0.0,
+      "max_dd": 0.1,
+      "avg_win": 0.0,
+      "avg_loss": -0.101
+     },
+     "positive_datasets_pct": 0.0,
+     "score": -1.1431
+    }
+   ]
+  },
+  "ath_morning_range_breakout": {
+   "mode": "ath_morning_range_breakout",
+   "timeframe": "1h",
+   "params": {
+    "range_hours": 6,
+    "exit_hour": 21,
+    "buffer_atr": 0.0,
+    "side": "short",
+    "trend": "ema200"
+   },
+   "all": {
+    "trades": 555,
+    "win_rate": 43.24,
+    "expectancy": 0.1512,
+    "total_r": 83.9,
+    "profit_factor": 1.311,
+    "max_dd": 23.95,
+    "avg_win": 1.474,
+    "avg_loss": -0.857,
+    "positive_datasets_pct": 100.0,
+    "datasets": 3
+   },
+   "train": {
+    "trades": 349,
+    "win_rate": 40.11,
+    "expectancy": 0.1214,
+    "total_r": 42.38,
+    "profit_factor": 1.232,
+    "max_dd": 23.95,
+    "avg_win": 1.605,
+    "avg_loss": -0.873
+   },
+   "test": {
+    "trades": 206,
+    "win_rate": 48.54,
+    "expectancy": 0.2016,
+    "total_r": 41.52,
+    "profit_factor": 1.475,
+    "max_dd": 7.77,
+    "avg_win": 1.29,
+    "avg_loss": -0.825
+   },
+   "positive_datasets_pct": 100.0,
+   "passed": true,
+   "score": 2.5997,
+   "top": [
+    {
+     "params": {
+      "range_hours": 6,
+      "exit_hour": 21,
+      "buffer_atr": 0.0,
+      "side": "short",
+      "trend": "ema200"
+     },
+     "all": {
+      "trades": 555,
+      "win_rate": 43.24,
+      "expectancy": 0.1512,
+      "total_r": 83.9,
+      "profit_factor": 1.311,
+      "max_dd": 23.95,
+      "avg_win": 1.474,
+      "avg_loss": -0.857,
+      "positive_datasets_pct": 100.0,
+      "datasets": 3
+     },
+     "train": {
+      "trades": 349,
+      "win_rate": 40.11,
+      "expectancy": 0.1214,
+      "total_r": 42.38,
+      "profit_factor": 1.232,
+      "max_dd": 23.95,
+      "avg_win": 1.605,
+      "avg_loss": -0.873
+     },
+     "test": {
+      "trades": 206,
+      "win_rate": 48.54,
+      "expectancy": 0.2016,
+      "total_r": 41.52,
+      "profit_factor": 1.475,
+      "max_dd": 7.77,
+      "avg_win": 1.29,
+      "avg_loss": -0.825
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 2.5997
+    },
+    {
+     "params": {
+      "range_hours": 4,
+      "exit_hour": 21,
+      "buffer_atr": 0.1,
+      "side": "both",
+      "trend": "ema200"
+     },
+     "all": {
+      "trades": 1031,
+      "win_rate": 40.64,
+      "expectancy": 0.1453,
+      "total_r": 149.77,
+      "profit_factor": 1.261,
+      "max_dd": 55.69,
+      "avg_win": 1.727,
+      "avg_loss": -0.938,
+      "positive_datasets_pct": 100.0,
+      "datasets": 3
+     },
+     "train": {
+      "trades": 710,
+      "win_rate": 38.17,
+      "expectancy": 0.0622,
+      "total_r": 44.16,
+      "profit_factor": 1.105,
+      "max_dd": 55.69,
+      "avg_win": 1.707,
+      "avg_loss": -0.953
+     },
+     "test": {
+      "trades": 321,
+      "win_rate": 46.11,
+      "expectancy": 0.329,
+      "total_r": 105.61,
+      "profit_factor": 1.68,
+      "max_dd": 14.26,
+      "avg_win": 1.762,
+      "avg_loss": -0.897
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 2.023
+    },
+    {
+     "params": {
+      "range_hours": 6,
+      "exit_hour": 18,
+      "buffer_atr": 0.0,
+      "side": "short",
+      "trend": "ema200"
+     },
+     "all": {
+      "trades": 527,
+      "win_rate": 45.16,
+      "expectancy": 0.1098,
+      "total_r": 57.87,
+      "profit_factor": 1.236,
+      "max_dd": 25.59,
+      "avg_win": 1.272,
+      "avg_loss": -0.848,
+      "positive_datasets_pct": 100.0,
+      "datasets": 3
+     },
+     "train": {
+      "trades": 328,
+      "win_rate": 40.55,
+      "expectancy": 0.1148,
+      "total_r": 37.66,
+      "profit_factor": 1.229,
+      "max_dd": 25.59,
+      "avg_win": 1.518,
+      "avg_loss": -0.842
+     },
+     "test": {
+      "trades": 199,
+      "win_rate": 52.76,
+      "expectancy": 0.1015,
+      "total_r": 20.21,
+      "profit_factor": 1.25,
+      "max_dd": 8.68,
+      "avg_win": 0.961,
+      "avg_loss": -0.858
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 1.9963
+    },
+    {
+     "params": {
+      "range_hours": 4,
+      "exit_hour": 21,
+      "buffer_atr": 0.0,
+      "side": "short",
+      "trend": "ema200"
+     },
+     "all": {
+      "trades": 591,
+      "win_rate": 37.39,
+      "expectancy": 0.1084,
+      "total_r": 64.04,
+      "profit_factor": 1.185,
+      "max_dd": 27.84,
+      "avg_win": 1.857,
+      "avg_loss": -0.936,
+      "positive_datasets_pct": 100.0,
+      "datasets": 3
+     },
+     "train": {
+      "trades": 372,
+      "win_rate": 36.02,
+      "expectancy": 0.0902,
+      "total_r": 33.56,
+      "profit_factor": 1.15,
+      "max_dd": 27.84,
+      "avg_win": 1.915,
+      "avg_loss": -0.937
+     },
+     "test": {
+      "trades": 219,
+      "win_rate": 39.73,
+      "expectancy": 0.1392,
+      "total_r": 30.48,
+      "profit_factor": 1.247,
+      "max_dd": 13.61,
+      "avg_win": 1.767,
+      "avg_loss": -0.934
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 1.8843
+    },
+    {
+     "params": {
+      "range_hours": 6,
+      "exit_hour": 21,
+      "buffer_atr": 0.1,
+      "side": "short",
+      "trend": "ema200"
+     },
+     "all": {
+      "trades": 550,
+      "win_rate": 45.45,
+      "expectancy": 0.1161,
+      "total_r": 63.86,
+      "profit_factor": 1.256,
+      "max_dd": 24.1,
+      "avg_win": 1.251,
+      "avg_loss": -0.83,
+      "positive_datasets_pct": 100.0,
+      "datasets": 3
+     },
+     "train": {
+      "trades": 347,
+      "win_rate": 41.5,
+      "expectancy": 0.0741,
+      "total_r": 25.72,
+      "profit_factor": 1.151,
+      "max_dd": 24.1,
+      "avg_win": 1.364,
+      "avg_loss": -0.841
+     },
+     "test": {
+      "trades": 203,
+      "win_rate": 52.22,
+      "expectancy": 0.1879,
+      "total_r": 38.14,
+      "profit_factor": 1.487,
+      "max_dd": 7.29,
+      "avg_win": 1.099,
+      "avg_loss": -0.807
+     },
+     "positive_datasets_pct": 100.0,
+     "score": 1.792
+    }
+   ]
+  },
+  "crypto_evening_drift": {
+   "mode": "crypto_evening_drift",
+   "timeframe": "1h",
+   "params": {
+    "start_hour": 22,
+    "hold_hours": 2,
+    "stop_atr": 0.0,
+    "trend": "off"
+   },
+   "all": {
+    "trades": 1250,
+    "win_rate": 47.12,
+    "expectancy": -0.058,
+    "total_r": -72.45,
+    "profit_factor": 0.81,
+    "max_dd": 102.49,
+    "avg_win": 0.525,
+    "avg_loss": -0.577,
+    "positive_datasets_pct": 20.0,
+    "datasets": 10
+   },
+   "train": {
+    "trades": 870,
+    "win_rate": 46.32,
+    "expectancy": -0.0653,
+    "total_r": -56.83,
+    "profit_factor": 0.797,
+    "max_dd": 100.15,
+    "avg_win": 0.552,
+    "avg_loss": -0.598
+   },
+   "test": {
+    "trades": 380,
+    "win_rate": 48.95,
+    "expectancy": -0.0411,
+    "total_r": -15.62,
+    "profit_factor": 0.847,
+    "max_dd": 35.95,
+    "avg_win": 0.465,
+    "avg_loss": -0.526
+   },
+   "positive_datasets_pct": 20.0,
+   "passed": false,
+   "score": -1.1475,
+   "top": [
+    {
+     "params": {
+      "start_hour": 22,
+      "hold_hours": 2,
+      "stop_atr": 0.0,
+      "trend": "off"
+     },
+     "all": {
+      "trades": 1250,
+      "win_rate": 47.12,
+      "expectancy": -0.058,
+      "total_r": -72.45,
+      "profit_factor": 0.81,
+      "max_dd": 102.49,
+      "avg_win": 0.525,
+      "avg_loss": -0.577,
+      "positive_datasets_pct": 20.0,
+      "datasets": 10
+     },
+     "train": {
+      "trades": 870,
+      "win_rate": 46.32,
+      "expectancy": -0.0653,
+      "total_r": -56.83,
+      "profit_factor": 0.797,
+      "max_dd": 100.15,
+      "avg_win": 0.552,
+      "avg_loss": -0.598
+     },
+     "test": {
+      "trades": 380,
+      "win_rate": 48.95,
+      "expectancy": -0.0411,
+      "total_r": -15.62,
+      "profit_factor": 0.847,
+      "max_dd": 35.95,
+      "avg_win": 0.465,
+      "avg_loss": -0.526
+     },
+     "positive_datasets_pct": 20.0,
+     "score": -1.1475
+    },
+    {
+     "params": {
+      "start_hour": 22,
+      "hold_hours": 1,
+      "stop_atr": 0.0,
+      "trend": "off"
+     },
+     "all": {
+      "trades": 1250,
+      "win_rate": 45.84,
+      "expectancy": -0.068,
+      "total_r": -85.05,
+      "profit_factor": 0.735,
+      "max_dd": 92.6,
+      "avg_win": 0.412,
+      "avg_loss": -0.475,
+      "positive_datasets_pct": 10.0,
+      "datasets": 10
+     },
+     "train": {
+      "trades": 870,
+      "win_rate": 43.79,
+      "expectancy": -0.0881,
+      "total_r": -76.64,
+      "profit_factor": 0.669,
+      "max_dd": 87.19,
+      "avg_win": 0.407,
+      "avg_loss": -0.474
+     },
+     "test": {
+      "trades": 380,
+      "win_rate": 50.53,
+      "expectancy": -0.0222,
+      "total_r": -8.42,
+      "profit_factor": 0.906,
+      "max_dd": 48.11,
+      "avg_win": 0.422,
+      "avg_loss": -0.476
+     },
+     "positive_datasets_pct": 10.0,
+     "score": -1.3572
+    },
+    {
+     "params": {
+      "start_hour": 22,
+      "hold_hours": 1,
+      "stop_atr": 2.0,
+      "trend": "off"
+     },
+     "all": {
+      "trades": 1250,
+      "win_rate": 45.44,
+      "expectancy": -0.0836,
+      "total_r": -104.44,
+      "profit_factor": 0.692,
+      "max_dd": 111.99,
+      "avg_win": 0.413,
+      "avg_loss": -0.497,
+      "positive_datasets_pct": 10.0,
+      "datasets": 10
+     },
+     "train": {
+      "trades": 870,
+      "win_rate": 43.79,
+      "expectancy": -0.0833,
+      "total_r": -72.46,
+      "profit_factor": 0.682,
+      "max_dd": 83.02,
+      "avg_win": 0.407,
+      "avg_loss": -0.466
+     },
+     "test": {
+      "trades": 380,
+      "win_rate": 49.21,
+      "expectancy": -0.0842,
+      "total_r": -31.98,
+      "profit_factor": 0.713,
+      "max_dd": 71.67,
+      "avg_win": 0.425,
+      "avg_loss": -0.577
+     },
+     "positive_datasets_pct": 10.0,
+     "score": -1.4237
+    },
+    {
+     "params": {
+      "start_hour": 22,
+      "hold_hours": 2,
+      "stop_atr": 2.0,
+      "trend": "off"
+     },
+     "all": {
+      "trades": 1250,
+      "win_rate": 47.12,
+      "expectancy": -0.0738,
+      "total_r": -92.21,
+      "profit_factor": 0.77,
+      "max_dd": 120.35,
+      "avg_win": 0.525,
+      "avg_loss": -0.607,
+      "positive_datasets_pct": 10.0,
+      "datasets": 10
+     },
+     "train": {
+      "trades": 870,
+      "win_rate": 46.32,
+      "expectancy": -0.067,
+      "total_r": -58.33,
+      "profit_factor": 0.792,
+      "max_dd": 99.76,
+      "avg_win": 0.552,
+      "avg_loss": -0.601
+     },
+     "test": {
+      "trades": 380,
+      "win_rate": 48.95,
+      "expectancy": -0.0891,
+      "total_r": -33.88,
+      "profit_factor": 0.718,
+      "max_dd": 54.21,
+      "avg_win": 0.465,
+      "avg_loss": -0.62
+     },
+     "positive_datasets_pct": 10.0,
+     "score": -1.4475
+    },
+    {
+     "params": {
+      "start_hour": 22,
+      "hold_hours": 3,
+      "stop_atr": 0.0,
+      "trend": "off"
+     },
+     "all": {
+      "trades": 1250,
+      "win_rate": 44.08,
+      "expectancy": -0.1534,
+      "total_r": -191.7,
+      "profit_factor": 0.673,
+      "max_dd": 236.37,
+      "avg_win": 0.717,
+      "avg_loss": -0.84,
+      "positive_datasets_pct": 0.0,
+      "datasets": 10
+     },
+     "train": {
+      "trades": 870,
+      "win_rate": 45.17,
+      "expectancy": -0.1381,
+      "total_r": -120.1,
+      "profit_factor": 0.712,
+      "max_dd": 163.73,
+      "avg_win": 0.756,
+      "avg_loss": -0.875
+     },
+     "test": {
+      "trades": 380,
+      "win_rate": 41.58,
+      "expectancy": -0.1884,
+      "total_r": -71.6,
+      "profit_factor": 0.578,
+      "max_dd": 87.09,
+      "avg_win": 0.621,
+      "avg_loss": -0.765
+     },
+     "positive_datasets_pct": 0.0,
+     "score": -2.9037
+    }
+   ]
+  }
+ },
+ "variants_tested": 156,
+ "backtests": 540
+}

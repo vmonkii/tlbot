@@ -1,0 +1,1007 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trading Bot · Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b0f1a;
+      --bg-elev: #131a2c;
+      --bg-card: #161e35;
+      --border: #232c4a;
+      --text: #e6e9f2;
+      --text-mute: #8a93ad;
+      --accent: #6ea8ff;
+      --accent-2: #8a7cff;
+      --green: #34d399;
+      --red: #f87171;
+      --amber: #fbbf24;
+      --shadow: 0 4px 16px rgba(0,0,0,.25);
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+    h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
+    button, input, select { font: inherit; color: inherit; }
+    a { color: var(--accent); }
+    a:hover { text-decoration: underline; }
+
+    /* -------- layout -------- */
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(11,15,26,.85);
+      backdrop-filter: saturate(140%) blur(8px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .topbar .brand {
+      display: flex; align-items: center; gap: 12px; font-weight: 700;
+    }
+    .topbar .brand .dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: var(--green); box-shadow: 0 0 0 4px rgba(52,211,153,.15);
+    }
+    .topbar .right { display: flex; align-items: center; gap: 16px; color: var(--text-mute); font-size: 13px;}
+    .container { max-width: 1240px; margin: 0 auto; padding: 24px; }
+    .grid {
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      gap: 24px;
+    }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--text-mute); margin-bottom: 14px; }
+
+    /* -------- form -------- */
+    .field { display: flex; flex-direction: column; margin-bottom: 12px; }
+    .field label { font-size: 12px; color: var(--text-mute); margin-bottom: 4px; }
+    .field input, .field select {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 9px 11px;
+      border-radius: 8px;
+      outline: none;
+      transition: border-color .15s, box-shadow .15s;
+    }
+    .field input:focus, .field select:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(110,168,255,.15);
+    }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+
+    /* -------- buttons -------- */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 9px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: 500;
+      transition: background .12s, border-color .12s, transform .05s;
+    }
+    .btn:hover { background: #1c2647; }
+    .btn:active { transform: translateY(1px); }
+    .btn.primary { background: linear-gradient(180deg, #6ea8ff, #5a8fe0); border-color: #5a8fe0; color: #fff; }
+    .btn.primary:hover { background: linear-gradient(180deg, #7ab2ff, #6ea8ff); }
+    .btn.success { background: linear-gradient(180deg, #34d399, #21a679); border-color: #21a679; color: #062a1d; }
+    .btn.danger  { background: linear-gradient(180deg, #f87171, #d65656); border-color: #d65656; color: #fff; }
+    .btn.ghost   { background: transparent; }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
+    .btn.full { width: 100%; }
+
+    /* -------- user list -------- */
+    .user-list { display: flex; flex-direction: column; gap: 6px; }
+    .user-item {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 12px; border-radius: 8px; cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .user-item:hover { background: var(--bg-elev); }
+    .user-item.active { background: var(--bg-elev); border-color: var(--accent); }
+    .user-item .uid { font-weight: 600; }
+    .user-item .meta { color: var(--text-mute); font-size: 12px; }
+    .user-item .pill {
+      font-size: 11px; padding: 2px 8px; border-radius: 999px;
+      background: rgba(110,168,255,.15); color: var(--accent);
+    }
+    .user-item .pill.running { background: rgba(52,211,153,.18); color: var(--green); }
+
+    /* -------- status -------- */
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+    }
+    .stat {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .stat .label { font-size: 11px; color: var(--text-mute); text-transform: uppercase; letter-spacing: .07em; margin-bottom: 4px;}
+    .stat .value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .stat .value.green { color: var(--green); }
+    .stat .value.red   { color: var(--red); }
+    .stat .value.muted { color: var(--text-mute); font-size: 16px; font-weight: 500; }
+
+    .badge {
+      display: inline-block; padding: 3px 9px; border-radius: 999px;
+      font-size: 12px; font-weight: 500;
+    }
+    .badge.green { background: rgba(52,211,153,.16); color: var(--green); }
+    .badge.red   { background: rgba(248,113,113,.16); color: var(--red); }
+    .badge.muted { background: rgba(138,147,173,.16); color: var(--text-mute); }
+
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 100;
+      background: var(--bg-card); border: 1px solid var(--border); padding: 12px 16px;
+      border-radius: 10px; box-shadow: var(--shadow); max-width: 360px;
+      transform: translateY(20px); opacity: 0; transition: all .2s;
+    }
+    .toast.show { transform: translateY(0); opacity: 1; }
+    .toast.success { border-color: rgba(52,211,153,.4); }
+    .toast.error   { border-color: rgba(248,113,113,.4); }
+
+    /* -------- login overlay -------- */
+    .login-overlay {
+      position: fixed; inset: 0; z-index: 50;
+      background: rgba(11,15,26,.94);
+      display: flex; align-items: center; justify-content: center;
+      backdrop-filter: blur(4px);
+    }
+    .login-card {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 28px; box-shadow: var(--shadow);
+      width: 100%; max-width: 360px;
+    }
+    .login-card h1 { font-size: 20px; margin-bottom: 6px; }
+    .login-card p { color: var(--text-mute); margin: 0 0 18px 0; }
+
+    .hide { display: none !important; }
+    .helper { font-size: 12px; color: var(--text-mute); margin-top: 6px; }
+    .danger-text { color: var(--red); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+    .accounts-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+    .account-item {
+      padding: 10px 12px; border-radius: 8px;
+      background: var(--bg-elev); border: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center;
+      cursor: pointer;
+    }
+    .account-item:hover { border-color: var(--accent); }
+    .account-item.selected { border-color: var(--green); background: rgba(52,211,153,.06); }
+
+    .symbol-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+      gap: 8px; max-height: 260px; overflow-y: auto;
+    }
+    .symbol-chip {
+      background: var(--bg-elev); border: 1px solid var(--border);
+      padding: 8px 10px; border-radius: 8px; cursor: pointer;
+      text-align: center; font-size: 13px;
+      transition: all .12s;
+    }
+    .symbol-chip:hover { border-color: var(--accent); }
+    .symbol-chip.selected { background: rgba(110,168,255,.12); border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <!-- Login -->
+  <div id="login" class="login-overlay">
+    <form id="loginForm" class="login-card">
+      <h1>🤖 Trading Bot Dashboard</h1>
+      <p>Sign in to manage your bot. <span class="helper">Default password: <b>1234</b></span></p>
+      <div class="field">
+        <label>Password</label>
+        <input id="pw" type="password" autocomplete="current-password" autofocus required>
+      </div>
+      <button type="submit" class="btn primary full">Sign in</button>
+      <p id="loginError" class="danger-text helper hide">Invalid password.</p>
+    </form>
+  </div>
+
+  <!-- Force password change (first login on default pw) -->
+  <div id="changePw" class="login-overlay hide">
+    <form id="changePwForm" class="login-card">
+      <h1>🔐 Set a new password</h1>
+      <p>You're using the default password. Please choose a new one to continue.</p>
+      <div class="field">
+        <label>New password</label>
+        <input id="newPw" type="password" autocomplete="new-password" minlength="4" autofocus required>
+      </div>
+      <div class="field">
+        <label>Confirm new password</label>
+        <input id="newPw2" type="password" autocomplete="new-password" minlength="4" required>
+      </div>
+      <button type="submit" class="btn primary full">Save & continue</button>
+      <p id="changePwError" class="danger-text helper hide"></p>
+    </form>
+  </div>
+
+  <!-- App -->
+  <div id="app" class="hide">
+    <div class="topbar">
+      <div class="brand">
+        <span class="dot"></span>
+        Trading Bot · Dashboard
+      </div>
+      <div class="right">
+        <span id="connStatus">●</span>
+        <span id="connText">connected</span>
+        <button class="btn ghost" id="logoutBtn">Sign out</button>
+      </div>
+    </div>
+
+    <div class="container">
+      <div class="grid">
+
+        <!-- LEFT: users -->
+        <div>
+          <div class="card">
+            <h2>Users</h2>
+            <div class="field">
+              <label>Add / select user (Telegram user id)</label>
+              <input id="newUserId" type="number" placeholder="e.g. 123456789" inputmode="numeric">
+            </div>
+            <button class="btn primary full" id="selectUserBtn">Select / Create</button>
+            <div class="user-list" id="userList" style="margin-top: 14px;"></div>
+          </div>
+
+          <div class="card" id="dangerCard">
+            <h2>Danger zone</h2>
+            <button class="btn danger full" id="deleteUserBtn" disabled>Delete this user's config</button>
+            <p class="helper">Stops the engine and wipes saved credentials for the selected user.</p>
+          </div>
+        </div>
+
+        <!-- RIGHT: main panel -->
+        <div>
+          <!-- live status -->
+          <div class="card" id="statusCard">
+            <h2>Live status <span id="statusUidLabel" class="badge muted"></span></h2>
+            <div class="stats" id="statsGrid">
+              <div class="stat"><div class="label">Engine</div><div class="value muted" id="stEngine">—</div></div>
+              <div class="stat"><div class="label">Symbol</div><div class="value muted" id="stSymbol">—</div></div>
+              <div class="stat"><div class="label">Last price</div><div class="value muted" id="stPrice">—</div></div>
+              <div class="stat"><div class="label">Position</div><div class="value muted" id="stPosition">—</div></div>
+              <div class="stat"><div class="label">Entry</div><div class="value muted" id="stEntry">—</div></div>
+              <div class="stat"><div class="label">Stop loss</div><div class="value muted" id="stSL">—</div></div>
+              <div class="stat"><div class="label">Take profit</div><div class="value muted" id="stTP">—</div></div>
+              <div class="stat"><div class="label">Account balance</div><div class="value muted" id="stBalance">—</div></div>
+              <div class="stat"><div class="label">Unrealized P/L</div><div class="value muted" id="stUPL">—</div></div>
+              <div class="stat"><div class="label">Daily realized</div><div class="value muted" id="stDPL">—</div></div>
+              <div class="stat"><div class="label">Trades today</div><div class="value muted" id="stTrades">—</div></div>
+              <div class="stat"><div class="label">Risk %</div><div class="value muted" id="stRisk">—</div></div>
+            </div>
+            <p id="errorRow" class="helper danger-text" style="margin-top: 12px;"></p>
+            <div style="display:flex; gap:10px; margin-top: 14px;">
+              <button class="btn success" id="startBtn" disabled>▶ Start engine</button>
+              <button class="btn danger"  id="stopBtn"  disabled>■ Stop engine</button>
+              <button class="btn ghost"   id="refreshBtn">↻ Refresh</button>
+            </div>
+          </div>
+
+          <!-- broker -->
+          <div class="card">
+            <h2>Broker connection</h2>
+            <div class="row">
+              <div class="field">
+                <label>Broker</label>
+                <select id="broker"></select>
+              </div>
+              <div class="field">
+                <label>Environment</label>
+                <select id="environment">
+                  <option value="demo">demo</option>
+                  <option value="live">live</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- TradeLocker creds -->
+            <div id="credTL">
+              <div class="row">
+                <div class="field"><label>Email</label><input id="tlEmail" type="email" autocomplete="off"></div>
+                <div class="field"><label>Server</label><input id="tlServer" placeholder="e.g. HEROFX-Demo" autocomplete="off"></div>
+              </div>
+              <div class="field"><label>Password</label><input id="tlPassword" type="password" autocomplete="off"></div>
+            </div>
+
+            <!-- Tradovate creds -->
+            <div id="credTV" class="hide">
+              <div class="row">
+                <div class="field"><label>Username</label><input id="tvName" autocomplete="off"></div>
+                <div class="field"><label>Password</label><input id="tvPassword" type="password" autocomplete="off"></div>
+              </div>
+              <div class="row-3">
+                <div class="field"><label>App ID</label><input id="tvAppId" autocomplete="off"></div>
+                <div class="field"><label>CID</label><input id="tvCid" autocomplete="off"></div>
+                <div class="field"><label>Secret</label><input id="tvSec" type="password" autocomplete="off"></div>
+              </div>
+            </div>
+
+            <!-- NinjaTrader creds -->
+            <div id="credNT" class="hide">
+              <div class="row">
+                <div class="field"><label>Account name</label><input id="ntAccount" autocomplete="off"></div>
+                <div class="field"><label>Incoming dir</label><input id="ntDir" autocomplete="off" placeholder="C:\\NinjaTrader\\incoming"></div>
+              </div>
+            </div>
+
+            <!-- Crypto paper -->
+            <div id="credCP" class="hide">
+              <p class="helper">No credentials needed — uses public Binance prices for paper trading.</p>
+            </div>
+
+            <div style="display: flex; gap: 10px; margin-top: 14px;">
+              <button class="btn primary" id="saveCredsBtn" disabled>Save credentials</button>
+              <button class="btn" id="loadAccountsBtn" disabled>Load accounts</button>
+            </div>
+
+            <div id="accountsBox" class="hide" style="margin-top: 16px;">
+              <h2 style="margin-bottom: 10px;">Accounts</h2>
+              <div class="accounts-list" id="accountsList"></div>
+            </div>
+          </div>
+
+          <!-- strategy -->
+          <div class="card">
+            <h2>Strategy &amp; risk</h2>
+            <div class="row">
+              <div class="field">
+                <label>Asset class</label>
+                <select id="category"></select>
+              </div>
+              <div class="field">
+                <label>Strategy mode</label>
+                <select id="strategyMode"></select>
+              </div>
+            </div>
+            <div class="field">
+              <label>Instrument</label>
+              <div class="symbol-grid" id="symbolGrid"></div>
+              <input id="symbolManual" placeholder="or type symbol (e.g. SPX500.pro)" style="margin-top: 8px;">
+            </div>
+
+            <div class="row-3">
+              <div class="field">
+                <label>Quantity (base lot)</label>
+                <input id="quantity" type="number" step="0.01" min="0.01">
+              </div>
+              <div class="field">
+                <label>Timeframe (seconds)</label>
+                <input id="timeframe" type="number" min="1">
+              </div>
+              <div class="field">
+                <label>Poll interval (sec)</label>
+                <input id="pollInterval" type="number" step="0.05" min="0.05">
+              </div>
+            </div>
+
+            <div class="row-3">
+              <div class="field">
+                <label>Min risk %</label>
+                <input id="minRisk" type="number" step="0.1" min="0.1">
+              </div>
+              <div class="field">
+                <label>Max risk %</label>
+                <input id="maxRisk" type="number" step="0.1" min="0.1">
+              </div>
+              <div class="field">
+                <label>Max position multiplier</label>
+                <input id="maxMult" type="number" step="0.5" min="1">
+              </div>
+            </div>
+
+            <div class="row-3">
+              <div class="field">
+                <label>Stop-loss (points)</label>
+                <input id="slPts" type="number" step="0.1" min="0">
+              </div>
+              <div class="field">
+                <label>Take-profit (points)</label>
+                <input id="tpPts" type="number" step="0.1" min="0">
+              </div>
+              <div class="field">
+                <label>Trailing stop (points)</label>
+                <input id="trailPts" type="number" step="0.1" min="0">
+              </div>
+            </div>
+
+            <div class="row-3">
+              <div class="field">
+                <label>Cooldown (sec)</label>
+                <input id="cooldown" type="number" min="0">
+              </div>
+              <div class="field">
+                <label>Max trades / session</label>
+                <input id="maxTrades" type="number" min="1">
+              </div>
+              <div class="field">
+                <label>Max daily loss ($)</label>
+                <input id="maxLoss" type="number" min="0">
+              </div>
+            </div>
+
+            <button class="btn primary" id="saveStrategyBtn" disabled style="margin-top: 6px;">Save strategy</button>
+            <p class="helper">SL/TP distances scale automatically with the timeframe. Set <em>SL points = 0</em> to use the engine's auto-default (0.4% × timeframe scale).</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+  // ============================================================ state
+  const state = {
+    auth: false,
+    mustChange: false,
+    meta: null,
+    users: [],
+    currentUserId: null,
+    config: null,
+    accounts: [],
+    statusTimer: null,
+  };
+
+  // ============================================================ helpers
+  const $ = (id) => document.getElementById(id);
+  const fmt = (v, digits = 2) => {
+    if (v === null || v === undefined || !isFinite(v)) return "—";
+    return Number(v).toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  };
+  const colorize = (el, value) => {
+    el.classList.remove("green", "red", "muted");
+    if (value === null || value === undefined || !isFinite(value)) { el.classList.add("muted"); return; }
+    if (value > 0) el.classList.add("green");
+    else if (value < 0) el.classList.add("red");
+  };
+
+  function toast(msg, kind = "") {
+    const t = $("toast");
+    t.textContent = msg;
+    t.className = "toast show " + kind;
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => { t.className = "toast " + kind; }, 3000);
+  }
+
+  async function api(path, opts = {}) {
+    opts.headers = opts.headers || {};
+    opts.headers["Content-Type"] = "application/json";
+    opts.credentials = "same-origin";
+    const r = await fetch(path, opts);
+    let data = null;
+    try { data = await r.json(); } catch (e) { /* */ }
+    if (!r.ok) {
+      const err = (data && (data.error || data.message)) || `HTTP ${r.status}`;
+      throw new Error(err);
+    }
+    return data;
+  }
+
+  // ============================================================ auth
+  async function checkSession() {
+    try {
+      const s = await api("/api/session");
+      state.auth = !!s.auth;
+      state.mustChange = !!s.must_change_password;
+    } catch (e) { state.auth = false; state.mustChange = false; }
+    if (state.auth && state.mustChange) showChangePw();
+    else if (state.auth) showApp();
+    else showLogin();
+  }
+  function hideAll() {
+    $("login").classList.add("hide");
+    $("changePw").classList.add("hide");
+    $("app").classList.add("hide");
+  }
+  function showLogin()    { hideAll(); $("login").classList.remove("hide"); }
+  function showChangePw() { hideAll(); $("changePw").classList.remove("hide"); }
+  function showApp()      { hideAll(); $("app").classList.remove("hide"); init(); }
+
+  $("loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("loginError").classList.add("hide");
+    try {
+      const res = await api("/api/login", { method: "POST", body: JSON.stringify({ password: $("pw").value }) });
+      state.auth = true;
+      state.mustChange = !!res.must_change_password;
+      if (state.mustChange) showChangePw();
+      else showApp();
+    } catch (err) {
+      $("loginError").textContent = err.message || "Invalid password.";
+      $("loginError").classList.remove("hide");
+    }
+  });
+
+  $("changePwForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("changePwError").classList.add("hide");
+    const p1 = $("newPw").value.trim();
+    const p2 = $("newPw2").value.trim();
+    if (p1.length < 4) {
+      $("changePwError").textContent = "Password must be at least 4 characters.";
+      $("changePwError").classList.remove("hide"); return;
+    }
+    if (p1 !== p2) {
+      $("changePwError").textContent = "Passwords do not match.";
+      $("changePwError").classList.remove("hide"); return;
+    }
+    try {
+      await api("/api/change_password", { method: "POST", body: JSON.stringify({ new_password: p1 }) });
+      state.mustChange = false;
+      showApp();
+    } catch (err) {
+      $("changePwError").textContent = err.message || "Could not update password.";
+      $("changePwError").classList.remove("hide");
+    }
+  });
+  $("logoutBtn").addEventListener("click", async () => {
+    await api("/api/logout", { method: "POST" });
+    state.auth = false;
+    if (state.statusTimer) clearInterval(state.statusTimer);
+    showLogin();
+  });
+
+  // ============================================================ init
+  async function init() {
+    try {
+      state.meta = await api("/api/meta");
+      populateMeta();
+      await refreshUsers();
+    } catch (err) {
+      toast(err.message || String(err), "error");
+    }
+  }
+
+  function populateMeta() {
+    // brokers
+    const brokerSel = $("broker");
+    brokerSel.innerHTML = "";
+    for (const b of state.meta.brokers) {
+      const o = document.createElement("option"); o.value = b; o.textContent = b;
+      brokerSel.appendChild(o);
+    }
+    brokerSel.value = "tradelocker";
+    brokerSel.addEventListener("change", updateBrokerFields);
+    updateBrokerFields();
+
+    // strategy modes
+    const modeSel = $("strategyMode");
+    modeSel.innerHTML = "";
+    for (const m of state.meta.strategy_modes) {
+      const o = document.createElement("option"); o.value = m; o.textContent = m.replace(/_/g, " ");
+      modeSel.appendChild(o);
+    }
+
+    // categories
+    const catSel = $("category");
+    catSel.innerHTML = "";
+    for (const c of state.meta.categories) {
+      const o = document.createElement("option"); o.value = c.key; o.textContent = c.label;
+      catSel.appendChild(o);
+    }
+    catSel.value = "indices";
+    catSel.addEventListener("change", renderSymbolGrid);
+    renderSymbolGrid();
+  }
+
+  function updateBrokerFields() {
+    const b = $("broker").value;
+    $("credTL").classList.toggle("hide", b !== "tradelocker");
+    $("credTV").classList.toggle("hide", b !== "tradovate");
+    $("credNT").classList.toggle("hide", b !== "ninjatrader");
+    $("credCP").classList.toggle("hide", b !== "crypto_paper");
+  }
+
+  function renderSymbolGrid() {
+    const cat = $("category").value;
+    const grid = $("symbolGrid");
+    grid.innerHTML = "";
+    const selected = state.config?.strategy?.symbol;
+    const insts = state.meta.instruments.filter(i => i.category === cat);
+    for (const i of insts) {
+      const chip = document.createElement("div");
+      chip.className = "symbol-chip" + (i.default_symbol === selected ? " selected" : "");
+      chip.textContent = i.label;
+      chip.dataset.symbol = i.default_symbol;
+      chip.addEventListener("click", () => {
+        $("symbolManual").value = i.default_symbol;
+        // also auto-fill quantity to a reasonable default for this instrument
+        if (!$("quantity").value || Number($("quantity").value) === 0) {
+          $("quantity").value = i.default_qty;
+        }
+        [...grid.querySelectorAll(".symbol-chip")].forEach(c => c.classList.remove("selected"));
+        chip.classList.add("selected");
+      });
+      grid.appendChild(chip);
+    }
+  }
+
+  // ============================================================ users
+  async function refreshUsers() {
+    const data = await api("/api/users");
+    state.users = data.users || [];
+    renderUsers();
+  }
+  function renderUsers() {
+    const list = $("userList");
+    list.innerHTML = "";
+    if (state.users.length === 0) {
+      list.innerHTML = '<p class="helper">No users yet. Enter a Telegram user id above to create one.</p>';
+      return;
+    }
+    for (const u of state.users) {
+      const el = document.createElement("div");
+      el.className = "user-item" + (u.user_id === state.currentUserId ? " active" : "");
+      el.innerHTML = `
+        <div>
+          <div class="uid">${u.user_id}</div>
+          <div class="meta">${u.broker || "—"} · ${u.symbol || "no symbol"}</div>
+        </div>
+        <span class="pill ${u.enabled ? 'running' : ''}">${u.enabled ? 'enabled' : 'idle'}</span>
+      `;
+      el.addEventListener("click", () => selectUser(u.user_id));
+      list.appendChild(el);
+    }
+  }
+
+  $("selectUserBtn").addEventListener("click", async () => {
+    const v = $("newUserId").value.trim();
+    if (!v) { toast("Enter a numeric Telegram user id.", "error"); return; }
+    const uid = parseInt(v, 10);
+    if (!Number.isFinite(uid)) { toast("user_id must be an integer.", "error"); return; }
+    selectUser(uid);
+  });
+
+  async function selectUser(uid) {
+    state.currentUserId = uid;
+    $("statusUidLabel").textContent = "user " + uid;
+    $("startBtn").disabled = false;
+    $("stopBtn").disabled = false;
+    $("saveCredsBtn").disabled = false;
+    $("loadAccountsBtn").disabled = false;
+    $("saveStrategyBtn").disabled = false;
+    $("deleteUserBtn").disabled = false;
+    try {
+      const cfg = await api(`/api/config?user_id=${uid}`);
+      state.config = cfg.exists ? cfg : null;
+      if (state.config) fillFormFromConfig(state.config);
+      else resetForm();
+      await refreshStatus();
+      startStatusPolling();
+      await refreshUsers();
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  }
+
+  function resetForm() {
+    // sensible defaults for a new user
+    $("broker").value = "tradelocker"; updateBrokerFields();
+    $("tlEmail").value = $("tlServer").value = $("tlPassword").value = "";
+    $("category").value = "indices"; renderSymbolGrid();
+    $("symbolManual").value = "SPX500";
+    $("quantity").value = 0.01;
+    $("timeframe").value = 60;
+    $("pollInterval").value = 0.2;
+    $("minRisk").value = 1.0; $("maxRisk").value = 2.0; $("maxMult").value = 3.0;
+    $("slPts").value = 0; $("tpPts").value = 0; $("trailPts").value = 0;
+    $("cooldown").value = 1; $("maxTrades").value = 60; $("maxLoss").value = 200;
+    $("environment").value = "demo";
+  }
+
+  function fillFormFromConfig(cfg) {
+    $("broker").value = cfg.broker; updateBrokerFields();
+    const creds = cfg.credentials || {};
+    if (cfg.broker === "tradelocker") {
+      $("tlEmail").value    = creds.email    || "";
+      $("tlServer").value   = creds.server   || "";
+      $("tlPassword").value = creds.password === "********" ? "" : (creds.password || "");
+      $("environment").value = (creds.environment || "demo").toLowerCase().includes("live") ? "live" : "demo";
+    } else if (cfg.broker === "tradovate") {
+      $("tvName").value      = creds.name || "";
+      $("tvPassword").value  = creds.password === "********" ? "" : (creds.password || "");
+      $("tvAppId").value     = creds.app_id || "";
+      $("tvCid").value       = creds.cid || "";
+      $("tvSec").value       = creds.sec === "********" ? "" : (creds.sec || "");
+      $("environment").value = (creds.environment || "demo");
+    } else if (cfg.broker === "ninjatrader") {
+      $("ntAccount").value = creds.account_name || "";
+      $("ntDir").value     = creds.incoming_dir || "";
+    }
+
+    const s = cfg.strategy || {};
+    // Detect category from instrument
+    const inst = state.meta.instruments.find(i =>
+      i.default_symbol === s.symbol ||
+      Object.values(i.aliases || {}).some(a => (a || "").toUpperCase() === (s.symbol || "").toUpperCase())
+    );
+    $("category").value = inst ? inst.category : (s.asset_class || "indices");
+    renderSymbolGrid();
+    $("symbolManual").value = s.symbol || "";
+    $("strategyMode").value = s.strategy_mode || "ema_cross_sma_filter";
+    $("quantity").value = s.quantity ?? 0.01;
+    $("timeframe").value = s.timeframe_seconds ?? 60;
+    $("pollInterval").value = s.poll_interval_seconds ?? 0.2;
+    $("minRisk").value = s.min_risk_percent ?? 1.0;
+    $("maxRisk").value = s.max_risk_percent ?? 2.0;
+    $("maxMult").value = s.max_position_size_multiplier ?? 3.0;
+    $("slPts").value   = s.stop_loss_points ?? 0;
+    $("tpPts").value   = s.take_profit_points ?? 0;
+    $("trailPts").value = s.trailing_stop_points ?? 0;
+    $("cooldown").value = s.cooldown_seconds ?? 1;
+    $("maxTrades").value = s.max_trades_per_session ?? 60;
+    $("maxLoss").value = s.max_daily_loss ?? 200;
+  }
+
+  // ============================================================ save config
+  function collectCredentials(broker) {
+    if (broker === "tradelocker") {
+      const out = {
+        email:    $("tlEmail").value.trim(),
+        server:   $("tlServer").value.trim(),
+        environment: $("environment").value,
+      };
+      const pw = $("tlPassword").value;
+      if (pw) out.password = pw;
+      else out.password = "********"; // signal: keep existing
+      return out;
+    }
+    if (broker === "tradovate") {
+      const out = {
+        name:    $("tvName").value.trim(),
+        app_id:  $("tvAppId").value.trim(),
+        cid:     $("tvCid").value.trim(),
+        environment: $("environment").value,
+      };
+      const pw = $("tvPassword").value; out.password = pw || "********";
+      const sc = $("tvSec").value;      out.sec      = sc || "********";
+      return out;
+    }
+    if (broker === "ninjatrader") {
+      return {
+        account_name: $("ntAccount").value.trim(),
+        incoming_dir: $("ntDir").value.trim(),
+      };
+    }
+    return {};
+  }
+
+  $("saveCredsBtn").addEventListener("click", async () => {
+    if (state.currentUserId == null) return;
+    const broker = $("broker").value;
+    const body = {
+      user_id: state.currentUserId,
+      broker,
+      credentials: collectCredentials(broker),
+    };
+    try {
+      const cfg = await api("/api/config", { method: "POST", body: JSON.stringify(body) });
+      state.config = cfg;
+      toast("Credentials saved ✓", "success");
+      await refreshUsers();
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  });
+
+  $("loadAccountsBtn").addEventListener("click", async () => {
+    if (state.currentUserId == null) return;
+    try {
+      $("loadAccountsBtn").disabled = true;
+      const r = await api("/api/accounts", { method: "POST", body: JSON.stringify({ user_id: state.currentUserId }) });
+      state.accounts = r.accounts || [];
+      renderAccounts();
+    } catch (e) {
+      toast(e.message, "error");
+    } finally {
+      $("loadAccountsBtn").disabled = false;
+    }
+  });
+
+  function renderAccounts() {
+    const box = $("accountsBox"); const list = $("accountsList");
+    box.classList.remove("hide");
+    list.innerHTML = "";
+    if (state.accounts.length === 0) {
+      list.innerHTML = '<p class="helper">No accounts returned by the broker.</p>';
+      return;
+    }
+    const selectedId = state.config?.account_id;
+    for (const a of state.accounts) {
+      const el = document.createElement("div");
+      const id = String(a.id ?? a.account_id ?? a.accountId ?? "");
+      const name = a.name ?? a.accountName ?? a.account_spec ?? a.spec ?? "(unnamed)";
+      const balance = a.balance ?? a.cashBalance ?? a.totalCashValue ?? a.equity ?? "";
+      el.className = "account-item" + (id && id === String(selectedId) ? " selected" : "");
+      el.innerHTML = `
+        <div>
+          <div><strong>${name}</strong> <span class="badge muted">${id}</span></div>
+          <div class="meta">${balance !== "" ? "$" + fmt(balance) : ""}</div>
+        </div>
+        <button class="btn primary">Use this</button>
+      `;
+      el.querySelector("button").addEventListener("click", async () => {
+        try {
+          const cfg = await api("/api/config", {
+            method: "POST",
+            body: JSON.stringify({
+              user_id: state.currentUserId,
+              account_id: id,
+              account_spec: name,
+            }),
+          });
+          state.config = cfg;
+          toast(`Selected account ${name} ✓`, "success");
+          renderAccounts();
+        } catch (e) { toast(e.message, "error"); }
+      });
+      list.appendChild(el);
+    }
+  }
+
+  $("saveStrategyBtn").addEventListener("click", async () => {
+    if (state.currentUserId == null) return;
+    const cat = $("category").value;
+    const sym = $("symbolManual").value.trim();
+    const body = {
+      user_id: state.currentUserId,
+      strategy: {
+        symbol: sym,
+        asset_class: cat,
+        strategy_mode: $("strategyMode").value,
+        quantity: Number($("quantity").value || 0.01),
+        timeframe_seconds: Math.max(1, parseInt($("timeframe").value || 60, 10)),
+        poll_interval_seconds: Math.max(0.05, Number($("pollInterval").value || 0.2)),
+        min_risk_percent: Number($("minRisk").value || 1),
+        max_risk_percent: Number($("maxRisk").value || 2),
+        max_position_size_multiplier: Number($("maxMult").value || 3),
+        stop_loss_points: Number($("slPts").value || 0),
+        take_profit_points: Number($("tpPts").value || 0),
+        trailing_stop_points: Number($("trailPts").value || 0),
+        cooldown_seconds: Math.max(0, parseInt($("cooldown").value || 1, 10)),
+        max_trades_per_session: Math.max(1, parseInt($("maxTrades").value || 60, 10)),
+        max_daily_loss: Number($("maxLoss").value || 200),
+      },
+    };
+    try {
+      const cfg = await api("/api/config", { method: "POST", body: JSON.stringify(body) });
+      state.config = cfg;
+      toast("Strategy saved ✓", "success");
+      await refreshUsers();
+    } catch (e) { toast(e.message, "error"); }
+  });
+
+  // ============================================================ engine
+  $("startBtn").addEventListener("click", async () => {
+    if (state.currentUserId == null) return;
+    try {
+      const r = await api("/api/start", { method: "POST", body: JSON.stringify({ user_id: state.currentUserId }) });
+      toast(`Engine: ${r.result}`, "success");
+      await refreshUsers();
+    } catch (e) { toast(e.message, "error"); }
+  });
+
+  $("stopBtn").addEventListener("click", async () => {
+    if (state.currentUserId == null) return;
+    try {
+      const r = await api("/api/stop", { method: "POST", body: JSON.stringify({ user_id: state.currentUserId }) });
+      toast(`Engine: ${r.result}`, "");
+      await refreshUsers();
+    } catch (e) { toast(e.message, "error"); }
+  });
+
+  $("refreshBtn").addEventListener("click", refreshStatus);
+
+  $("deleteUserBtn").addEventListener("click", async () => {
+    if (state.currentUserId == null) return;
+    if (!confirm(`Delete user ${state.currentUserId}? This wipes saved credentials.`)) return;
+    try {
+      await api(`/api/config?user_id=${state.currentUserId}`, { method: "DELETE" });
+      toast("Deleted ✓", "success");
+      state.currentUserId = null;
+      state.config = null;
+      resetForm();
+      await refreshUsers();
+      stopStatusPolling();
+      clearStatus();
+    } catch (e) { toast(e.message, "error"); }
+  });
+
+  // ============================================================ status polling
+  function startStatusPolling() {
+    stopStatusPolling();
+    state.statusTimer = setInterval(refreshStatus, 1500);
+  }
+  function stopStatusPolling() {
+    if (state.statusTimer) { clearInterval(state.statusTimer); state.statusTimer = null; }
+  }
+  async function refreshStatus() {
+    if (state.currentUserId == null) return;
+    try {
+      const s = await api(`/api/status?user_id=${state.currentUserId}`);
+      paintStatus(s);
+      $("connStatus").style.color = "var(--green)";
+      $("connText").textContent = "connected";
+    } catch (e) {
+      $("connStatus").style.color = "var(--red)";
+      $("connText").textContent = "offline";
+    }
+  }
+  function clearStatus() {
+    for (const id of ["stEngine","stSymbol","stPrice","stPosition","stEntry","stSL","stTP","stBalance","stUPL","stDPL","stTrades","stRisk"]) {
+      const el = $(id); if (el) { el.textContent = "—"; el.className = "value muted"; }
+    }
+    $("errorRow").textContent = "";
+  }
+  function paintStatus(s) {
+    $("stEngine").textContent = s.running ? "RUNNING" : "idle";
+    $("stEngine").className = "value " + (s.running ? "green" : "muted");
+
+    $("stSymbol").textContent = s.symbol || "—";
+    $("stSymbol").className = "value " + (s.symbol ? "" : "muted");
+
+    $("stPrice").textContent = s.last_price != null ? fmt(s.last_price, 4) : "—";
+    $("stPrice").className = "value";
+
+    $("stPosition").textContent = s.position || "flat";
+    $("stPosition").className = "value " + (s.position && s.position !== "flat" ? "" : "muted");
+
+    $("stEntry").textContent = s.entry_price != null ? fmt(s.entry_price, 4) : "—";
+    $("stEntry").className = "value " + (s.entry_price != null ? "" : "muted");
+
+    $("stSL").textContent = s.stop_loss_price != null ? fmt(s.stop_loss_price, 4) : "—";
+    $("stSL").className = "value " + (s.stop_loss_price != null ? "red" : "muted");
+
+    $("stTP").textContent = s.take_profit_price != null ? fmt(s.take_profit_price, 4) : "—";
+    $("stTP").className = "value " + (s.take_profit_price != null ? "green" : "muted");
+
+    $("stBalance").textContent = s.account_balance != null ? "$" + fmt(s.account_balance) : "—";
+    $("stBalance").className = "value " + (s.account_balance != null ? "" : "muted");
+
+    $("stUPL").textContent = "$" + fmt(s.unrealized_pnl);
+    colorize($("stUPL"), s.unrealized_pnl);
+
+    $("stDPL").textContent = "$" + fmt(s.daily_realized_pnl);
+    colorize($("stDPL"), s.daily_realized_pnl);
+
+    $("stTrades").textContent = s.trade_count ?? "0";
+    $("stTrades").className = "value";
+
+    $("stRisk").textContent = (s.last_risk_percent ?? 0).toFixed(2) + "%";
+    $("stRisk").className = "value";
+
+    $("errorRow").textContent = s.last_error || "";
+  }
+
+  // ============================================================ go
+  checkSession();
+  </script>
+</body>
+</html>

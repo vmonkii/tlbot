@@ -1,0 +1,16 @@
+# Fallback nixpacks config if Railway's Dockerfile detection misfires.
+# Railway will prefer railway.json -> Dockerfile, but this guarantees a
+# working build either way.
+
+[phases.setup]
+nixPkgs = ["python311", "gcc"]
+
+[phases.install]
+cmds = ["pip install --no-cache-dir -r requirements.txt"]
+
+[start]
+cmd = "python -u main.py"
+
+[variables]
+PYTHONUNBUFFERED = "1"
+PYTHONDONTWRITEBYTECODE = "1"
