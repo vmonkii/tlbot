@@ -62,6 +62,14 @@ def _make_client(fake_tl, *, instrument_id=42):
     return client
 
 
+def test_get_bid_price_returns_the_live_bid():
+    fake = _FakeTL([], current_price=100.0)
+    fake.get_latest_bid_price = lambda *_a, **_kw: 99.5
+    client = _make_client(fake)
+    assert client.get_last_price("EURUSD") == 100.0
+    assert client.get_bid_price("EURUSD") == 99.5
+
+
 def test_modify_stop_loss_ratchets_up_for_longs():
     positions = [
         {

@@ -138,7 +138,38 @@ RATE_LIMIT_HINTS = ('cloudflare 1015', '1015 block', 'error 1015', '1015', '429'
 # Bar sizes a chart setup can come in on (seconds). The trade, its chart
 # photo and its stats keep the exact bar size the signal was seen on.
 CHART_TIMEFRAMES: tuple[int, ...] = (60, 300, 900, 1800, 3600, 14400, 86400)
+# Spread guard for real entries. A stop must sit at least this many live
+# spreads away from the entry price, or normal spread would hit it at entry.
+SPREAD_STOP_FACTOR = 2.5
 log = logging.getLogger(__name__)
+
+
+def _spread_text(symbol: str, price: float, spread: float) -> str:
+    """Spread in pips for FX, or in price and percent for other markets."""
+    from bot.engine import _asset_class_for, _symbol_meta
+    if not math.isfinite(spread) or spread <= 0:
+        return '0'
+    tick, _value = _symbol_meta(symbol)
+    if _asset_class_for(symbol) == 'fx' and tick > 0:
+        pips = spread / (tick * 10.0)      # 0.0001 on 5-digit FX, 0.01 on JPY pairs
+        return f'{pips:.1f} pips' if pips >= 0.1 else f'{pips:.2f} pips'
+    pct = (spread / price * 100.0) if price > 0 else 0.0
+    return f'{spread:.6g} ({pct:.3f}%)'
+
+
+def _max_spread_pct(symbol: str) -> float:
+    """Widest spread (percent of price) that is still normal for this market."""
+    from bot.engine import _asset_class_for
+    asset = _asset_class_for(symbol)
+    if asset == 'fx':
+        return 0.05        # about 6 pips on EURUSD, 10 pips on GBPJPY
+    if asset == 'crypto':
+        return 0.30
+    if asset == 'indices':
+        return 0.10
+    if asset == 'metals':
+        return 0.08
+    return 0.15
 
 
 class LiveConfirmationRequired(RuntimeError):
@@ -470,6 +501,7 @@ class AllOutScanner:
         self.orphans: list[PaperTrade] = []       # real positions that could not be closed on stop
         self._engines: dict[tuple[str, int], ScalpStrategy] = {}
         self._quote_ts: dict[str, float] = {}
+        self._bid_cache: dict[str, tuple[float, float]] = {}   # symbol -> (time, bid)
         self._failed_until: dict[str, float] = {}
         self._closed_until: dict[str, float] = {}  # market closed: pause entries and scans
         self._misses: dict[str, int] = {}          # consecutive failed quotes per market
@@ -1313,6 +1345,7 @@ class AllOutScanner:
             for tf in self.tfs:
                 self._engines.pop((symbol, tf), None)
             self._quote_ts.pop(symbol, None)
+            self._bid_cache.pop(symbol, None)
             self._failed_until.pop(symbol, None)
             self._marks.pop(symbol, None)
             self._market_ids.pop(symbol, None)
@@ -1405,6 +1438,27 @@ class AllOutScanner:
         if self._rate_limited():
             self.skip = self._rl_note or 'Broker rate limit; entry skipped until the pause ends.'
             return None
+        # Spread guard: never send an order when the live spread is wide enough
+        # to hit the stop at entry. Applies to scanner, chart and reverse entries.
+        ask = float(price)
+        supported, spread_val = await self._spread_for(self._client, symbol, ask)
+        if supported and spread_val is None:
+            if self._rate_limited():
+                self.skip = self._rl_note or self._rate_limit_text(RATE_LIMIT_MIN_BACKOFF)
+                return None
+            self.skip = f'{symbol}: spread could not be read (bid quote failed); entry skipped.'
+            self._failed_until[symbol] = time.time() + 2.0
+            return None
+        spread = float(spread_val or 0.0)
+        if spread > 0:
+            if ask > 0 and spread / ask * 100.0 > _max_spread_pct(symbol):
+                self.skip = f'{symbol}: spread too wide ({_spread_text(symbol, ask, spread)}); entry skipped.'
+                return None
+            stop_dist = abs(ask - float(trade.stop))
+            if not math.isfinite(stop_dist) or stop_dist < spread * SPREAD_STOP_FACTOR:
+                self.skip = (f'{symbol}: spread too wide ({_spread_text(symbol, ask, spread)}) for a '
+                             f'{_spread_text(symbol, ask, stop_dist)} stop; entry skipped.')
+                return None
         try:
             _known, held, _s, _e = await self._broker_position(symbol)
             self._note_broker_ok()
@@ -2048,7 +2102,7 @@ class AllOutScanner:
             return
         self._send_trade_photo(symbol, best, note=note)
 
-    async def _tick(self, symbol: str, price: float, now: float) -> None:
+    async def _tick(self, symbol: str, price: float, now: float, bid: float | None = None) -> None:
         from bot.engine import _symbol_meta
         tick_meta, tick_value_meta = _symbol_meta(symbol)
         tick_size = float(tick_meta) if math.isfinite(tick_meta) and tick_meta > 0 else 0.0
@@ -2057,20 +2111,25 @@ class AllOutScanner:
         self._reset_day(now)
         self._quote_ts[symbol] = now
         self.last_symbol, self.last_price = symbol, price
-        self._marks[symbol] = price
         p = self.positions.get(symbol)
         holding = p is not None
+        if not holding:
+            self._marks[symbol] = price
         if holding:
-            self.position_price = price
-            self._trail(p, price)
+            # A long exits on the BID (broker stops/targets trigger on bid);
+            # a short exits on the ASK (price). This is the real exit quote.
+            exit_px = bid if (bid is not None and math.isfinite(bid) and bid > 0 and p.side > 0) else price
+            self.position_price = exit_px
+            self._marks[symbol] = exit_px
+            self._trail(p, exit_px)
             # Smart exits: bank partial profit, add size after +1R, then let the
             # normal stop/target handle the rest.
-            if p.partial_at_r > 0 and not p.partial_done and self._r_multiple(p, price) >= p.partial_at_r:
-                await self._close_partial(p, price, now)
-            if p.scale_in_at_r > 0 and not p.scale_in_done and self._r_multiple(p, price) >= p.scale_in_at_r:
-                await self._scale_in(p, price, now)
-            stop_hit = p.side * (price - p.stop) <= 0
-            target_hit = p.target is not None and p.side * (price - p.target) >= 0
+            if p.partial_at_r > 0 and not p.partial_done and self._r_multiple(p, exit_px) >= p.partial_at_r:
+                await self._close_partial(p, exit_px, now)
+            if p.scale_in_at_r > 0 and not p.scale_in_done and self._r_multiple(p, exit_px) >= p.scale_in_at_r:
+                await self._scale_in(p, exit_px, now)
+            stop_hit = p.side * (exit_px - p.stop) <= 0
+            target_hit = p.target is not None and p.side * (exit_px - p.target) >= 0
             eod_hit = False
             if p.mode in ('orb_retest_5m', 'orb_retest_momentum_5m'):
                 from zoneinfo import ZoneInfo
@@ -2079,15 +2138,15 @@ class AllOutScanner:
             if stop_hit or target_hit or eod_hit:
                 reason = 'target' if target_hit else ('stop' if stop_hit else 'eod_flat')
                 level = p.target if target_hit else None
-                closed = await self._close(p, price, now, reason, level)
+                closed = await self._close(p, exit_px, now, reason, level)
                 if closed and p.flip and reason == 'stop' and not self._stop.is_set():
                     # Stop-and-reverse: the same tick that took the stop opens
                     # the opposite side, exactly like the paired pending order.
-                    await self._reverse(p, price, now)
+                    await self._reverse(p, exit_px, now)
             else:
                 await self._push_stop(p, now)
                 if self.plan.real and now - self._last_sync.get(symbol, 0.0) >= 2.0:
-                    await self._sync_position(p, price, now)
+                    await self._sync_position(p, exit_px, now)
             # Falls through on purpose: the market we are in keeps building its
             # bar series, so the indicators are current the moment we are flat.
         if self._stop.is_set():
@@ -2124,7 +2183,7 @@ class AllOutScanner:
                 if p is not None:
                     for _m, _s in signals.items():
                         if getattr(_s, 'exit_now', False) and (not p.mode or _m == p.mode):
-                            await self._close(p, price, now, 'time_exit', None)
+                            await self._close(p, exit_px, now, 'time_exit', None)
                             break
                 continue        # bar recorded; nothing can be entered on this market
             hit = [(tf, m, s, has_levels) for m, s in signals.items() if s.entry_signal]
@@ -2172,9 +2231,29 @@ class AllOutScanner:
             return
         overrides = brain_settings.get('fees') or {}
         cost = round_trip_cost_price(symbol, price, overrides)
+        # Live spread: read bid vs ask before any real entry. A stop closer than
+        # a few spreads gets hit by the spread itself, so such setups are skipped.
+        spread = 0.0
+        if self.plan.real:
+            supported, spread_val = await self._spread_for(self._client, symbol, price)
+            if supported and spread_val is None:
+                if self._rate_limited(now):
+                    self.skip = self._rl_note or self._rate_limit_text(self._rate_limited_until - now)
+                    return
+                self.skip = f'{symbol}: spread could not be read (bid quote failed); entry skipped.'
+                self._failed_until[symbol] = now + 2.0
+                return
+            spread = float(spread_val or 0.0)
+            if spread > 0 and price > 0 and spread / price * 100.0 > _max_spread_pct(symbol):
+                self.skip = (f'{symbol}: spread too wide ({_spread_text(symbol, price, spread)}); '
+                             'entry skipped.')
+                return
+            if spread > cost:
+                cost = spread      # the real round-trip cost is at least the live spread
         fee_gate = float(brain_settings.get('fee_gate_x', 1.5))
         eligible: list[tuple[float, PaperTrade]] = []
         blocked = 0
+        spread_blocked = 0
         sl_points = float(getattr(base, 'stop_loss_points', 0.0) or 0.0)
         tp_points = float(getattr(base, 'take_profit_points', 0.0) or 0.0)
         legacy_targets = (
@@ -2207,6 +2286,10 @@ class AllOutScanner:
                             blocked += 1
                             continue
                 target = None
+                if spread > 0 and abs(price - stop) < spread * SPREAD_STOP_FACTOR:
+                    blocked += 1
+                    spread_blocked += 1
+                    continue
             else:
                 levels = bracket(
                     price, s.entry_signal, s, tick, cost, self.rr, fee_gate,
@@ -2216,6 +2299,10 @@ class AllOutScanner:
                     blocked += 1
                     continue
                 stop, target = levels
+                if spread > 0 and abs(price - stop) < spread * SPREAD_STOP_FACTOR:
+                    blocked += 1
+                    spread_blocked += 1
+                    continue
                 if getattr(s, 'trail_only', False) and tp_points <= 0:
                     target = None          # trailing-only exit; let the winner run
                 rules = (self._trail_rules(symbol, price, stop_price=stop, atr=getattr(s, 'atr', None))
@@ -2267,7 +2354,11 @@ class AllOutScanner:
                 if now - self._fee_blocked_at.get(symbol, 0.0) >= 60:
                     self._fee_blocked_at[symbol] = now
                     self.fee_blocked += 1
-                self.skip = f'{symbol}: {blocked} setup(s) blocked (stop/target, R:R or fees).'
+                if spread_blocked:
+                    self.skip = (f'{symbol}: spread too wide ({_spread_text(symbol, price, spread)}) '
+                                 f'for {spread_blocked} setup(s) (stop too tight); skipped.')
+                else:
+                    self.skip = f'{symbol}: {blocked} setup(s) blocked (stop/target, R:R or fees).'
             return
         best = max(eligible, key=lambda item: item[0])[1]
         async with self._entry_lock:      # several markets finish a pass at once
@@ -2449,6 +2540,65 @@ class AllOutScanner:
                 await asyncio.sleep(1.0 * (attempt + 1))
         assert last is not None
         raise last
+
+    async def _quote_bid(self, client: Any, symbol: str, *, max_age: float = 0.5) -> float | None:
+        """Live bid price, or None when this broker has no bid feed."""
+        getter = getattr(client, 'get_bid_price', None)
+        if not callable(getter):
+            return None
+        now = time.time()
+        hit = self._bid_cache.get(symbol)
+        if hit and now - hit[0] <= max_age:
+            return hit[1]
+        if self._rate_limited():
+            raise BrokerApiError(self._rl_note or 'Broker rate limit; paused.')
+        last: Exception | None = None
+        for attempt in range(2):
+            try:
+                bid = float(await asyncio.to_thread(getter, symbol))
+                if not math.isfinite(bid) or bid <= 0:
+                    raise ValueError('Invalid bid quote')
+                self._note_broker_ok()
+                bid = min(bid, 1e15)
+                self._bid_cache[symbol] = (time.time(), bid)
+                return bid
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                if self._is_rate_limit(exc):
+                    self._note_rate_limit()
+                    break
+                code = getattr(getattr(exc, 'response', None), 'status_code', None)
+                raw = str(exc).lower()
+                transient = (code in {401, 429, 500, 502, 503, 504} or 'Timeout' in type(exc).__name__
+                             or 'Connection' in type(exc).__name__ or '<!doctype html' in raw
+                             or '<html' in raw)
+                if not transient or attempt == 1:
+                    break
+                await asyncio.sleep(0.6)
+        assert last is not None
+        raise last
+
+    async def _spread_for(self, client: Any, symbol: str, ask: float) -> tuple[bool, float | None]:
+        """Return (broker has a bid feed, live spread in price units).
+
+        Spread = ask - bid. A None spread means the bid could not be read.
+        Brokers without a bid feed return (False, 0.0): no spread gate.
+        """
+        if not callable(getattr(client, 'get_bid_price', None)):
+            return False, 0.0
+        try:
+            bid = await self._quote_bid(client, symbol)
+        except Exception:  # noqa: BLE001 - callers decide how to treat an unreadable spread
+            return True, None
+        if bid is None or not math.isfinite(bid) or bid <= 0 or not math.isfinite(ask) or ask <= 0:
+            return True, None
+        spread = float(ask) - float(bid)
+        if spread < 0:
+            # Bid above ask: crossed or stale data, not a negative spread.
+            if abs(spread) > ask * 0.01:
+                return True, None
+            spread = 0.0
+        return True, spread
 
     async def _shutdown(self) -> None:
         """Flatten whatever AllOut still holds. Real positions are verified closed, never assumed."""
@@ -2658,6 +2808,7 @@ class AllOutScanner:
             if engine is not None:
                 self._engines[(new, tf)] = engine     # keeps the bars already built
         self._quote_ts.pop(old, None)
+        self._bid_cache.pop(old, None)
         self._failed_until.pop(old, None)
         if old in self._manage_only:
             self._manage_only.discard(old)
@@ -2696,6 +2847,7 @@ class AllOutScanner:
             for tf in self.tfs:
                 self._engines.pop((symbol, tf), None)
             self._quote_ts.pop(symbol, None)
+            self._bid_cache.pop(symbol, None)
             self._misses.pop(symbol, None)
             self.dropped[symbol] = self._why(exc)
             self.last_error = (f'{symbol} dropped from the watchlist: the broker cannot quote it '
@@ -2903,8 +3055,23 @@ class AllOutScanner:
         target = rnd_tgt((price + side * abs(price - stop) * max(1.0, rr)) / tick) * tick
         if stop <= 0 or target <= 0 or abs(price - stop) < tick * 0.5:
             return 'stop distance is smaller than one tick.'
+        spread = 0.0
+        if self.plan.real:
+            supported, spread_val = await self._spread_for(client, symbol, price)
+            if supported and spread_val is None:
+                if self._rate_limited():
+                    return self._rl_note or self._rate_limit_text(RATE_LIMIT_MIN_BACKOFF)
+                return 'spread could not be read (bid quote failed); no order sent.'
+            spread = float(spread_val or 0.0)
+            if spread > 0 and spread / price * 100.0 > _max_spread_pct(symbol):
+                return f'spread too wide ({_spread_text(symbol, price, spread)}); no order sent.'
+            if spread > 0 and abs(price - stop) < spread * SPREAD_STOP_FACTOR:
+                return (f'spread too wide ({_spread_text(symbol, price, spread)}) for this setup stop; '
+                        'no order sent.')
         overrides = (self.brain._settings_cached(self.uid).get('fees') or {})
         cost = round_trip_cost_price(symbol, price, overrides)
+        if spread > cost:
+            cost = spread
         risk_pct = min(base.max_risk_percent, base.min_risk_percent)
         qty, sizing_why = self._size(symbol, price, stop, cost, value, risk_pct)
         if qty <= 0:
@@ -2959,7 +3126,18 @@ class AllOutScanner:
                 break
             try:
                 price = await self._quote(client, symbol)
-                await self._tick(symbol, price, time.time())
+                held_trade = self.positions.get(symbol)
+                bid = None
+                if (self.plan.real and held_trade is not None and held_trade.side > 0
+                        and callable(getattr(client, 'get_bid_price', None))):
+                    try:
+                        # Long positions exit on the bid: stop/target/trail use it.
+                        bid = await self._quote_bid(client, symbol)
+                    except Exception as bid_exc:  # noqa: BLE001 - manage with ask if bid fails
+                        if self._is_rate_limit(bid_exc):
+                            self._note_rate_limit()
+                        bid = None
+                await self._tick(symbol, price, time.time(), bid=bid)
             except Exception as exc:
                 if self._is_rate_limit(exc):
                     self._note_rate_limit()

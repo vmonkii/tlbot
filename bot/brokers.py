@@ -1998,6 +1998,20 @@ class TradeLockerBrokerClient:
                     return float(value)
         return float(ask_price)
 
+    def get_bid_price(self, symbol: str) -> float:
+        """Live bid for the symbol. Ask minus bid is the real spread right now."""
+        instrument_id = self._resolve_instrument_id(symbol)
+        bid_price = self._call_first(
+            ["get_latest_bid_price", "get_bid_price", "get_last_bid"],
+            instrument_id,
+        )
+        if isinstance(bid_price, dict):
+            for key in ("bid", "price", "last", "lastPrice"):
+                value = bid_price.get(key)
+                if value is not None:
+                    return float(value)
+        return float(bid_price)
+
     # ---- closed-position history (exact exit fills for result cards) -----
     def recent_closed_positions(self, *, account_id: str | None = None) -> list[dict[str, Any]]:
         """Closed positions rebuilt from broker orders, same math as /today.

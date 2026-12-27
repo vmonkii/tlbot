@@ -818,3 +818,93 @@ def test_broker_closed_trade_books_the_real_exit_and_loss(tmp_path, monkeypatch)
     last = sc.brain.trades(1)[-1]
     assert last["exit"] == pytest.approx(206.949)
     assert last["net"] < 0 and last["exit_reason"] == "broker_stop"
+
+
+def test_spread_is_measured_from_ask_and_bid(tmp_path):
+    sc = _real_allout_scanner(tmp_path)
+
+    class BidOnly:
+        def get_bid_price(self, symbol):
+            return 1.10000
+
+    class NoBid:
+        pass
+
+    class BadBid:
+        def get_bid_price(self, symbol):
+            raise RuntimeError("no bid feed")
+
+    assert asyncio.run(sc._spread_for(BidOnly(), "EURUSD", 1.10010)) == (True, pytest.approx(0.0001))
+    assert asyncio.run(sc._spread_for(NoBid(), "EURUSD", 1.10010)) == (False, 0.0)
+    sc._bid_cache.clear()
+    assert asyncio.run(sc._spread_for(BadBid(), "EURUSD", 1.10010)) == (True, None)
+
+
+def test_real_entry_skips_when_spread_is_too_wide_for_the_stop(tmp_path):
+    import time
+
+    from bot.allout import PaperTrade
+
+    sc = _real_allout_scanner(tmp_path, symbols=("EURUSD",))
+    calls = []
+
+    class Client:
+        def get_bid_price(self, symbol):
+            return 1.09990          # ask 1.10010 -> spread 2.0 pips
+
+        def place_market_order(self, **kw):
+            calls.append(kw)
+
+    sc._client = Client()
+    trade = PaperTrade("EURUSD", "orb_retest_5m", 300, 1, 1.10010, 1.10000, 1.1030, 0.1, 0.0,
+                       100000.0, 10.0, 1.0, 1.0, time.time(), 0.0, "tight stop", True)
+    got = asyncio.run(sc._open_real(trade, 1.10010, time.time()))
+    assert got is None
+    assert "spread too wide" in sc.skip and "2.0 pips" in sc.skip
+    assert calls == []
+
+
+def test_chart_setup_skips_wide_spread_on_fx(tmp_path):
+    import time
+
+    sc = _real_allout_scanner(tmp_path, symbols=("EURUSD",))
+    sc.markets["EURUSD"] = "fx"
+
+    class Client:
+        def __init__(self, bid):
+            self.bid = bid
+
+        def get_last_price(self, symbol):
+            return 1.10010
+
+        def get_bid_price(self, symbol):
+            return self.bid
+
+    # 25-pip spread: far wider than normal for EURUSD.
+    why = asyncio.run(sc._take_chart(Client(1.09760), "EURUSD", 1, 0.0015, 2.0, "EURUSD"))
+    assert "spread too wide" in why and "25.0 pips" in why
+    # 1-pip spread but a 1.5-pip stop: the spread would hit the stop at entry.
+    sc._bid_cache.clear()
+    why = asyncio.run(sc._take_chart(Client(1.10000), "EURUSD", 1, 0.00015, 2.0, "EURUSD"))
+    assert "spread too wide" in why and "1.0 pips" in why and "stop" in why
+    assert not sc.positions
+
+
+def test_long_stop_checks_the_bid_not_the_ask(tmp_path, monkeypatch):
+    import time
+
+    from bot import result_cards
+    from bot.allout import AllOutScanner, PaperTrade
+    from bot.brain import Brain
+
+    sc = AllOutScanner(1, UserConfig(broker="tradelocker"), Brain(tmp_path / "bid.db"),
+                       {"exec": "paper", "scope": "all"})
+    monkeypatch.setattr(result_cards, "spawn_result_card", lambda **kw: True)
+    now = time.time()
+    trade = PaperTrade("EURUSD", "orb_retest_5m", 300, 1, 1.10000, 1.09900, 1.10400, 0.1, 0.0,
+                       100000.0, 10.0, 1.0, 1.0, now - 60, 0.0, "long", True)
+    sc.positions["EURUSD"] = trade
+    # The ask is still above the stop, but the bid (where a long exits) is below it.
+    asyncio.run(sc._tick("EURUSD", 1.10000, now, bid=1.09850))
+    assert "EURUSD" not in sc.positions
+    assert sc.last_exit == "stop"
