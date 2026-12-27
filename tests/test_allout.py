@@ -782,3 +782,39 @@ def test_tradelocker_rate_limit_mapping_and_retry_after():
     assert "wait ~45s" in msg
     assert "retrying on the next scan" in msg
     assert got.value.retry_after == 45.0
+
+
+def test_broker_closed_trade_books_the_real_exit_and_loss(tmp_path, monkeypatch):
+    import time
+
+    from bot import result_cards
+    from bot.allout import PaperTrade
+
+    sc = _real_allout_scanner(tmp_path)
+    now = time.time()
+    row = {"symbol": "GBPJPY", "side": "buy", "qty": 0.02, "entry": 207.112,
+           "exit": 206.949, "pnl": -2.01, "ts": (now + 1) * 1000}
+
+    class Client:
+        def get_open_position(self, account_id=None, symbol=None):
+            return None
+
+        def recent_closed_positions(self, account_id=None):
+            return [dict(row)]
+
+    sc._client = Client()
+    cards = []
+    monkeypatch.setattr(result_cards, "spawn_result_card", lambda **kw: cards.append(kw) or True)
+    trade = PaperTrade("GBPJPY", "adopted", 0, 1, 207.112, 206.949, None, 0.02, 0.10,
+                       100000.0, 20.0, 1.0, 1.0, now - 60, 0.0, "adopted", False,
+                       initial_stop=206.949)
+    sc.positions["GBPJPY"] = trade
+    # The local quote bounced above entry when the sync ran; the broker stop was hit.
+    asyncio.run(sc._sync_position(trade, 207.224, now + 1))
+    assert "GBPJPY" not in sc.positions
+    assert sc.last_exit == "broker_stop"
+    assert sc.net == pytest.approx(-2.11, abs=0.011)   # -2.01 broker P&L - 0.10 fees
+    assert cards and cards[-1]["net"] < 0 and cards[-1]["exit"] == pytest.approx(206.949)
+    last = sc.brain.trades(1)[-1]
+    assert last["exit"] == pytest.approx(206.949)
+    assert last["net"] < 0 and last["exit_reason"] == "broker_stop"

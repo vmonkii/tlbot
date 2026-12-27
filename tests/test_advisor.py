@@ -202,5 +202,49 @@ class TestSettingsChangePause(unittest.TestCase):
         self.assertEqual(asyncio.run(scenario()), (False, True))
 
 
+class TestDailyJournalBrokerTruth(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = patch.dict(os.environ, {"STORAGE_PATH": os.path.join(self.tmp.name, "bot.db")})
+        self.env.start()
+        self.brain = Brain(Path(self.tmp.name) / "brain.db")
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def test_journal_uses_broker_closed_positions_for_today(self):
+        now = datetime.now(timezone.utc)
+        day_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc).timestamp()
+        ts = min(time.time(), day_start + 60) + 1
+        # The bot booked a fake win at a stale quote; the broker closed at a loss.
+        self.brain.record_trade(user_id=42, allout=True, executed=True, is_paper=True,
+                                broker="tradelocker", opened_at=ts - 60, closed_at=ts,
+                                symbol="GBPJPY", mode="adopted", tf=0, side=1, qty=0.1,
+                                entry=207.112, exit=207.224, gross=1.18, fees=0.10,
+                                risk_money=20.0, exit_reason="broker exit", levels_set=False)
+        # A simulated trade is not on the broker and must stay in the journal.
+        self.brain.record_trade(user_id=42, allout=True, executed=False, is_paper=True,
+                                broker="tradelocker", opened_at=ts - 60, closed_at=ts,
+                                symbol="EURUSD", mode="orb_retest_5m", tf=300, side=1, qty=0.1,
+                                entry=1.10, exit=1.11, gross=10.0, fees=0.0,
+                                risk_money=10.0, exit_reason="target", levels_set=True)
+        broker_rows = [
+            {"symbol": "GBPJPY", "side": "buy", "qty": 0.1, "entry": 207.112,
+             "exit": 206.949, "pnl": -2.01, "ts": ts * 1000},
+            # This broker-closed trade is missing from the bot's own records.
+            {"symbol": "BTCUSD", "side": "sell", "qty": 0.01, "entry": 50000.0,
+             "exit": 49900.0, "pnl": -1.00, "ts": (ts + 1) * 1000},
+        ]
+        text = advisor.build_daily_reset_review(42, broker_rows=broker_rows,
+                                                broker_meta={"account": "demo", "is_paper": True})
+        self.assertIn("-$2.01", text)
+        self.assertIn("-$1.00", text)
+        self.assertNotIn("+$1.08", text)
+        self.assertIn("`adopted`", text)          # matched trade keeps its setup name
+        self.assertIn("3* trade(s)", text)
+        self.assertIn("1W / 2L", text)
+
+
 if __name__ == "__main__":
     unittest.main()

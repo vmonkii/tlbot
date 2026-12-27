@@ -1988,12 +1988,13 @@ class EngineManager:
             return active[0]
         return None
 
-    def request_entry(self, user_id: int, symbol: str, side: int, risk: float = 0.0, rr: float = 2.0) -> str:
+    def request_entry(self, user_id: int, symbol: str, side: int, risk: float = 0.0, rr: float = 2.0,
+                      tf: int = 0) -> str:
         """Queue a one-off entry for the running engine. Returns why not, or "" if queued."""
         from bot.specialists import yahoo_symbol
         scanner = self.allout_scanner(user_id)
         if scanner is not None:      # AllOut: map the symbol (MGC -> XAUUSD ...) and take it on its own markets
-            return scanner.request_chart_entry(symbol, side, risk, rr)
+            return scanner.request_chart_entry(symbol, side, risk, rr, tf=tf)
         active = self._engines.get(user_id)
         if not active or active[1].done() or not isinstance(active[0], UserTradingEngine):
             return "Start the engine with /run (or AllOut) first."

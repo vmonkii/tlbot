@@ -139,3 +139,64 @@ def test_second_taken_trade_in_same_bar_gets_its_own_photo(tmp_path, monkeypatch
     assert len(calls) == 2
     assert calls[0]["entry"] == first.entry and calls[1]["entry"] == second.entry
     assert calls[1]["qty"] == second.qty and calls[1]["label"] == "MGC"
+
+
+def test_chart_setup_keeps_the_timeframe_it_was_seen_on(tmp_path, monkeypatch):
+    import time
+
+    from bot import setup_cards
+    from bot.brain import Brain
+    from bot.models import UserConfig
+
+    class Client:
+        def get_last_price(self, symbol):
+            return 3760.8
+
+    sc = AllOutScanner(1, UserConfig(broker="tradelocker"), Brain(tmp_path / "tf.db"),
+                       {"exec": "paper", "scope": "all"})
+    sc.running = True
+    calls = []
+    monkeypatch.setattr(setup_cards, "spawn_setup_photo", lambda **kw: calls.append(kw) or True)
+    assert sc.request_chart_entry("MGC", -1, 11.39, 2.0, "MGC", tf=300) == ""
+    asyncio.run(sc._drain_chart_queue(Client()))
+    trade = sc.positions["XAUUSD"]
+    assert trade.tf == 300 and calls[-1]["tf"] == 300
+    # An old 6-tuple queue item still works and falls back to 15m.
+    sc.positions.clear()
+    sc._setup_photo_keys.clear()
+    sc.chart_queue.append(("MGC", -1, 11.39, 2.0, "MGC", time.time()))
+    asyncio.run(sc._drain_chart_queue(Client()))
+    assert sc.positions["XAUUSD"].tf == 900 and calls[-1]["tf"] == 900
+
+
+def test_chart_signals_and_pictures_use_the_strategy_timeframe(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from bot import charts, tradingview
+
+    bot = SimpleNamespace(_store=SimpleNamespace(
+        get_user_config=lambda uid: SimpleNamespace(strategy=SimpleNamespace(timeframe_seconds=300))))
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "123")
+    monkeypatch.setitem(charts._state, "bot", bot)
+    try:
+        seen = {}
+
+        def fake_signal(name, tf_min=15):
+            seen["tf_min"] = tf_min
+            return {"score": 80, "side": 1, "kind": "setup", "tf": tf_min * 60, "tf_min": tf_min,
+                    "tv_symbol": "BTCUSDT", "bucket": 1, "at": int(time.time()),
+                    "price": 100.0, "entry": 100.0, "stop": 98.0, "target": 104.0}
+
+        monkeypatch.setattr(tradingview, "signal", fake_signal)
+        monkeypatch.setattr(charts, "watchlist", lambda: ["BTC"])
+        monkeypatch.setattr(charts, "market_is_open", lambda name: True)
+        seen_bars = []
+        monkeypatch.setattr(charts, "chart_picture",
+                            lambda name, uid, **kw: seen_bars.append(kw.get("bar")) or b"png")
+        found = charts.cleanest(limit=1, uid=123)
+        assert seen["tf_min"] == 5 and seen_bars == [300]
+        caption = found[0][0]
+        assert "(TradingView 5m)" in caption and "interval=5" in caption
+    finally:
+        charts._state["bot"] = None

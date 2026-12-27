@@ -631,7 +631,9 @@ def _trade_line(t: Dict[str, Any]) -> str:
     acct = _trade_account_word(t)
     if acct:
         bits.append(acct)
-    line = f"• {' · '.join(bits)} · *{_money_text(pnl)}* ({r_val:+.2f}R)"
+    r_known = any(t.get(k) is not None for k in ("r_multiple", "r", "net_r", "rr"))
+    r_txt = f" ({r_val:+.2f}R)" if r_known else ""
+    line = f"• {' · '.join(bits)} · *{_money_text(pnl)}*{r_txt}"
     try:
         entry, exit_ = float(t.get("entry") or 0.0), float(t.get("exit") or 0.0)
     except (TypeError, ValueError):
@@ -682,7 +684,102 @@ def _today_advice(rows: List[Dict[str, Any]]) -> str:
     return " ".join(tips)
 
 
-def build_daily_reset_review(user_id: Optional[int] = None) -> str:
+def _broker_row_to_trade(row: Dict[str, Any], *, account: str = "demo",
+                         is_paper: bool = True) -> Optional[Dict[str, Any]]:
+    """One broker closed-position row in the journal's trade shape."""
+    if not isinstance(row, dict):
+        return None
+    try:
+        ts = float(row.get("ts") or 0.0)
+        entry = float(row.get("entry") or 0.0)
+        exit_ = float(row.get("exit") or 0.0)
+        qty = float(row.get("qty") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if ts <= 0 or entry <= 0 or exit_ <= 0:
+        return None
+    closed = ts / 1000.0 if ts > 1e11 else ts
+    side_raw = str(row.get("side") or "").strip().lower()
+    side = 1 if side_raw == "buy" else (-1 if side_raw == "sell" else 0)
+    if side == 0:
+        return None
+    pnl: Optional[float]
+    try:
+        pnl = float(row["pnl"]) if row.get("pnl") is not None else None
+    except (TypeError, ValueError):
+        pnl = None
+    return {
+        "symbol": str(row.get("symbol") or ""),
+        "side": side, "qty": qty, "entry": entry, "exit": exit_,
+        "pnl": pnl, "net": pnl, "gross": pnl, "fees": 0.0,
+        "setup": "broker", "mode": "broker",
+        "account": account, "is_paper": bool(is_paper), "executed": True,
+        "closed_ts": closed, "closed_at": _iso_utc(closed), "_source": "broker",
+    }
+
+
+def _merge_broker_today(trades: List[Dict[str, Any]], broker_rows: List[Dict[str, Any]],
+                        today_str: str, *, account: str = "demo",
+                        is_paper: bool = True) -> List[Dict[str, Any]]:
+    """Use the broker's closed positions as truth for today's real trades.
+
+    The broker app shows the real exit fill and real P&L. Each broker row takes
+    the setup/mode/risk from the matching bot trade (so the journal keeps the
+    setup name and R multiple), but never the bot's guessed exit or P&L. Bot
+    trades on the same day that the broker does not list are removed (they were
+    not real closed orders); simulated (not executed) trades stay.
+    """
+    broker_today = [t for t in (_broker_row_to_trade(r, account=account, is_paper=is_paper)
+                                for r in broker_rows or []) if t and _trade_day(t) == today_str]
+    used: set = set()
+    merged: List[Dict[str, Any]] = []
+    for b in broker_today:
+        best: Optional[Tuple[Tuple[float, float, float], int, Dict[str, Any]]] = None
+        for i, t in enumerate(trades):
+            if i in used or _trade_day(t) != today_str or not t.get("executed"):
+                continue
+            if str(t.get("symbol") or "").upper() != b["symbol"].upper():
+                continue
+            try:
+                if int(t.get("side") or 0) != int(b["side"]):
+                    continue
+                entry_diff = abs(float(t.get("entry") or 0.0) - b["entry"])
+                qty_diff = abs(float(t.get("qty") or 0.0) - b["qty"])
+                ts_diff = abs(_trade_ts(t) - float(b["closed_ts"]))
+            except (TypeError, ValueError):
+                continue
+            if entry_diff > max(abs(b["entry"]) * 1e-5, 1e-9):
+                continue
+            if qty_diff > max(abs(b["qty"]) * 0.05, 1e-6):
+                continue
+            score = (entry_diff, qty_diff, ts_diff)
+            if best is None or score < best[0]:
+                best = (score, i, t)
+        row = dict(b)
+        if best is not None:
+            src = best[2]
+            used.add(best[1])
+            row["setup"] = str(src.get("setup") or src.get("mode") or "broker")
+            row["mode"] = str(src.get("mode") or row["setup"])
+            row["tf"] = src.get("tf") or 0
+            row["account"] = str(src.get("account") or row["account"])
+            row["is_paper"] = bool(src.get("is_paper", row.get("is_paper", True)))
+            row["allout"] = bool(src.get("allout"))
+            try:
+                risk = float(src.get("risk_money") or 0.0)
+            except (TypeError, ValueError):
+                risk = 0.0
+            if risk > 0 and row.get("pnl") is not None:
+                r_val = float(row["pnl"]) / risk
+                row["r"] = row["r_multiple"] = r_val
+        merged.append(row)
+    kept = [t for i, t in enumerate(trades)
+            if i not in used and not (_trade_day(t) == today_str and t.get("executed"))]
+    return kept + merged
+
+
+def build_daily_reset_review(user_id: Optional[int] = None, broker_rows: Optional[List[Dict[str, Any]]] = None,
+                             broker_meta: Optional[Dict[str, Any]] = None) -> str:
     """Daily journal: today's trades + advice, yesterday's result, rule changes."""
     trades, _ = collect_all_trades()
     if user_id is not None:
@@ -690,6 +787,11 @@ def build_daily_reset_review(user_id: Optional[int] = None) -> str:
     now = datetime.now(timezone.utc)
     today_str = now.strftime("%Y-%m-%d")
     yday_str = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    if broker_rows is not None:
+        meta = broker_meta if isinstance(broker_meta, dict) else {}
+        trades = _merge_broker_today(trades, list(broker_rows), today_str,
+                                     account=str(meta.get("account") or "demo"),
+                                     is_paper=bool(meta.get("is_paper", True)))
     todays = sorted((t for t in trades if _trade_day(t) == today_str), key=_trade_ts)
     ydays = sorted((t for t in trades if _trade_day(t) == yday_str), key=_trade_ts)
     daily = _daily_settings(user_id)

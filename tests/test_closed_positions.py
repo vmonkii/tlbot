@@ -257,3 +257,15 @@ def test_overlay_status_pushes_broker_figures_to_mainframe(monkeypatch):
     assert status['daily_fees'] == pytest.approx(0.50)
     assert status['total_pnl'] == pytest.approx(-3.02)
     assert status['trade_count'] == 6
+
+
+def test_recent_closed_positions_returns_the_real_exit_and_pnl():
+    b = Book()
+    b.trade(1, 'buy', 0.02, 1.28045, 1.27897, 1)   # GBPUSD stop loss
+    rows = b.client().recent_closed_positions(account_id='200')
+    assert len(rows) == 1
+    row = rows[0]
+    assert row['symbol'] == 'GBPUSD' and row['side'] == 'buy'
+    assert float(row['entry']) == pytest.approx(1.28045)
+    assert float(row['exit']) == pytest.approx(1.27897)
+    assert float(row['pnl']) == pytest.approx(-2.96, abs=0.011)

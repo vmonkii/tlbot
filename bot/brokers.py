@@ -1998,6 +1998,41 @@ class TradeLockerBrokerClient:
                     return float(value)
         return float(ask_price)
 
+    # ---- closed-position history (exact exit fills for result cards) -----
+    def recent_closed_positions(self, *, account_id: str | None = None) -> list[dict[str, Any]]:
+        """Closed positions rebuilt from broker orders, same math as /today.
+
+        Each row has symbol, side ('buy'/'sell'), qty, entry, exit, pnl and ts
+        (close time in ms). The bot reads this after a broker-side stop or
+        target so the result card and journal use the real exit, never a
+        guessed local quote.
+        """
+        selected = str(account_id).strip() if account_id is not None else ""
+        if selected:
+            try:
+                routed, _num = self._select_account_context(selected)
+                if not routed:
+                    return []
+            except Exception:  # noqa: BLE001 - keep the read best-effort
+                return []
+        payload: Any = None
+        last_exc: Exception | None = None
+        for kwargs in ({"history": True, "start_timestamp": 0}, {"history": True}):
+            try:
+                payload = self._call_first(["get_all_orders"], **kwargs)
+                last_exc = None
+                break
+            except TypeError as exc:
+                last_exc = exc
+                continue
+        if last_exc is not None:
+            raise last_exc
+        records = [r for r in _records_from_any(payload) if isinstance(r, dict)]
+        if not records:
+            return []
+        from bot import account_report   # local import avoids a circular module load
+        return account_report._rows_from_orders(self, records, {})
+
     # ---- open positions (read side) --------------------------------------
     def _open_position_records(self, account_id: str | None) -> list[dict[str, Any]] | None:
         """Raw open position rows for the selected account; None if the SDK cannot list them."""

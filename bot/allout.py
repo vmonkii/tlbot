@@ -135,6 +135,9 @@ RATE_LIMIT_MAX_BACKOFF = 300.0  # cap for exponential backoff (seconds)
 RATE_LIMIT_JITTER = (0.8, 1.2)  # +/-20% so retries do not line up with the broker's window
 RATE_LIMIT_HINTS = ('cloudflare 1015', '1015 block', 'error 1015', '1015', '429', 'too many requests',
                     'rate limit', 'rate-limit', 'ratelimit', 'cooling down')
+# Bar sizes a chart setup can come in on (seconds). The trade, its chart
+# photo and its stats keep the exact bar size the signal was seen on.
+CHART_TIMEFRAMES: tuple[int, ...] = (60, 300, 900, 1800, 3600, 14400, 86400)
 log = logging.getLogger(__name__)
 
 
@@ -470,6 +473,7 @@ class AllOutScanner:
         self._failed_until: dict[str, float] = {}
         self._closed_until: dict[str, float] = {}  # market closed: pause entries and scans
         self._misses: dict[str, int] = {}          # consecutive failed quotes per market
+        self._exit_probe: dict[str, int] = {}      # tries to read a broker close fill
         self._setup_photo_keys: dict[tuple, float] = {}  # dedupe setup photos per bar
         self.dropped: dict[str, str] = {}          # market -> why it left the watchlist
         self._level_cache: dict[str, tuple[Any, dict[str, Any]]] = {}
@@ -1566,9 +1570,27 @@ class AllOutScanner:
             self._stop.set()
         crossed_target = p.target is not None and p.side * (price - p.target) >= 0
         crossed_stop = p.side * (price - p.stop) <= 0
-        level = p.target if crossed_target else (p.stop if crossed_stop else None)
         reason = 'broker_target' if crossed_target else ('broker_stop' if crossed_stop else 'broker_exit')
-        await self._book(p, level if level is not None else price, now, reason)
+        # The broker closed the position (stop, target, manual exit). Book the
+        # real exit fill from the broker: never report a win on a losing exit.
+        row = await self._broker_close_row(p, now)
+        if row is not None and await self._book_broker_row(p, row, now, reason):
+            return
+        has_reader = callable(getattr(self._client, 'recent_closed_positions', None))
+        if crossed_stop or crossed_target:
+            level = p.target if crossed_target else p.stop
+            await self._book(p, level if level is not None else price, now, reason)
+            return
+        if has_reader:
+            if self._rate_limited(now):
+                return          # exact fill read retries after the broker pause
+            tries = int(self._exit_probe.get(p.symbol, 0)) + 1
+            self._exit_probe[p.symbol] = tries
+            if tries < 6:
+                self.last_error = (f'{p.symbol}: closed on the broker; reading the exact exit fill '
+                                   f'(try {tries}/6)...')
+                return
+        await self._book(p, price, now, reason)
 
     @staticmethod
     def _risk_unit(p: PaperTrade) -> float:
@@ -1665,14 +1687,31 @@ class AllOutScanner:
         p.risk_money += qty * (abs(price - p.stop) + cost_price) * p.point_value
         self.risk_note = f'{p.symbol}: added {qty:g} on the +1R scale-in; now {p.qty:g}.'
 
-    async def _book(self, p: PaperTrade, price: float, now: float, reason: str) -> None:
+    async def _book(self, p: PaperTrade, price: float, now: float, reason: str, *,
+                    exit_price: float | None = None, gross_override: float | None = None) -> None:
         if p is None or self.positions.get(p.symbol) is not p:
             return
+        if exit_price is not None:
+            try:
+                px = float(exit_price)
+                if math.isfinite(px) and px > 0:
+                    price = px
+            except (TypeError, ValueError):
+                pass
         rem_gross = (price - p.entry) * p.side * p.qty * p.point_value
         gross = p.realized_gross + rem_gross
+        if gross_override is not None:
+            try:
+                real_gross = float(gross_override)
+                if math.isfinite(real_gross):
+                    # Broker closed-position P&L is the truth (same number as the app).
+                    gross = p.realized_gross + real_gross
+            except (TypeError, ValueError):
+                pass
         fees = p.realized_fees + p.cost
         net = gross - fees
         self.positions.pop(p.symbol, None)  # Never book the same close twice.
+        self._exit_probe.pop(p.symbol, None)
         self.net += net
         self.fees += fees
         self.total_realized += net
@@ -1688,8 +1727,9 @@ class AllOutScanner:
                 is_paper=self.plan.is_paper, executed=self.plan.real, broker=self.broker,
                 opened_at=p.opened_at, closed_at=now,
                 symbol=p.symbol, mode=p.mode, tf=p.tf, side=p.side, qty=p.qty, entry=p.entry,
-                exit=price, gross=rem_gross, fees=p.cost, risk_money=p.risk_money, exit_reason=reason,
-                quality=p.quality, risk_mult=p.multiplier, note=p.note, levels_set=p.levels_set)
+                exit=price, gross=gross, fees=fees, net=net, risk_money=p.risk_money,
+                exit_reason=reason, quality=p.quality, risk_mult=p.multiplier, note=p.note,
+                levels_set=p.levels_set)
         except Exception:
             self.last_error = 'Trade could not be saved; new entries paused.'
             self._stop.set()
@@ -1701,6 +1741,95 @@ class AllOutScanner:
                               entry=p.entry, exit=price)
         except Exception:
             pass
+
+    # ------------------------------------------------ exact broker exit fills
+    @staticmethod
+    def _normalize_chart_tf(tf: Any) -> int:
+        """Bar size a chart setup was seen on; 15m only when unknown."""
+        try:
+            want = int(tf or 0)
+        except (TypeError, ValueError):
+            want = 0
+        if want <= 0:
+            return 900
+        for size in CHART_TIMEFRAMES:
+            if want <= size:
+                return size
+        return CHART_TIMEFRAMES[-1]
+
+    def _match_close_row(self, p: PaperTrade, rows: list[dict[str, Any]], now: float) -> dict[str, Any] | None:
+        """Pick the broker closed-position row for this trade (symbol/side/entry/qty)."""
+        want_side = 'buy' if p.side > 0 else 'sell'
+        want_sym = self._squash(p.symbol)
+        best: tuple[tuple[float, float, float], dict[str, Any]] | None = None
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get('side') or '').strip().lower() != want_side:
+                continue
+            if self._squash(row.get('symbol') or '') != want_sym:
+                continue
+            try:
+                ts = float(row.get('ts') or 0.0) / 1000.0
+                entry = float(row.get('entry') or 0.0)
+                qty = float(row.get('qty') or 0.0)
+                exit_px = float(row.get('exit') or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if not all(math.isfinite(v) for v in (ts, entry, qty, exit_px)):
+                continue
+            if exit_px <= 0 or entry <= 0 or qty <= 0:
+                continue
+            if ts < p.opened_at - 120.0 or ts > now + 120.0:
+                continue
+            if abs(entry - p.entry) > max(abs(p.entry) * 0.005, 1e-9):
+                continue
+            if abs(qty - p.qty) > max(p.qty * 0.05, 1e-6):
+                continue
+            score = (abs(ts - now), abs(entry - p.entry), abs(qty - p.qty))
+            if best is None or score < best[0]:
+                best = (score, row)
+        return best[1] if best else None
+
+    async def _broker_close_row(self, p: PaperTrade, now: float) -> dict[str, Any] | None:
+        """Read the real broker exit fill for a position that is gone."""
+        reader = getattr(self._client, 'recent_closed_positions', None)
+        if not callable(reader):
+            return None
+        try:
+            rows = await asyncio.to_thread(reader, account_id=self.config.account_id)
+        except Exception as exc:
+            if self._is_rate_limit(exc):
+                self._note_rate_limit(now)
+            return None
+        self._note_broker_ok()
+        return self._match_close_row(p, rows if isinstance(rows, list) else [], now)
+
+    async def _book_broker_row(self, p: PaperTrade, row: dict[str, Any], now: float,
+                               reason: str = 'broker_exit') -> bool:
+        """Book a close from the broker's own row: real exit price and real P&L."""
+        try:
+            exit_px = float(row.get('exit') or 0.0)
+        except (TypeError, ValueError):
+            return False
+        if not (math.isfinite(exit_px) and exit_px > 0):
+            return False
+        gross: float | None = None
+        try:
+            if row.get('pnl') is not None:
+                gross = float(row['pnl'])
+                if not math.isfinite(gross):
+                    gross = None
+        except (TypeError, ValueError):
+            gross = None
+        if reason.startswith('broker'):
+            tol = max(abs(exit_px) * 0.0005, 1e-9)
+            if p.stop > 0 and abs(exit_px - p.stop) <= max(abs(p.stop) * 0.002, tol) and p.side * (exit_px - p.stop) <= tol:
+                reason = 'broker_stop'
+            elif p.target is not None and abs(exit_px - p.target) <= max(abs(p.target) * 0.002, tol) and p.side * (exit_px - p.target) >= -tol:
+                reason = 'broker_target'
+        await self._book(p, exit_px, now, reason, exit_price=exit_px, gross_override=gross)
+        return True
 
     async def _close(self, p: PaperTrade, price: float, now: float, reason: str,
                     level: float | None = None) -> bool:
@@ -1731,8 +1860,25 @@ class AllOutScanner:
             self.last_error = f'{p.symbol}: exit sent but the position is still open; retrying.'
             self._close_retry_at = now + 1.5
             return False
+        row = await self._broker_close_row(p, now)
+        has_reader = callable(getattr(self._client, 'recent_closed_positions', None))
+        fallback_reason = f'broker_{reason}' if result == 'already_flat' else reason
+        if row is not None and await self._book_broker_row(p, row, now, fallback_reason):
+            return self.positions.get(p.symbol) is not p
+        # No broker row yet: wait a moment for the fill to land in the order
+        # history instead of booking a guessed local quote, then fall back.
+        if has_reader:
+            if self._rate_limited(now):
+                self._close_retry_at = now + 1.0
+                return False
+            tries = int(self._exit_probe.get(p.symbol, 0)) + 1
+            self._exit_probe[p.symbol] = tries
+            if tries < 6:
+                self._close_retry_at = now + 1.0
+                self.last_error = f'{p.symbol}: exit done; reading the exact exit fill (try {tries}/6)...'
+                return False
         if result == 'already_flat':     # the broker-side stop/target got there first
-            await self._book(p, level if level is not None else price, now, f'broker_{reason}')
+            await self._book(p, level if level is not None else price, now, fallback_reason)
         else:
             await self._book(p, price, now, reason)
         return self.positions.get(p.symbol) is not p
@@ -2601,7 +2747,8 @@ class AllOutScanner:
             return (0 if root and mi and mi.key == root else 1, mi.tick_value if mi else 1e9)
         return min(same, key=rank)
 
-    def request_chart_entry(self, name: str, side: int, risk: float, rr: float = 2.0, label: str = '') -> str:
+    def request_chart_entry(self, name: str, side: int, risk: float, rr: float = 2.0, label: str = '',
+                            tf: int = 0) -> str:
         """Queue a chart setup for the scanner. Returns why not, or '' if queued. Thread-safe."""
         if not self.running or self._stop.is_set():
             return 'AllOut is not scanning right now.'
@@ -2616,7 +2763,8 @@ class AllOutScanner:
             return f'{symbol}: AllOut is already in a trade on it.'
         if len(self.positions) >= self.max_open:
             return f'All {self.max_open} AllOut slot(s) are in use.'
-        self.chart_queue.append((symbol, 1 if side > 0 else -1, float(risk), float(rr), label or name, time.time()))
+        self.chart_queue.append((symbol, 1 if side > 0 else -1, float(risk), float(rr), label or name,
+                                 time.time(), self._normalize_chart_tf(tf)))
         return ''
 
     def _say(self, text: str) -> None:
@@ -2657,11 +2805,13 @@ class AllOutScanner:
 
     async def _drain_chart_queue(self, client: Any) -> None:
         while self.chart_queue:
-            symbol, side, risk, rr, label, queued = self.chart_queue.popleft()
+            item = self.chart_queue.popleft()
+            symbol, side, risk, rr, label, queued = item[:6]
+            tf = int(item[6]) if len(item) > 6 else 900
             if time.time() - queued > 180:
                 continue                      # stale: the bar it fired on is long gone
             if self._rate_limited():
-                self.chart_queue.appendleft((symbol, side, risk, rr, label, queued))
+                self.chart_queue.appendleft((symbol, side, risk, rr, label, queued, tf))
                 return                        # retry the chart setup after the pause
             word = 'LONG' if side > 0 else 'SHORT'
             # The market list can rename a ticker while the setup waits in the queue
@@ -2676,17 +2826,17 @@ class AllOutScanner:
                 self._notify_market_closed(symbol, label)
                 continue
             try:
-                why = await self._take_chart(client, symbol, side, risk, rr, label)
+                why = await self._take_chart(client, symbol, side, risk, rr, label, tf)
             except Exception as exc:
                 if self._is_rate_limit(exc):
                     self._note_rate_limit()
-                    self.chart_queue.appendleft((symbol, side, risk, rr, label, queued))
+                    self.chart_queue.appendleft((symbol, side, risk, rr, label, queued, tf))
                     return
                 why = f'failed ({self._why(exc)})'
             if self._rate_limited() and why:
                 # Do not spam Telegram for a broker throttle: keep the setup
                 # queued and let the automatic retry take it after the pause.
-                self.chart_queue.appendleft((symbol, side, risk, rr, label, queued))
+                self.chart_queue.appendleft((symbol, side, risk, rr, label, queued, tf))
                 return
             if why:
                 low = why.lower()
@@ -2704,7 +2854,8 @@ class AllOutScanner:
                               f'Entry {p.entry:.6g} | Stop {p.stop:.6g} | Target {tgt} | Qty {p.qty:g}')
                     self._send_trade_photo(symbol, p, label=label)
 
-    async def _take_chart(self, client: Any, symbol: str, side: int, risk: float, rr: float, label: str) -> str:
+    async def _take_chart(self, client: Any, symbol: str, side: int, risk: float, rr: float, label: str,
+                          tf: int = 900) -> str:
         from bot.engine import _symbol_meta, _points_to_price_distance as _p2d
         from bot.margin import resolve_daily_limit, resolve_daily_target
         now = time.time()
@@ -2763,7 +2914,8 @@ class AllOutScanner:
         if rules:
             trail, act, lock = rules
         per_unit_risk = (abs(price - stop) + cost) * value
-        trade = PaperTrade(symbol, 'chart_setup', 900, side, price, stop, target, qty, cost * value * qty, value,
+        bar_tf = self._normalize_chart_tf(tf)
+        trade = PaperTrade(symbol, 'chart_setup', bar_tf, side, price, stop, target, qty, cost * value * qty, value,
                            qty * per_unit_risk, risk_pct, 1.0, now, 0.0, f'chart setup {label}', False,
                            trail=trail, flip=False, best=price, activate=act, lock=lock,
                            initial_stop=stop, base_qty=qty)

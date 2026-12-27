@@ -21,9 +21,49 @@ from bot import file_push, tradingview
 from bot.instruments import is_crypto_market, market_open_now
 
 log = logging.getLogger(__name__)
-BAR = 900  # 15 minute TradingView chart/signal timeframe
+BAR = 900  # fallback bar size when no setup timeframe can be read
+# Bar sizes the TradingView scanner and chart links understand (seconds).
+_TV_BARS = (60, 300, 900, 1800, 3600, 14400)
+_TV_INTERVAL = {60: "1", 300: "5", 900: "15", 1800: "30", 3600: "60", 14400: "240"}
 _state = {"on": os.getenv("CHART_ALERTS", "") == "1", "sent": set(), "bot": None,
           "min": float(os.getenv("CHART_MIN_SCORE", "0") or 0)}
+
+
+def _clamp_bar(seconds) -> int:
+    """Nearest supported chart bar size, never smaller than the setup bar."""
+    try:
+        wanted = int(seconds or 0)
+    except (TypeError, ValueError):
+        wanted = 0
+    if wanted <= 0:
+        return BAR
+    for bar in _TV_BARS:
+        if wanted <= bar:
+            return bar
+    return BAR
+
+
+def _bar() -> int:
+    """Bar size (seconds) of the setup the user is running, never a fixed 15m.
+
+    The active strategy preset sets `strategy.timeframe_seconds` (1m/5m/15m).
+    Chart signals, screenshots and chart-setup trades use that same bar size
+    so a 5m setup is seen, traded and pictured on 5m bars.
+    """
+    bot, uid = _state["bot"], _uid()
+    if bot is not None and uid is not None:
+        try:
+            config = bot._store.get_user_config(uid)
+            tf = getattr(getattr(config, "strategy", None), "timeframe_seconds", 0)
+            if tf:
+                return _clamp_bar(tf)
+        except Exception:  # noqa: BLE001 - keep the chart usable without a config
+            pass
+    return BAR
+
+
+def _interval(bar: int) -> str:
+    return _TV_INTERVAL.get(int(bar), "15")
 
 
 def watchlist() -> list[str]:
@@ -81,9 +121,9 @@ def market_is_open(name: str) -> bool:
     return not _broker_market_closed(name)
 
 
-def _safe_signal(name: str) -> dict | None:
+def _safe_signal(name: str, bar: int | None = None) -> dict | None:
     try:
-        return tradingview.signal(name, tf_min=BAR // 60)
+        return tradingview.signal(name, tf_min=int(bar or _bar()) // 60)
     except Exception as exc:  # noqa: BLE001
         log.warning("TradingView signal failed for %s (%s)", name, type(exc).__name__)
         return None
@@ -143,8 +183,9 @@ def _positions_text(rows: list[dict]) -> str:
 
 
 def _tv_caption(name: str, s: dict | None, rows: list[dict], note: str = "",
-                fallback: bool = False) -> str:
+                fallback: bool = False, bar: int | None = None) -> str:
     when = datetime.now(timezone.utc).strftime("%a %H:%M UTC")
+    bar = int(bar or (int(s.get("tf") or 0) if s else 0) or _bar())
     lines = []
     if s:
         lines.append(f"{name} {'LONG' if s['side'] > 0 else 'SHORT'} {s['kind']} "
@@ -152,21 +193,23 @@ def _tv_caption(name: str, s: dict | None, rows: list[dict], note: str = "",
         lines.append(f"Entry {s['entry']:.6g} | Stop {s['stop']:.6g} | 2R {s['target']:.6g}")
         lines.append(f"Clean score {s['score']}/100 | Picture only.")
     else:
-        lines.append(f"📺 {name} · TradingView {BAR // 60}m chart · {when}")
+        lines.append(f"📺 {name} · TradingView {bar // 60}m chart · {when}")
         lines.append("No clean setup right now.")
     if fallback:
         lines.append("⚠️ TradingView screenshot was blank. This picture is tlbot's own chart from real bars.")
     lines.append(_positions_text(rows))
-    lines.append("📈 Live chart: " + tradingview.chart_url(name, str(BAR // 60)))
+    lines.append("📈 Live chart: " + tradingview.chart_url(name, _interval(bar)))
     if note:
         lines.append(note)
     return "\n".join(lines)[:1000]
 
 
-def _setup_buttons(name: str, s: dict | None, confirm: bool = False) -> dict | None:
+def _setup_buttons(name: str, s: dict | None, confirm: bool = False,
+                   bar: int | None = None) -> dict | None:
     if not s or s["side"] not in (-1, 1):
         return None
-    if time.time() - int(s.get("at", 0)) > 3 * BAR:
+    bar = int(bar or (int(s.get("tf") or 0) if s else 0) or _bar())
+    if time.time() - int(s.get("at", 0)) > 3 * bar:
         return None
     side = "LONG" if s["side"] > 0 else "SHORT"
     label = f"✅ Confirm {side} {name}" if confirm else f"⚡ Trade {side} with my bot"
@@ -174,21 +217,24 @@ def _setup_buttons(name: str, s: dict | None, confirm: bool = False) -> dict | N
             f"trade:{'ok' if confirm else 'ask'}:{name}:{s['side']}:{int(s['at'])}"}]]}
 
 
-def _chart_buttons(name: str, s: dict | None, confirm: bool = False) -> dict:
+def _chart_buttons(name: str, s: dict | None, confirm: bool = False,
+                   bar: int | None = None) -> dict:
     """Setup buttons (or none) plus a button that opens the live TradingView chart."""
-    base = _setup_buttons(name, s, confirm=confirm) or {"inline_keyboard": []}
+    bar = int(bar or (int(s.get("tf") or 0) if s else 0) or _bar())
+    base = _setup_buttons(name, s, confirm=confirm, bar=bar) or {"inline_keyboard": []}
     base["inline_keyboard"].append(
-        [{"text": "📈 Open live TradingView chart", "url": tradingview.chart_url(name, str(BAR // 60))}])
+        [{"text": "📈 Open live TradingView chart", "url": tradingview.chart_url(name, _interval(bar))}])
     return base
 
 
 def chart_picture(name: str, uid: int | None, *, use_saved_url: bool = False,
                   signal: dict | None = None, meta: dict | None = None,
-                  allow_browser: bool = False) -> bytes:
+                  allow_browser: bool = False, bar: int | None = None) -> bytes:
     """Chart picture for alerts and /setups. Uses the light renderer by default
     so a browser never takes memory from the web service."""
     rows = _collect_positions(uid)
-    return tradingview.chart_image(name, positions=rows, interval=str(BAR // 60),
+    bar = int(bar or (int(signal.get("tf") or 0) if signal else 0) or _bar())
+    return tradingview.chart_image(name, positions=rows, interval=_interval(bar),
                                    use_saved_url=use_saved_url, signal=signal, meta=meta,
                                    allow_browser=allow_browser)
 
@@ -196,6 +242,7 @@ def chart_picture(name: str, uid: int | None, *, use_saved_url: bool = False,
 def cleanest(limit: int = 3, uid: int | None = None) -> list[tuple[str, bytes]]:
     """Best TradingView setups across the watchlist, ranked by clean score."""
     found = []
+    bar = _bar()
     for name in watchlist():
         if not market_is_open(name):
             continue
@@ -204,20 +251,21 @@ def cleanest(limit: int = 3, uid: int | None = None) -> list[tuple[str, bytes]]:
             continue
         meta: dict = {}
         try:
-            png = chart_picture(name, uid, signal=s, meta=meta)
+            png = chart_picture(name, uid, signal=s, meta=meta, bar=bar)
         except Exception as exc:  # noqa: BLE001
             log.warning("TradingView chart failed for %s (%s)", name, type(exc).__name__)
             continue
         found.append((s["score"], name, s, png, bool(meta.get("fallback"))))
     found.sort(key=lambda t: t[0], reverse=True)
-    return [(_tv_caption(n, s, [], fallback=fb), png) for _, n, s, png, fb in found[:limit]]
+    return [(_tv_caption(n, s, [], fallback=fb, bar=bar), png) for _, n, s, png, fb in found[:limit]]
 
 
 def fresh_alerts() -> list[tuple[str, bytes, dict | None]]:
-    """One alert per new setup (per 15m bucket). Returns (caption, png, markup)."""
+    """One alert per new setup on the setup's own bar. Returns (caption, png, markup)."""
     found = []
     uid = _uid()
-    current_bucket = int(time.time() // max(60, BAR))
+    bar = _bar()
+    current_bucket = int(time.time() // max(60, bar))
     for key in [k for k in _state["sent"] if int(k[2]) < current_bucket - 8]:
         _state["sent"].discard(key)
     for name in active_watchlist():
@@ -231,18 +279,18 @@ def fresh_alerts() -> list[tuple[str, bytes, dict | None]]:
             continue
         meta: dict = {}
         try:
-            png = chart_picture(name, uid, signal=s, meta=meta)
+            png = chart_picture(name, uid, signal=s, meta=meta, bar=bar)
         except Exception as exc:  # noqa: BLE001
             log.warning("TradingView chart failed for %s (%s)", name, type(exc).__name__)
             continue
         _state["sent"].add(key)
         rows = _collect_positions(uid)
-        head, tail, markup = "", "", _chart_buttons(name, s)
-        if markup and engine_running() and _setup_buttons(name, s):  # engine / AllOut on = auto-trade on, no tap
+        markup = _chart_buttons(name, s, bar=bar)
+        if markup and engine_running() and _setup_buttons(name, s, bar=bar):  # engine / AllOut on = auto-trade on, no tap
             auto_enter(name, s)
             # Only trades AllOut really takes get a photo; it sends that itself.
             continue
-        caption = "👀 Here's a nice one\n" + _tv_caption(name, s, rows, fallback=bool(meta.get("fallback")))
+        caption = "👀 Here's a nice one\n" + _tv_caption(name, s, rows, fallback=bool(meta.get("fallback")), bar=bar)
         found.append((caption[:1000], png, markup))
     return found
 
@@ -278,11 +326,12 @@ def auto_enter(name: str, s: dict) -> str:
         return "Auto-trade has no user/engine to use."
     risk = abs(s["entry"] - s["stop"])
     rr = abs(s["target"] - s["entry"]) / risk if risk else 2.0
+    tf = int(s.get("tf") or 0)
     try:
         sc = bot._manager.allout_scanner(int(chat))
         if sc is not None:
             sc.notify = _notify
-        return bot._manager.request_entry(int(chat), name, int(s["side"]), risk, rr)
+        return bot._manager.request_entry(int(chat), name, int(s["side"]), risk, rr, tf=tf)
     except Exception as exc:  # noqa: BLE001
         return f"Auto-trade failed ({type(exc).__name__})."
 
@@ -323,8 +372,8 @@ def register(app, bot) -> None:
         except Exception:  # noqa: BLE001
             return ""
 
-    async def _current_signal(name: str) -> dict | None:
-        return await asyncio.to_thread(_safe_signal, name)
+    async def _current_signal(name: str, bar: int | None = None) -> dict | None:
+        return await asyncio.to_thread(_safe_signal, name, bar)
 
     async def trade(update, context):
         q = update.callback_query
@@ -334,11 +383,12 @@ def register(app, bot) -> None:
         await q.answer()
         _, step, name, side, ts = q.data.split(":")
         user_id = update.effective_user.id
-        if time.time() - int(ts) > 3 * BAR:
+        bar = _bar()
+        if time.time() - int(ts) > 3 * bar:
             await q.message.reply_text("⌛ That setup is too old now. Nothing sent.")
         elif step == "ask":
-            s = await _current_signal(name)
-            if not s or s["side"] != int(side) or time.time() - int(s["at"]) > 3 * BAR:
+            s = await _current_signal(name, bar)
+            if not s or s["side"] != int(side) or time.time() - int(s["at"]) > 3 * bar:
                 await q.message.reply_text(f"⌛ That setup is gone. Check /chart {name} for the current picture.")
             else:
                 markup = _setup_buttons(name, s, confirm=True)
@@ -348,8 +398,8 @@ def register(app, bot) -> None:
                     reply_markup=InlineKeyboardMarkup.de_json(markup, context.bot))
         else:
             await q.edit_message_reply_markup(None)  # no double taps
-            s = await _current_signal(name)
-            if not s or s["side"] != int(side) or time.time() - int(s["at"]) > 3 * BAR:
+            s = await _current_signal(name, bar)
+            if not s or s["side"] != int(side) or time.time() - int(s["at"]) > 3 * bar:
                 problem = "That setup is gone. Check /chart for a fresh one."
             else:
                 sc = bot._manager.allout_scanner(user_id)
@@ -358,7 +408,8 @@ def register(app, bot) -> None:
                 risk = abs(s["entry"] - s["stop"])
                 problem = bot._manager.request_entry(
                     user_id, name, int(side), risk,
-                    abs(s["target"] - s["entry"]) / risk if risk else 2.0)
+                    abs(s["target"] - s["entry"]) / risk if risk else 2.0,
+                    tf=int(s.get("tf") or bar))
             if problem:
                 await q.message.reply_text(f"❌ {problem}")
             else:
@@ -375,22 +426,23 @@ def register(app, bot) -> None:
         uid = update.effective_user.id
         use_saved = not name and bool(tradingview.auth_status().get("chart_url"))
         target = name or watchlist()[0]
+        bar = _bar()
         await update.message.reply_text("📈 Loading TradingView chart...")
-        s = await _current_signal(target)
+        s = await _current_signal(target, bar)
         rows = await asyncio.to_thread(_collect_positions, uid)
         meta: dict = {}
         try:
             png = await asyncio.to_thread(tradingview.chart_image, target, positions=rows,
-                                          interval=str(BAR // 60), use_saved_url=use_saved,
+                                          interval=_interval(bar), use_saved_url=use_saved,
                                           signal=s, meta=meta)
         except Exception as exc:  # noqa: BLE001
             await update.message.reply_text(
-                _tv_caption(target, s, rows, f"❌ TradingView screenshot failed: {exc}")[:3500])
+                _tv_caption(target, s, rows, f"❌ TradingView screenshot failed: {exc}", bar=bar)[:3500])
             return
-        markup = _chart_buttons(target, s)
+        markup = _chart_buttons(target, s, bar=bar)
         await update.message.reply_photo(
             io.BytesIO(png),
-            caption=_tv_caption(target, s, rows, fallback=bool(meta.get("fallback"))),
+            caption=_tv_caption(target, s, rows, fallback=bool(meta.get("fallback")), bar=bar),
             reply_markup=InlineKeyboardMarkup.de_json(markup, context.bot) if markup else None)
 
     async def setups(update, context):

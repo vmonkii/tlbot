@@ -3001,12 +3001,49 @@ class TelegramTradingBot:
             pass
         await self._app.bot.send_message(chat_id=chat_id, text=f"🗡️ {caption}")
 
+    def _journal_broker_rows(self, uid: int | None) -> tuple[list[dict[str, Any]] | None, dict[str, Any]]:
+        """TradeLocker closed-position rows for the daily journal (None if unavailable).
+
+        The broker app's Closed Positions list is the truth for real trades.
+        The journal uses it for today's results so it never shows a win that
+        the broker booked as a loss, and never misses a broker-closed trade.
+        """
+        if uid is None:
+            return None, {}
+        try:
+            config = self._store.get_user_config(uid)
+        except Exception:  # noqa: BLE001
+            return None, {}
+        if config is None or not config.credentials or not str(config.account_id or "").strip():
+            return None, {}
+        try:
+            if normalize_broker_name(config.broker) != "tradelocker":
+                return None, {}
+        except Exception:  # noqa: BLE001
+            return None, {}
+        try:
+            from bot import account_report
+            _account, rows, _state, info = account_report._read(config, orders_ttl=30.0)
+            if info.get("orders_error"):
+                return None, {}
+            creds = config.credentials if isinstance(config.credentials, dict) else {}
+            env = str(creds.get("selected_environment") or creds.get("environment") or "demo").strip().lower()
+            return list(rows or []), {"account": "demo" if env == "demo" else "live",
+                                      "is_paper": env == "demo"}
+        except Exception:  # noqa: BLE001 - keep the journal usable without the broker
+            return None, {}
+
+    def _daily_review_text(self, uid: int | None) -> str:
+        rows, meta = self._journal_broker_rows(uid)
+        return build_daily_reset_review(uid, broker_rows=rows, broker_meta=meta)
+
     async def _samurai_daily_reset_review(self, context) -> None:
         chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
         if not chat_id:
             return
         try:
-            review = await asyncio.to_thread(build_daily_reset_review, int(chat_id) if chat_id.lstrip("-").isdigit() else None)
+            uid = int(chat_id) if chat_id.lstrip("-").isdigit() else None
+            review = await asyncio.to_thread(self._daily_review_text, uid)
             await context.bot.send_message(chat_id=int(chat_id), text=review, parse_mode="Markdown")
         except Exception:
             pass
@@ -3060,7 +3097,7 @@ class TelegramTradingBot:
                     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
                     if chat_id:
                         uid = int(chat_id) if chat_id.lstrip("-").isdigit() else None
-                        review = await asyncio.to_thread(build_daily_reset_review, uid)
+                        review = await asyncio.to_thread(self._daily_review_text, uid)
                         await app.bot.send_message(chat_id=int(chat_id), text=review, parse_mode="Markdown")
             except Exception:
                 pass
