@@ -6,6 +6,7 @@ from bot.advisor import get_last_runtime_error
 from bot.advisor import ask_bot_ai, build_daily_reset_review, commit_github_fix, format_clean_brain_report, get_random_samurai_quote, load_memory, propose_github_fix, set_last_runtime_error
 
 import asyncio
+import hashlib
 import logging
 import json
 import os
@@ -13,6 +14,7 @@ import html as _html
 import re
 import shutil
 import math
+import threading
 import time
 import uuid
 from datetime import datetime, time as dt_time, timedelta, timezone, tzinfo
@@ -35,7 +37,8 @@ from telegram.ext import (
 )
 
 from bot.account_report import (
-    account_snapshot, normalize_pnl_period, report_error_hint, trade_locker_pnl_report, trade_locker_report,
+    account_snapshot, normalize_pnl_period, report_error_hint, snapshot_report, trade_locker_pnl_report,
+    trade_locker_report,
 )
 from bot.trading_day import RESET_TEXT, reset_label
 from bot.allout import LiveConfirmationRequired, resolve_execution
@@ -898,6 +901,93 @@ QUICK_KEYBOARD = ReplyKeyboardMarkup(
     resize_keyboard=True,
 )
 
+# Telegram's "/" command menu. Core actions come first; extra registered commands
+# are appended automatically so no handler is missing from the menu.
+COMMAND_MENU: tuple[tuple[str, str], ...] = (
+    ("start", "Start the bot and open the main menu"),
+    ("menu", "Open the main menu"),
+    ("help", "Show help and all commands"),
+    ("status", "Show bot status and P&L"),
+    ("dashboard", "Open the live trading dashboard"),
+    ("run", "Start auto trading on the active account"),
+    ("stop", "Stop auto trading"),
+    ("youpick", "AllOut / You pick survey and settings"),
+    ("accounts", "List accounts and choose the active one"),
+    ("setbroker", "Choose a broker"),
+    ("setcreds", "Save broker login details"),
+    ("setaccount", "Select a broker account"),
+    ("copy", "Copy trading settings"),
+    ("invest", "Stock investing and options"),
+    ("portfolio", "Show stock portfolio"),
+    ("clearstock", "Clear stock trading state"),
+    ("vestscan", "Scan Vest pages for setup"),
+    ("risk", "Set risk, daily loss stop and target"),
+    ("settargets", "Set stop-loss and take-profit points"),
+    ("settrailing", "Set trailing stop"),
+    ("settrailpreset", "Apply a trailing preset"),
+    ("setstrategy", "Set strategy mode"),
+    ("setmode", "Set strategy or AllOut mode"),
+    ("allout", "AllOut settings and survey"),
+    ("alloutsymbols", "Set AllOut markets"),
+    ("brain", "Show the trading brain report"),
+    ("plan", "Daily plan on, off, run, revert or reset"),
+    ("today", "Today's P&L"),
+    ("pnl", "Broker P&L today, week, month or all"),
+    ("week", "Last 7 days P&L"),
+    ("month", "Last 30 days P&L"),
+    ("all", "All-time P&L"),
+    ("setvalue", "Set account value"),
+    ("setfees", "Set fee assumptions"),
+    ("fees", "Show fee estimates"),
+    ("timezone", "Set your timezone"),
+    ("tz", "Set your timezone"),
+    ("desk", "Quant Desk board and research"),
+    ("ask", "Ask Nova a question"),
+    ("nova", "Open Nova"),
+    ("agents", "List Nova agents"),
+    ("swarm", "Run a Nova swarm"),
+    ("ideas", "Get Nova ideas"),
+    ("ronin", "Ask Ronin"),
+    ("musashi", "Ask Ronin (alias)"),
+    ("memory", "Show Ronin memory"),
+    ("freebuff", "Freebuff status and login"),
+    ("fix", "Request a code fix"),
+    ("redeploy", "Save state and restart the latest version"),
+    ("permission", "Deep-change permission on, off or status"),
+    ("changes", "List recent bot changes"),
+    ("revert", "Revert a recent change"),
+    ("undo", "Revert a recent change (alias)"),
+    ("web", "Open the web Mainframe link"),
+    ("showconfig", "Show full configuration"),
+    ("clearcreds", "Remove saved broker login"),
+    ("listsymbols", "Find broker symbol names"),
+    ("setsymbol", "Set trading symbol"),
+    ("setlevels", "Set key price levels"),
+    ("levels", "Set key price levels (alias)"),
+    ("link", "Get the bot link"),
+    ("diagnose", "Diagnose bot issues"),
+    ("why", "Diagnose why something happened"),
+    ("chart", "Chart a trading setup"),
+    ("setups", "Find trading setups"),
+    ("alerts", "Chart alerts on or off"),
+    ("minscore", "Set minimum chart score"),
+    ("news", "Market news for a symbol"),
+    ("search", "Web search"),
+    ("say", "Convert text to speech"),
+    ("voice", "Voice mode"),
+    ("imagine", "Generate an image"),
+    ("think", "Ask Ultron to think"),
+    ("debate", "Debate a topic"),
+    ("code", "Run a coding task"),
+    ("ultron", "Open Ultron"),
+    ("tvlogin", "TradingView login"),
+    ("tvcookie", "Save TradingView cookie"),
+    ("tvchart", "Open a TradingView chart"),
+    ("tvlogout", "TradingView logout"),
+    ("sh", "Run a shell command (owner)"),
+    ("shell", "Run a shell command (owner)"),
+)
+
 
 def _esc(value: Any) -> str:
     """HTML-escape any value for Telegram HTML parse mode."""
@@ -1271,7 +1361,7 @@ class _Collector:
 
 _BAD_LINE = re.compile(r"^(usage|use /stop|must|choose|enter|example|unknown|invalid|values must|target values|"
                        r"trailing values|environment must|slots must|no broker|expired)|\bfailed\b|\berror\b|matches \d+ setups", re.I)
-RONIN_DEBOUNCE = float(os.getenv("RONIN_DEBOUNCE", "3.0"))   # seconds of quiet before a burst of messages is read as one
+RONIN_DEBOUNCE = float(os.getenv("RONIN_DEBOUNCE", "1.0"))   # seconds of quiet before a burst of messages is read as one
 
 
 class TelegramTradingBot:
@@ -2995,9 +3085,52 @@ class TelegramTradingBot:
                 loop = asyncio.get_running_loop()
                 loop.call_later(seconds, loop.stop)
                 logging.getLogger(__name__).info("Timed self-stop set for %.0fs", seconds)
+        await self._publish_command_menu(app)
         self._resume_task = asyncio.create_task(self._resume_after_restart())
         self._daily_reset_task = asyncio.create_task(self._daily_reset_loop(app))
         self._approval_task = asyncio.create_task(self._approval_loop(app))
+
+    def _registered_commands(self) -> list[str]:
+        seen: list[str] = []
+        try:
+            for grp_handlers in getattr(self._app, "handlers", {}).values():
+                for h in grp_handlers:
+                    for c in getattr(h, "commands", None) or ():
+                        name = str(c).lstrip("/").lower()
+                        if name and name not in seen:
+                            seen.append(name)
+        except Exception:  # noqa: BLE001 - menu publishing must never stop the bot
+            pass
+        return seen
+
+    @staticmethod
+    def _command_menu_entries(commands: list[str] | tuple[str, ...] | None = None) -> list[tuple[str, str]]:
+        entries: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for name, desc in COMMAND_MENU:
+            if commands is not None and name not in commands:
+                continue
+            entries.append((name, desc))
+            seen.add(name)
+        if commands is not None:
+            for name in sorted(commands):
+                if name in seen or not re.match(r"^[a-z0-9_]{1,32}$", name):
+                    continue
+                entries.append((name, "Extra command"))
+                seen.add(name)
+        return entries[:100]
+
+    async def _publish_command_menu(self, app) -> None:
+        try:
+            from telegram import BotCommand
+            entries = self._command_menu_entries(self._registered_commands())
+            if entries and getattr(app, "bot", None) is not None:
+                await asyncio.wait_for(
+                    app.bot.set_my_commands([BotCommand(name, desc) for name, desc in entries]),
+                    timeout=10,
+                )
+        except Exception as exc:  # noqa: BLE001 - menu setup is optional
+            logging.getLogger(__name__).warning("Telegram command menu not set: %s", type(exc).__name__)
 
     async def _on_post_shutdown(self, app) -> None:
         for attr in ("_resume_task", "_daily_reset_task", "_approval_task"):
@@ -3377,7 +3510,7 @@ class TelegramTradingBot:
         return InlineKeyboardMarkup(
             [
                 [InlineKeyboardButton("📐 Key Levels (set GEX / IV walls)", callback_data="menu:levels")],
-                [InlineKeyboardButton("⬅️ Back", callback_data="menu:setups")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="menu:levels")],
             ]
         )
 
@@ -3386,7 +3519,7 @@ class TelegramTradingBot:
         return InlineKeyboardMarkup(
             [
                 [InlineKeyboardButton("🧲 Options Setups", callback_data="menu:setups2")],
-                [InlineKeyboardButton("🏠 Main", callback_data="menu:main")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="menu:strategy")],
             ]
         )
 
@@ -3979,7 +4112,18 @@ class TelegramTradingBot:
         snapshot = self._manager.status(user_id)
         config = self._store.get_user_config(user_id)
 
-        broker_report = await self._selected_trade_locker_report(user_id)
+        broker_report = None
+        if config is not None and normalize_broker_name(config.broker) == "tradelocker":
+            # Dashboard must answer fast. Use the cached broker snapshot and let
+            # the existing background refresh update it; /pnl and /today still
+            # read the broker directly for fresh numbers.
+            try:
+                snap = await asyncio.to_thread(account_snapshot, config, ttl=30, wait=False)
+            except Exception:  # noqa: BLE001
+                snap = None
+            broker_report = snapshot_report(snap) or (
+                "Broker figures are loading or unavailable. Tap Refresh in a few seconds."
+            )
         account_balance = snapshot.account_balance
         if (
             broker_report is None
@@ -4424,7 +4568,7 @@ class TelegramTradingBot:
             selected_account_id = config.account_id
             fetch_error = ""
             try:
-                accounts = await asyncio.to_thread(self._fetch_accounts, broker, config.credentials)
+                accounts = await asyncio.to_thread(self._fetch_accounts_cached, broker, config.credentials)
             except Exception as exc:  # noqa: BLE001
                 fetch_error = str(exc)
             if fetch_error:
@@ -5021,6 +5165,25 @@ class TelegramTradingBot:
                 combined_accounts.append(account_with_env)
         return combined_accounts
 
+    def _fetch_accounts_cached(self, broker: str, credentials: dict[str, Any], max_age: float = 20.0) -> list[dict[str, Any]]:
+        """Short cache for account menus and account switches (avoids repeated logins)."""
+        try:
+            raw = json.dumps(credentials or {}, sort_keys=True, default=str)
+            key = f"{normalize_broker_name(broker)}:{hashlib.sha256(raw.encode('utf-8')).hexdigest()}"
+        except Exception:  # noqa: BLE001 - cache failure must not block the call
+            return self._fetch_accounts(broker, credentials)
+        cache = getattr(self, "_accounts_cache", None)
+        if cache is None:
+            cache = {}
+            self._accounts_cache = cache
+        now = time.monotonic()
+        hit = cache.get(key)
+        if hit and now - hit[0] < max_age:
+            return [dict(a) for a in hit[1]]
+        accounts = self._fetch_accounts(broker, credentials)
+        cache[key] = (now, [dict(a) for a in accounts])
+        return [dict(a) for a in accounts]
+
     # ----- Copy trading: link more accounts (any broker) and mirror orders ----
     @staticmethod
     def _copy_parse_creds(broker: str, cred_args: list[str]) -> tuple[dict[str, Any] | None, str]:
@@ -5352,7 +5515,7 @@ class TelegramTradingBot:
 
         broker = normalize_broker_name(config.broker)
         try:
-            accounts = await asyncio.to_thread(self._fetch_accounts, broker, config.credentials)
+            accounts = await asyncio.to_thread(self._fetch_accounts_cached, broker, config.credentials)
         except Exception as exc:  # noqa: BLE001
             await update.message.reply_text(f"Failed to fetch accounts: {exc}")
             return
@@ -5423,7 +5586,7 @@ class TelegramTradingBot:
 
         broker = normalize_broker_name(config.broker)
         try:
-            accounts = await asyncio.to_thread(self._fetch_accounts, broker, config.credentials)
+            accounts = await asyncio.to_thread(self._fetch_accounts_cached, broker, config.credentials)
         except Exception as exc:  # noqa: BLE001
             await update.message.reply_text(f"Failed to fetch accounts: {exc}")
             return
@@ -5787,8 +5950,7 @@ class TelegramTradingBot:
         if args in (["on"], ["off"]):
             await self._manager.apply_settings_change(uid, lambda: brain.set_daily(uid, args[0] == "on"))
         elif args == ["run"]:
-            await self._manager.apply_settings_change(
-                uid, lambda: asyncio.to_thread(brain.daily_review, uid, True))
+            await self._manager.apply_settings_change(uid, lambda: brain.daily_review(uid, True))
         elif args == ["revert"]:
             result, restart_error = await self._manager.apply_settings_change(uid, lambda: brain.daily_revert(uid))
             note = str(result or "") + "\n"
@@ -5858,7 +6020,38 @@ class TelegramTradingBot:
     async def _youpick_start_survey(self, update, context, uid: int) -> None:
         detected = self._youpick_detected_balance(uid)
         context.user_data["youpick_survey"] = {"answers": {}, "step": "", "ts": time.time(), "detected": detected}
+        # Warm the daily news check while the user answers, so the final plan
+        # does not wait for the network.
+        self._start_world_risk_prefetch()
         await self._youpick_ask(update, context, uid, youpick.FIELDS[0], {})
+
+    def _start_world_risk_prefetch(self) -> None:
+        event = getattr(self, "_world_prefetch_event", None)
+        if event is not None and not event.is_set():
+            return
+        event = threading.Event()
+        self._world_prefetch_event = event
+        self._world_prefetch_value = None
+
+        def _worker() -> None:
+            try:
+                self._world_prefetch_value = youpick.world_risk()
+            except Exception:  # noqa: BLE001
+                self._world_prefetch_value = None
+            finally:
+                event.set()
+
+        threading.Thread(target=_worker, name="youpick-world", daemon=True).start()
+
+    async def _world_risk_ready(self) -> dict[str, Any]:
+        event = getattr(self, "_world_prefetch_event", None)
+        self._world_prefetch_event = None
+        if event is not None:
+            await asyncio.to_thread(event.wait, 12.0)
+            value = getattr(self, "_world_prefetch_value", None)
+            if isinstance(value, dict):
+                return dict(value)
+        return await asyncio.to_thread(youpick.world_risk)
 
     async def _youpick_continue(self, update, context, uid: int, answers: dict) -> None:
         nxt = youpick.next_field(answers)
@@ -5873,7 +6066,7 @@ class TelegramTradingBot:
     async def _youpick_finish(self, update, context, uid: int, answers: dict) -> None:
         context.user_data.pop("youpick_survey", None)
         brain = Brain.for_store(self._store)
-        world = await asyncio.to_thread(youpick.world_risk)
+        world = await self._world_risk_ready()
 
         def _apply():
             config = self._store.get_user_config(uid) or self._get_or_create_config(uid)
@@ -5934,7 +6127,7 @@ class TelegramTradingBot:
     async def _youpick_run_update(self, update, context, uid: int) -> None:
         """Turn auto-updates on and run the best-settings update now (bot off, change, bot on)."""
         brain = Brain.for_store(self._store)
-        world = await asyncio.to_thread(youpick.world_risk)
+        world = await self._world_risk_ready()
 
         def _apply():
             yp = dict((brain.settings(uid).get("youpick") or {}))
@@ -7297,7 +7490,7 @@ class TelegramTradingBot:
             broker = normalize_broker_name(config.broker)
             try:
                 accounts = await asyncio.to_thread(
-                    self._fetch_accounts,
+                    self._fetch_accounts_cached,
                     broker,
                     config.credentials,
                 )

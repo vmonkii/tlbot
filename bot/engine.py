@@ -2147,7 +2147,9 @@ class EngineManager:
         result: Any = None
         change_error: BaseException | None = None
         try:
-            result = change()
+            # Run sync changes off the event loop so slow plan fitting never
+            # freezes Telegram replies. Async callbacks still await normally.
+            result = await asyncio.to_thread(change)
             if inspect.isawaitable(result):
                 result = await result
         except BaseException as exc:  # turn the bot back on even if the change failed

@@ -555,6 +555,51 @@ def trade_locker_report(config: UserConfig, *, include_fills: bool = False, tz: 
     return '\n'.join(lines)
 
 
+def snapshot_report(snap: dict[str, Any] | None) -> str | None:
+    """Short broker report from a cached account snapshot (no network wait)."""
+    if not isinstance(snap, dict) or not snap.get('available'):
+        return None
+
+    def money(value: Any) -> str:
+        if value is None:
+            return 'unavailable'
+        try:
+            return _money(Decimal(str(value)))
+        except (InvalidOperation, ValueError, TypeError):
+            return 'unavailable'
+
+    try:
+        fetched = datetime.fromtimestamp(
+            float(snap.get('fetched') or time.time()), timezone.utc).strftime('%H:%M:%S UTC')
+    except (TypeError, ValueError, OSError, OverflowError):
+        fetched = datetime.now(timezone.utc).strftime('%H:%M:%S UTC')
+    lines = [
+        f"🏦 TradeLocker · {snap.get('account') or '?'} · fetched {fetched}",
+        f"Balance: {money(snap.get('balance'))}",
+        f"Equity: {money(snap.get('equity'))}",
+        f"Free margin: {money(snap.get('free_margin'))}",
+        f"Open net P&L: {money(snap.get('open_net_pnl'))}",
+        f"Today gross P&L: {money(snap.get('today_gross'))}",
+        f"Today fees: {money(snap.get('today_fees'))}",
+        f"Today net P&L: {money(snap.get('today_net'))}",
+    ]
+    if snap.get('orders_error'):
+        lines.append(f"Closed positions: unavailable ({str(snap['orders_error'])[:120]}).")
+    else:
+        count = snap.get('today_count')
+        lines.append(f"Closed positions: {'unavailable' if count is None else int(count)}")
+        lines.append(f"Amount: {float(snap.get('lots') or 0.0):.2f} lots")
+        if snap.get('today_wins') is not None and snap.get('today_losses') is not None:
+            lines.append(
+                f"Wins: {int(snap['today_wins'])} · Losses: {int(snap['today_losses'])} · "
+                f"Win rate: {float(snap.get('today_win_rate') or 0.0):.1f}%"
+            )
+        if snap.get('unpriced'):
+            lines.append(f"Unpriced (non-USD quote): {int(snap['unpriced'])}")
+    lines.append(f"Day resets: {trading_day.RESET_TEXT}")
+    return '\n'.join(lines)
+
+
 def trade_locker_pnl_report(config: UserConfig, period: str = 'today', *, tz: Any = None) -> str:
     """Broker P&L for today, the last 7/30 broker days, or all broker history."""
     key = normalize_pnl_period(period)
@@ -639,6 +684,7 @@ def _snapshot_from_read(config: UserConfig, account: str, rows: list[dict[str, A
     summary = closed_summary(rows, zone)
     balance = _number(state, 'balance', 'accountBalance', 'cashBalance')
     equity = _number(state, 'projectedBalance', 'equity', 'accountEquity', 'netLiquidation', 'netLiq')
+    free_margin = _number(state, 'marginAvailable', 'availableMargin', 'freeMargin', 'availableFunds')
     open_pnl = _number(state, 'openNetPnL')
     if open_pnl is None and equity is not None and balance is not None:
         open_pnl = equity - balance
@@ -663,6 +709,7 @@ def _snapshot_from_read(config: UserConfig, account: str, rows: list[dict[str, A
         'account_mode': mode,
         'balance': float(balance) if balance is not None else None,
         'equity': float(equity) if equity is not None else None,
+        'free_margin': float(free_margin) if free_margin is not None else None,
         'open_net_pnl': float(open_pnl) if open_pnl is not None else None,
         'today_gross': float(today_gross) if today_gross is not None else None,
         'today_fees': float(today_fee) if today_fee is not None else None,
