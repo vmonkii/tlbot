@@ -88,6 +88,11 @@ ALLOUT_DEFAULTS_VERSION: int = 3
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "adapt": True,                 # risk scaling + session skipping + benching (data-gated)
+    "deep_permission": False,      # True = act on deep changes by itself; False = ask the owner first
+    "val_blocks": {},              # "SYMBOL|mode|tf" -> {reason, ts} approved live-backtest disable
+    "edge_blocks": {},             # "mode|SYMBOL" -> {reason, ts} approved real-trade disable
+    "val_reverted": {},            # "SYMBOL|mode|tf" -> ts when the owner reverted a backtest block
+    "edge_reverted": {},           # "mode|SYMBOL" -> ts when the owner reverted a real-trade block
     "brain_auto": False,           # auto-switch the single running strategy
     "review_every": 10,
     "min_trades": 30,
@@ -254,6 +259,26 @@ class Brain:
                 """CREATE TABLE IF NOT EXISTS decisions(
                     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, ts REAL, kind TEXT, detail TEXT)"""
             )
+            c.execute(
+                """CREATE TABLE IF NOT EXISTS approvals(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, ts REAL NOT NULL,
+                    kind TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
+                    reason TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL DEFAULT '{}',
+                    signature TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
+                    notified INTEGER NOT NULL DEFAULT 0, resolved_at REAL)"""
+            )
+            c.execute("CREATE INDEX IF NOT EXISTS ix_approvals_pending ON approvals(status, notified)")
+            c.execute("CREATE INDEX IF NOT EXISTS ix_approvals_lookup ON approvals(user_id, kind, key)")
+            c.execute(
+                """CREATE TABLE IF NOT EXISTS changes(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, ts REAL NOT NULL,
+                    kind TEXT NOT NULL, key TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL DEFAULT '', before TEXT NOT NULL DEFAULT '{}',
+                    after TEXT NOT NULL DEFAULT '{}', reverted INTEGER NOT NULL DEFAULT 0,
+                    notified INTEGER NOT NULL DEFAULT 0)"""
+            )
+            c.execute("CREATE INDEX IF NOT EXISTS ix_changes_user ON changes(user_id, id)")
+            c.execute("CREATE INDEX IF NOT EXISTS ix_changes_pending ON changes(notified, reverted)")
 
     # ----- settings --------------------------------------------------------
     def settings(self, user_id: int) -> dict[str, Any]:
@@ -295,7 +320,8 @@ class Brain:
             current = self.settings(user_id)
             for key, value in patch.items():
                 if isinstance(value, dict) and isinstance(current.get(key), dict) and key not in {
-                    "benched", "blocked_sessions", "latest_levels", "iv_anchor", "fees", "daily", "point_values"
+                    "benched", "blocked_sessions", "latest_levels", "iv_anchor", "fees", "daily", "point_values",
+                    "val_blocks", "edge_blocks", "val_reverted", "edge_reverted", "youpick"
                 }:
                     current[key].update(value)
                 else:
@@ -332,6 +358,460 @@ class Brain:
         value = self.settings(user_id)
         self._cache[key] = (now, value)
         return value
+
+    # ----- deep permission + approvals -------------------------------------
+    def deep_permission(self, user_id: int) -> bool:
+        """True when the owner told the bot it may make deep changes by itself."""
+        try:
+            return bool(self._settings_cached(user_id).get("deep_permission"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def set_deep_permission(self, user_id: int, on: bool, store: Any = None) -> dict[str, Any]:
+        """Turn deep permission on/off. Turning it on also resolves pending asks."""
+        on = bool(on)
+        self.update_settings(user_id, {"deep_permission": on})
+        self.log_decision(
+            user_id, "permission",
+            "Deep permission ON: I can disable and change by myself" if on
+            else "Deep permission OFF: ask me with a reason first",
+        )
+        applied: list[dict[str, Any]] = []
+        if on:
+            for row in self.pending_approvals(user_id):
+                try:
+                    res = self.resolve_approval(user_id, int(row["id"]), True, store=store)
+                    if res.get("ok"):
+                        applied.append(res)
+                except Exception:  # noqa: BLE001 - one failed request must not block the rest
+                    log.exception("Could not auto-apply pending approval %s", row.get("id"))
+        return {"on": on, "applied": applied}
+
+    @staticmethod
+    def _approval_parse(row: Any) -> dict[str, Any]:
+        d = dict(row)
+        try:
+            d["payload"] = json.loads(d.get("payload") or "{}")
+        except Exception:  # noqa: BLE001
+            d["payload"] = {}
+        d["notified"] = bool(d.get("notified"))
+        return d
+
+    def request_approval(self, user_id: int, kind: str, key: str, reason: str, *,
+                         title: str = "", payload: dict[str, Any] | None = None,
+                         signature: str = "", deny_retry_seconds: float = 24 * 3600) -> int | None:
+        """Ask the owner before a deep change. Returns the new approval id, or None when deduped."""
+        now = time.time()
+        with self._lock:
+            with self._conn() as c:
+                rows = [dict(r) for r in c.execute(
+                    "SELECT id, status, signature, resolved_at FROM approvals "
+                    "WHERE user_id=? AND kind=? AND key=? ORDER BY id DESC LIMIT 10",
+                    (int(user_id), str(kind), str(key)),
+                ).fetchall()]
+            for r in rows:
+                if r["status"] == "pending":
+                    return None
+            if rows and rows[0]["status"] == "denied":
+                last = rows[0]
+                if signature and str(last.get("signature") or "") == str(signature):
+                    return None
+                if now - float(last.get("resolved_at") or 0.0) < float(deny_retry_seconds):
+                    return None
+            with self._conn() as c:
+                cur = c.execute(
+                    "INSERT INTO approvals(user_id, ts, kind, key, title, reason, payload, signature, status, notified) "
+                    "VALUES(?,?,?,?,?,?,?,?,'pending',0)",
+                    (int(user_id), now, str(kind), str(key), str(title or kind), str(reason),
+                     json.dumps(payload or {}), str(signature or "")),
+                )
+                aid = int(cur.lastrowid)
+        try:
+            self.log_decision(user_id, "approval_asked", f"{title or kind}: {reason}"[:900])
+        except Exception:  # noqa: BLE001
+            pass
+        return aid
+
+    def pending_approvals(self, user_id: int | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM approvals WHERE status='pending'"
+        args: list[Any] = []
+        if user_id is not None:
+            sql += " AND user_id=?"
+            args.append(int(user_id))
+        sql += " ORDER BY id ASC"
+        with self._conn() as c:
+            rows = c.execute(sql, args).fetchall()
+        return [self._approval_parse(r) for r in rows]
+
+    def unnotified_approvals(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._conn() as c:
+            rows = c.execute(
+                "SELECT * FROM approvals WHERE status='pending' AND notified=0 ORDER BY id ASC LIMIT ?",
+                (max(1, min(int(limit), 100)),),
+            ).fetchall()
+        return [self._approval_parse(r) for r in rows]
+
+    def mark_approval_notified(self, approval_id: int) -> None:
+        with self._conn() as c:
+            c.execute("UPDATE approvals SET notified=1 WHERE id=?", (int(approval_id),))
+
+    def approval_latest(self, user_id: int, kind: str, key: str) -> dict[str, Any] | None:
+        with self._conn() as c:
+            row = c.execute(
+                "SELECT * FROM approvals WHERE user_id=? AND kind=? AND key=? ORDER BY id DESC LIMIT 1",
+                (int(user_id), str(kind), str(key)),
+            ).fetchone()
+        return self._approval_parse(row) if row else None
+
+    def resolve_approval(self, user_id: int, approval_id: int, approved: bool, store: Any = None) -> dict[str, Any]:
+        """Apply or deny one pending approval. Only the owner's pending request can resolve."""
+        with self._lock:
+            with self._conn() as c:
+                row = c.execute(
+                    "SELECT * FROM approvals WHERE id=? AND user_id=?", (int(approval_id), int(user_id))
+                ).fetchone()
+            if not row:
+                return {"ok": False, "error": "Approval request not found."}
+            row = self._approval_parse(row)
+            if row["status"] != "pending":
+                return {"ok": False, "error": f"This request was already {row['status']}.", "already": True}
+            kind = str(row["kind"])
+            key = str(row["key"])
+            payload = row.get("payload") or {}
+            title = str(row.get("title") or "Approval")
+            now = time.time()
+            summary = ""
+            extra: dict[str, Any] = {}
+            if approved:
+                if kind == "disable_validation":
+                    s = self.settings(user_id)
+                    blocks = dict(s.get("val_blocks") or {})
+                    prior = blocks.get(key)
+                    reason = str(payload.get("block_reason") or f"live backtest: {payload.get('mode', '')} on {payload.get('symbol', '')} failed recent data")
+                    blocks[key] = {"reason": reason, "ts": now, "title": title}
+                    reverted = dict(s.get("val_reverted") or {})
+                    reverted.pop(key, None)
+                    self.update_settings(user_id, {"val_blocks": blocks, "val_reverted": reverted})
+                    summary = f"Disabled {payload.get('mode', 'setup')} on {payload.get('symbol', key)} after live backtest."
+                    extra["change_id"] = self.record_change(
+                        user_id, "val_disable", "Disabled setup after live backtest",
+                        f"{payload.get('mode', 'setup')} on {payload.get('symbol', key)}: {reason}",
+                        key=key, before={"block": prior}, after={"block": blocks[key]},
+                    )
+                elif kind == "disable_edge":
+                    s = self.settings(user_id)
+                    blocks = dict(s.get("edge_blocks") or {})
+                    prior = blocks.get(key)
+                    reason = str(payload.get("block_reason") or f"edge gate: {payload.get('mode', '')} on {payload.get('symbol', '')} loses on real trades")
+                    blocks[key] = {"reason": reason, "ts": now, "title": title}
+                    reverted = dict(s.get("edge_reverted") or {})
+                    reverted.pop(key, None)
+                    self.update_settings(user_id, {"edge_blocks": blocks, "edge_reverted": reverted})
+                    summary = f"Disabled {payload.get('mode', 'setup')} on {payload.get('symbol', key)} after real-trade results."
+                    extra["change_id"] = self.record_change(
+                        user_id, "edge_disable", "Disabled setup after real trades",
+                        f"{payload.get('mode', 'setup')} on {payload.get('symbol', key)}: {reason}",
+                        key=key, before={"block": prior}, after={"block": blocks[key]},
+                    )
+                elif kind == "daily_plan":
+                    daily = payload.get("daily") or {}
+                    if not isinstance(daily, dict) or not daily:
+                        return {"ok": False, "error": "Daily plan data is missing."}
+                    old_daily = json.loads(json.dumps(self.settings(user_id).get("daily") or {}))
+                    self.update_settings(user_id, {"daily": daily})
+                    summary = str(payload.get("report") or "Daily plan applied.")
+                    change_bits = list(payload.get("changes") or [])
+                    extra["change_id"] = self.record_change(
+                        user_id, "daily_plan", "Daily plan changed",
+                        "; ".join(change_bits[:8]) or "Daily weights updated.",
+                        key=str(payload.get("day") or key),
+                        before={"daily": old_daily}, after={"plan": daily.get("plan")},
+                    )
+                    self.log_decision(user_id, "daily_plan", "Approved: " + summary[:800])
+                    self._cache.clear()
+                elif kind == "youpick_update":
+                    plan = payload.get("plan") or {}
+                    if not isinstance(plan, dict) or not plan:
+                        return {"ok": False, "error": "You pick plan data is missing."}
+                    from bot import youpick
+                    applied = youpick.apply_update(store, self, user_id, plan)
+                    summary = str(payload.get("summary") or plan.get("report") or "You pick plan applied.")
+                    extra["halted"] = bool(plan.get("halted"))
+                    if isinstance(applied, dict) and applied.get("change_id"):
+                        extra["change_id"] = int(applied["change_id"])
+                else:
+                    return {"ok": False, "error": f"Unknown approval type: {kind}"}
+            else:
+                if kind == "daily_plan":
+                    d = dict(self.settings(user_id).get("daily") or {})
+                    day = str(payload.get("day") or key.split(":")[-1])
+                    d["last_report"] = f"Daily plan {day} UTC was not applied. You said no. Current plan stays."
+                    self.update_settings(user_id, {"daily": d})
+                elif kind == "youpick_update":
+                    yp = dict(self.settings(user_id).get("youpick") or {})
+                    yp["last_report"] = (f"You pick update for {payload.get('day', 'today')} was not applied. "
+                                         "You said no. Current settings stay.")
+                    self.update_settings(user_id, {"youpick": yp})
+                summary = "Kept current settings. Nothing was disabled or changed."
+            with self._conn() as c:
+                c.execute(
+                    "UPDATE approvals SET status=?, notified=1, resolved_at=? WHERE id=?",
+                    ("approved" if approved else "denied", now, int(approval_id)),
+                )
+        try:
+            self.log_decision(
+                user_id, "approval_approved" if approved else "approval_denied",
+                f"{title}: {summary}"[:900],
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        return {"ok": True, "id": int(approval_id), "kind": kind, "approved": bool(approved),
+                "title": title, "summary": summary, **extra}
+
+    def reconcile_validation_approvals(self, user_id: int) -> dict[str, Any]:
+        """Ask before disabling setups that fail live backtest; clear stale approved blocks."""
+        try:
+            from bot import live_validation
+            cells = live_validation.cells_for_user(user_id)
+        except Exception:  # noqa: BLE001
+            return {"failed": 0, "asked": 0, "cleared": 0}
+        failed: dict[str, dict[str, Any]] = {}
+        for c in cells:
+            n = int(c.get("n") or 0)
+            status = str(c.get("status") or "")
+            exp_r = float(c.get("exp_r") or 0.0)
+            recent = float(c.get("recent_exp_r") or 0.0)
+            if n >= 20 and status == "fail" and exp_r < -0.10 and recent < 0.0:
+                key = f"{str(c.get('symbol') or '').upper()}|{c.get('mode')}|{int(c.get('tf') or 0)}"
+                failed[key] = c
+        st = self._settings_cached(user_id)
+        blocks = dict(st.get("val_blocks") or {})
+        reverted = dict(st.get("val_reverted") or {})
+        cleared = 0
+        changed = False
+        for key in list(blocks):
+            if key not in failed:
+                blocks.pop(key, None)
+                cleared += 1
+                changed = True
+                self.close_changes(user_id, "val_disable", key)
+        for key in list(reverted):
+            if key not in failed:
+                reverted.pop(key, None)
+                changed = True
+        asked = 0
+        auto = 0
+        auto_new: list[tuple[str, dict[str, Any], str]] = []
+        if self.deep_permission(user_id):
+            for key, c in failed.items():
+                if key in blocks or key in reverted:
+                    continue
+                sym = str(c.get("symbol") or "")
+                mode = str(c.get("mode") or "")
+                tf = int(c.get("tf") or 0)
+                n = int(c.get("n") or 0)
+                exp_r = float(c.get("exp_r") or 0.0)
+                recent = float(c.get("recent_exp_r") or 0.0)
+                reason = (f"live backtest: {mode} on {sym} failed recent data "
+                          f"({exp_r:+.2f}R over {n} trades)")
+                block = {"reason": reason, "ts": time.time(), "title": "Auto: deep permission ON"}
+                blocks[key] = block
+                changed = True
+                auto += 1
+                auto_new.append((
+                    key, block,
+                    f"{mode} on {sym} ({tf}s): live backtest failed ({exp_r:+.2f}R over {n} trades; recent {recent:+.2f}R).",
+                ))
+        else:
+            for key, c in failed.items():
+                if key in blocks or key in reverted:
+                    continue
+                sym = str(c.get("symbol") or "")
+                mode = str(c.get("mode") or "")
+                tf = int(c.get("tf") or 0)
+                n = int(c.get("n") or 0)
+                exp_r = float(c.get("exp_r") or 0.0)
+                recent = float(c.get("recent_exp_r") or 0.0)
+                ask_reason = (f"Live backtest failed for {mode} on {sym} ({tf}s): {exp_r:+.2f}R over {n} "
+                              f"replay trades; recent {recent:+.2f}R.")
+                block_reason = f"live backtest: {mode} on {sym} failed recent data ({exp_r:+.2f}R over {n} trades)"
+                aid = self.request_approval(
+                    user_id, "disable_validation", key, ask_reason,
+                    title="Disable a setup after live backtest?",
+                    payload={"symbol": sym, "mode": mode, "tf": tf, "n": n, "exp_r": exp_r,
+                             "recent_exp_r": recent, "block_reason": block_reason},
+                    signature=f"val:{key}:{n}:{status}:{round(exp_r, 2)}:{round(recent, 2)}",
+                )
+                if aid:
+                    asked += 1
+        if changed:
+            self.update_settings(user_id, {"val_blocks": blocks, "val_reverted": reverted})
+        for key, block, detail in auto_new:
+            try:
+                self.record_change(
+                    user_id, "val_disable", "Auto-disabled setup after live backtest", detail,
+                    key=key, before={"block": None}, after={"block": block},
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("auto validation change log failed")
+        return {"failed": len(failed), "asked": asked, "cleared": cleared, "auto": auto}
+
+    # ----- change log (what changed, and simple revert) --------------------
+    @staticmethod
+    def _change_parse(row: Any) -> dict[str, Any]:
+        d = dict(row)
+        for field in ("before", "after"):
+            try:
+                d[field] = json.loads(d.get(field) or "{}")
+            except Exception:  # noqa: BLE001
+                d[field] = {}
+        d["reverted"] = bool(d.get("reverted"))
+        d["notified"] = bool(d.get("notified"))
+        return d
+
+    def record_change(self, user_id: int, kind: str, title: str, summary: str, *,
+                      key: str = "", before: dict[str, Any] | None = None,
+                      after: dict[str, Any] | None = None) -> int:
+        """Remember one deep change so the owner can see it and revert it."""
+        with self._lock, self._conn() as c:
+            cur = c.execute(
+                "INSERT INTO changes(user_id, ts, kind, key, title, summary, before, after, reverted, notified) "
+                "VALUES(?,?,?,?,?,?,?,?,0,0)",
+                (int(user_id), time.time(), str(kind), str(key), str(title), str(summary)[:1200],
+                 json.dumps(before or {}), json.dumps(after or {})),
+            )
+            cid = int(cur.lastrowid)
+        try:
+            self.log_decision(user_id, "change", f"#{cid} {title}: {summary}"[:900])
+        except Exception:  # noqa: BLE001
+            pass
+        return cid
+
+    def changes(self, user_id: int, limit: int = 15) -> list[dict[str, Any]]:
+        with self._conn() as c:
+            rows = c.execute(
+                "SELECT * FROM changes WHERE user_id=? ORDER BY id DESC LIMIT ?",
+                (int(user_id), max(1, min(int(limit), 100))),
+            ).fetchall()
+        return [self._change_parse(r) for r in rows]
+
+    def unnotified_changes(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._conn() as c:
+            rows = c.execute(
+                "SELECT * FROM changes WHERE notified=0 AND reverted=0 ORDER BY id ASC LIMIT ?",
+                (max(1, min(int(limit), 100)),),
+            ).fetchall()
+        return [self._change_parse(r) for r in rows]
+
+    def mark_change_notified(self, change_id: int) -> None:
+        with self._conn() as c:
+            c.execute("UPDATE changes SET notified=1 WHERE id=?", (int(change_id),))
+
+    def close_changes(self, user_id: int, kind: str, key: str) -> None:
+        """Mark old block changes as ended when the block clears by itself."""
+        with self._conn() as c:
+            c.execute(
+                "UPDATE changes SET reverted=1, notified=1 WHERE user_id=? AND kind=? AND key=? AND reverted=0",
+                (int(user_id), str(kind), str(key)),
+            )
+
+    def revert_change(self, user_id: int, change_id: int, store: Any = None) -> dict[str, Any]:
+        """Undo one recorded deep change (block, daily plan or You pick update)."""
+        with self._lock:
+            with self._conn() as c:
+                row = c.execute(
+                    "SELECT * FROM changes WHERE id=? AND user_id=?", (int(change_id), int(user_id))
+                ).fetchone()
+            if not row:
+                return {"ok": False, "error": "Change not found."}
+            ch = self._change_parse(row)
+            if ch["reverted"]:
+                return {"ok": False, "error": f"Change #{change_id} was already reverted or ended."}
+            kind = str(ch["kind"])
+            key = str(ch["key"])
+            before = ch.get("before") or {}
+            after = ch.get("after") or {}
+            now = time.time()
+            today = self._day(now)
+            summary = ""
+            if kind == "val_disable":
+                s = self.settings(user_id)
+                blocks = dict(s.get("val_blocks") or {})
+                current = blocks.get(key)
+                expected = after.get("block")
+                if current is None:
+                    return {"ok": False, "error": f"Change #{change_id} is no longer active. Nothing to revert."}
+                if expected is not None and current != expected:
+                    return {"ok": False, "error": "A newer change replaced this one. Revert the newest change first."}
+                old = before.get("block")
+                if old is None:
+                    blocks.pop(key, None)
+                else:
+                    blocks[key] = old
+                reverted = dict(s.get("val_reverted") or {})
+                reverted[key] = now
+                self.update_settings(user_id, {"val_blocks": blocks, "val_reverted": reverted})
+                summary = f"Enabled {key} again. I will not block it again for the same failing backtest data."
+            elif kind == "edge_disable":
+                s = self.settings(user_id)
+                blocks = dict(s.get("edge_blocks") or {})
+                current = blocks.get(key)
+                expected = after.get("block")
+                if current is None:
+                    return {"ok": False, "error": f"Change #{change_id} is no longer active. Nothing to revert."}
+                if expected is not None and current != expected:
+                    return {"ok": False, "error": "A newer change replaced this one. Revert the newest change first."}
+                old = before.get("block")
+                if old is None:
+                    blocks.pop(key, None)
+                else:
+                    blocks[key] = old
+                reverted = dict(s.get("edge_reverted") or {})
+                reverted[key] = now
+                self.update_settings(user_id, {"edge_blocks": blocks, "edge_reverted": reverted})
+                summary = f"Enabled {key} again. I will not block it again for the same losing trade results."
+            elif kind == "daily_plan":
+                old_daily = json.loads(json.dumps(before.get("daily") or {}))
+                old_daily["last_day"] = today
+                old_daily["last_report"] = f"Reverted change #{change_id}. Previous daily plan is back."
+                self.update_settings(user_id, {"daily": old_daily})
+                self._cache.clear()
+                summary = f"Daily plan restored to the version before change #{change_id}."
+            elif kind == "youpick_update":
+                old_allout = json.loads(json.dumps(before.get("allout") or {}))
+                old_yp = json.loads(json.dumps(before.get("youpick") or {}))
+                old_yp["last_day"] = today
+                old_yp["last_report"] = f"Reverted change #{change_id}. Previous You pick settings are back."
+                self.update_settings(user_id, {"allout": old_allout, "youpick": old_yp})
+                strat = before.get("strategy") or {}
+                if store is not None and strat:
+                    try:
+                        cfg = store.get_user_config(user_id)
+                        if cfg is not None:
+                            st = cfg.strategy
+                            for field, value in strat.items():
+                                setattr(st, field, value)
+                            store.save_user_config(user_id, cfg)
+                    except Exception:  # noqa: BLE001
+                        log.exception("You pick revert could not restore strategy config")
+                self._cache.clear()
+                summary = (f"You pick settings restored to the version before change #{change_id}. "
+                           "Setups, markets, risk and daily limits are back.")
+            else:
+                return {"ok": False, "error": f"Change type {kind} cannot be reverted."}
+            with self._conn() as c:
+                c.execute("UPDATE changes SET reverted=1, notified=1 WHERE id=?", (int(change_id),))
+        try:
+            self.log_decision(user_id, "change_reverted", f"Reverted #{change_id}: {summary}"[:900])
+        except Exception:  # noqa: BLE001
+            pass
+        return {"ok": True, "id": int(change_id), "kind": kind, "title": ch["title"], "summary": summary}
+
+    def revert_latest_change(self, user_id: int, store: Any = None) -> dict[str, Any]:
+        active = [c for c in self.changes(user_id, limit=30) if not c["reverted"]]
+        if not active:
+            return {"ok": False, "error": "No active changes to revert."}
+        return self.revert_change(user_id, int(active[0]["id"]), store)
 
     # ----- trades ----------------------------------------------------------
     def record_trade(self, **t: Any) -> int:
@@ -463,14 +943,59 @@ class Brain:
         status = str(cell.get("status") or "")
         exp_r = float(cell.get("exp_r") or 0.0)
         recent = float(cell.get("recent_exp_r") or 0.0)
-        if n < 20:
+        key = f"{str(cell.get('symbol') or symbol).upper()}|{cell.get('mode') or mode}|{int(cell.get('tf') or tf or 0)}"
+        st = self._settings_cached(user_id)
+        blocks = dict(st.get("val_blocks") or {})
+        reverted = dict(st.get("val_reverted") or {})
+        failing = n >= 20 and status == "fail" and exp_r < -0.10 and recent < 0.0
+        if not failing:
+            if key in blocks or key in reverted:
+                try:
+                    if key in blocks:
+                        blocks.pop(key, None)
+                        self.close_changes(user_id, "val_disable", key)
+                    reverted.pop(key, None)
+                    self.update_settings(user_id, {"val_blocks": blocks, "val_reverted": reverted})
+                except Exception:  # noqa: BLE001
+                    pass
+            if n < 20:
+                return 1.0, "", False
+            if status == "weak":
+                return 0.8, f"live backtest weak {exp_r:+.2f}R", False
+            if status == "strong" and exp_r > 0.05:
+                return 1.08, f"live backtest strong {exp_r:+.2f}R", False
             return 1.0, "", False
-        if status == "fail" and exp_r < -0.10 and recent < 0.0:
-            return 0.0, f"live backtest: {mode} on {symbol} failed recent data ({exp_r:+.2f}R over {n} trades)", True
-        if status == "weak":
-            return 0.8, f"live backtest weak {exp_r:+.2f}R", False
-        if status == "strong" and exp_r > 0.05:
-            return 1.08, f"live backtest strong {exp_r:+.2f}R", False
+        if key in reverted:
+            return 1.0, "", False
+        block_reason = f"live backtest: {mode} on {symbol} failed recent data ({exp_r:+.2f}R over {n} trades)"
+        stored = blocks.get(key)
+        if stored:
+            why = stored.get("reason") if isinstance(stored, dict) else str(stored)
+            return 0.0, str(why or block_reason), True
+        if self.deep_permission(user_id):
+            block = {"reason": block_reason, "ts": time.time(), "title": "Auto: deep permission ON"}
+            blocks[key] = block
+            reverted.pop(key, None)
+            self.update_settings(user_id, {"val_blocks": blocks, "val_reverted": reverted})
+            self.record_change(
+                user_id, "val_disable", "Auto-disabled setup after live backtest",
+                f"{mode} on {symbol}: live backtest failed ({exp_r:+.2f}R over {n} trades; recent {recent:+.2f}R).",
+                key=key, before={"block": None}, after={"block": block},
+            )
+            return 0.0, block_reason, True
+        # Deep permission is off: ask first and do not disable anything while pending.
+        try:
+            ask_reason = (f"Live backtest failed for {mode} on {symbol} ({int(tf or 0)}s): {exp_r:+.2f}R over {n} "
+                          f"replay trades; recent {recent:+.2f}R.")
+            self.request_approval(
+                user_id, "disable_validation", key, ask_reason,
+                title="Disable a setup after live backtest?",
+                payload={"symbol": symbol, "mode": mode, "tf": int(tf or 0), "n": n, "exp_r": exp_r,
+                         "recent_exp_r": recent, "block_reason": block_reason},
+                signature=f"val:{key}:{n}:{status}:{round(exp_r, 2)}:{round(recent, 2)}",
+            )
+        except Exception:  # noqa: BLE001
+            log.debug("validation approval ask failed", exc_info=True)
         return 1.0, "", False
 
     def validation_block(self, user_id: int, symbol: str, mode: str, tf: int) -> tuple[bool, str]:
@@ -670,21 +1195,64 @@ class Brain:
             return True, ""
         try:
             st = self._grouped(user_id, paper_scan=False)["mode_sym"].get((mode, symbol))
-            if not st or st["n"] < GATE_MIN_N or st["exp_lcb"] is None:
+            block_key = f"{mode}|{symbol}"
+            blocks = dict(s.get("edge_blocks") or {})
+            reverted = dict(s.get("edge_reverted") or {})
+            failing = bool(st and st["n"] >= GATE_MIN_N and st["exp_lcb"] is not None
+                           and st["exp_lcb"] < 0 and st["exp_r"] < -0.1 and st["recent_exp"] < 0)
+            if not failing:
+                if block_key in blocks or block_key in reverted:
+                    try:
+                        if block_key in blocks:
+                            blocks.pop(block_key, None)
+                            self.close_changes(user_id, "edge_disable", block_key)
+                        reverted.pop(block_key, None)
+                        self.update_settings(user_id, {"edge_blocks": blocks, "edge_reverted": reverted})
+                    except Exception:  # noqa: BLE001
+                        pass
                 return True, ""
-            if not (st["exp_lcb"] < 0 and st["exp_r"] < -0.1 and st["recent_exp"] < 0):
+            if block_key in reverted:
                 return True, ""
             key = f"{user_id}|{mode}|{symbol}"
-            self._gate_seen[key] = self._gate_seen.get(key, 0) + 1
-            if self._gate_seen[key] % 5 == 0:
-                return True, ""  # probe entry keeps the sample fresh
             now = time.time()
             why = (f"edge gate: {mode} on {symbol} is {st['exp_r']:+.2f}R over {st['n']} trades "
                    f"(lower bound {st['exp_lcb']:+.2f}R)")
-            if now - self._gate_logged.get(key, 0) > 1800:
-                self._gate_logged[key] = now
-                self.log_decision(user_id, "edge_gate", why)
-            return False, why
+            stored = blocks.get(block_key)
+            if stored:
+                reason = stored.get("reason") if isinstance(stored, dict) else str(stored)
+                why = str(reason or why)
+                if now - self._gate_logged.get(key, 0) > 1800:
+                    self._gate_logged[key] = now
+                    self.log_decision(user_id, "edge_gate", why + " [approved]")
+                return False, why
+            if self.deep_permission(user_id):
+                block = {"reason": why, "ts": now, "title": "Auto: deep permission ON"}
+                blocks[block_key] = block
+                reverted.pop(block_key, None)
+                self.update_settings(user_id, {"edge_blocks": blocks, "edge_reverted": reverted})
+                self.record_change(
+                    user_id, "edge_disable", "Auto-disabled setup after real trades",
+                    f"{mode} on {symbol}: {why}", key=block_key,
+                    before={"block": None}, after={"block": block},
+                )
+                if now - self._gate_logged.get(key, 0) > 1800:
+                    self._gate_logged[key] = now
+                    self.log_decision(user_id, "edge_gate", why + " [auto: deep permission ON]")
+                return False, why
+            # Deep permission is off: ask first, keep trading as usual while pending.
+            try:
+                ask = (f"Real trades show {mode} on {symbol} is losing: {st['exp_r']:+.2f}R over {st['n']} trades; "
+                       f"lower bound {st['exp_lcb']:+.2f}R.")
+                self.request_approval(
+                    user_id, "disable_edge", block_key, ask,
+                    title="Disable a setup after real trades?",
+                    payload={"symbol": symbol, "mode": mode, "n": st["n"], "exp_r": st["exp_r"],
+                             "exp_lcb": st["exp_lcb"], "block_reason": why},
+                    signature=f"edge:{block_key}:{st['n']}:{round(st['exp_r'], 2)}:{round(st['exp_lcb'], 2)}:{round(st['recent_exp'], 2)}",
+                )
+            except Exception:  # noqa: BLE001
+                log.debug("edge approval ask failed", exc_info=True)
+            return True, ""
         except Exception:  # noqa: BLE001
             log.debug("edge gate error", exc_info=True)
             return True, ""
@@ -859,7 +1427,7 @@ class Brain:
             return f"{sym} {b * SESSION_HOURS:02d}-{b * SESSION_HOURS + SESSION_HOURS:02d} UTC"
         return f"{sym} {['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][int(x)]}"
 
-    def daily_review(self, user_id: int, force: bool = False) -> str | None:
+    def daily_review(self, user_id: int, force: bool = False, *, auto: bool = False) -> str | None:
         with self._lock:
             s = self.settings(user_id)
             d = s["daily"]
@@ -953,9 +1521,33 @@ class Brain:
                 lines.append(f"...+{len(changes) - 8} more")
             report = "\n".join(lines)
             hist = (d.get("history") or [])[-29:] + [{"day": today, "verdict": verdict.split(" ")[0], "changes": len(changes)}]
-            self.update_settings(user_id, {"daily": {**d, "plan": plan, "champion": champ_new, "last_day": today,
-                                                       "last_report": report, "history": hist}})
-            self.log_decision(user_id, "daily_plan", report[:900])
+            daily_new = {**d, "plan": plan, "champion": champ_new, "last_day": today,
+                         "last_report": report, "history": hist}
+            if auto and not force and not self.deep_permission(user_id) and changes:
+                why = ("Daily plan would change: " + "; ".join(changes[:6])
+                       + (f" (+{len(changes) - 6} more)" if len(changes) > 6 else ""))
+                ask_report = (f"Daily plan {today} UTC is waiting for your approval.\nYesterday: {verdict}\n"
+                              + "\n".join(changes[:8]))
+                self.update_settings(user_id, {"daily": {**d, "last_day": today, "last_report": ask_report}})
+                self.request_approval(
+                    user_id, "daily_plan", f"daily:{today}", why,
+                    title="Apply the daily brain plan?",
+                    payload={"daily": daily_new, "day": today, "report": report,
+                             "changes": changes[:12], "verdict": verdict},
+                    signature=f"daily:{today}:{len(changes)}",
+                )
+                self._cache.clear()
+                return ask_report
+            old_daily = json.loads(json.dumps(d))
+            self.update_settings(user_id, {"daily": daily_new})
+            if changes:
+                self.record_change(
+                    user_id, "daily_plan", "Daily plan changed",
+                    "; ".join(changes[:8]), key=today,
+                    before={"daily": old_daily}, after={"plan": plan},
+                )
+            self.log_decision(user_id, "daily_plan" if (force or not auto or self.deep_permission(user_id)) else "daily_plan_auto",
+                              report[:900])
             self._cache.clear()
             return report
 
@@ -972,7 +1564,7 @@ class Brain:
     def _maybe_daily_review(self, user_id: int) -> None:
         try:
             if self.daily_review_due(user_id):
-                self.daily_review(user_id)
+                self.daily_review(user_id, auto=True)
         except Exception:
             log.exception("daily review failed")
 

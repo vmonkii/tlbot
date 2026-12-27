@@ -1341,8 +1341,14 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("memory", self._cmd_memory))
         self._app.add_handler(CommandHandler("fix", self._cmd_fix))
         self._app.add_handler(CommandHandler("redeploy", self._cmd_redeploy))
+        self._app.add_handler(CommandHandler("permission", self._cmd_permission))
+        self._app.add_handler(CommandHandler("changes", self._cmd_changes))
+        self._app.add_handler(CommandHandler("revert", self._cmd_revert))
+        self._app.add_handler(CommandHandler("undo", self._cmd_revert))
         self._app.add_handler(CallbackQueryHandler(self._on_ronin_fix_callback, pattern=r"^ronin_fix:"), group=-1)
-        self._app.add_handler(CallbackQueryHandler(self._menu_callback, pattern=r"^(?!ronin_fix:|ronin_push:|ronin_do:|mf:web|nova:)"))
+        self._app.add_handler(CallbackQueryHandler(self._on_permission_callback, pattern=r"^perm:"), group=-1)
+        self._app.add_handler(CallbackQueryHandler(self._on_change_callback, pattern=r"^change:undo:"), group=-1)
+        self._app.add_handler(CallbackQueryHandler(self._menu_callback, pattern=r"^(?!ronin_fix:|ronin_push:|ronin_do:|perm:|change:|mf:web|nova:)"))
         self._app.add_handler(CallbackQueryHandler(self._on_ronin_do, pattern=r"^ronin_do:"), group=-1)
         self._app.add_handler(MessageHandler(filters.Document.ALL, self._on_document_ask), group=6)
         file_push.register(self._app)
@@ -1770,6 +1776,16 @@ class TelegramTradingBot:
         if not file_push.is_authorized(update):
             await update.message.reply_text("🚫 Not authorized.")
             return
+        perm_action, rest = self._permission_text_action(question)
+        if perm_action:
+            uid = update.effective_user.id if update.effective_user else 0
+            reply = await self._set_deep_permission(update, int(uid), perm_action == "on")
+            msg = getattr(update, "message", None) or getattr(update, "effective_message", None)
+            if msg is not None:
+                await msg.reply_text(reply[:4000])
+            if not rest or not re.search(r"[A-Za-z0-9]", rest):
+                return
+            question = rest
         from bot import stock_invest
         if stock_invest.looks_like_stock_request(question):
             reply = await asyncio.to_thread(stock_invest.handle_text, self._store, update.effective_user.id, question)
@@ -1968,6 +1984,354 @@ class TelegramTradingBot:
                     + "\nThe bot is still running."
                 )
             except Exception:  # noqa: BLE001
+                pass
+
+    # ── deep permission + approvals ──
+    @staticmethod
+    def _permission_text_action(text: str) -> tuple[str, str]:
+        """Return ('on'|'off'|'', rest) for natural permission phrases. Questions never change it."""
+        raw = (text or "").strip()
+        if not raw or "?" in raw:
+            return "", raw
+        low = raw.lower()
+        if re.match(r"^(do|did|does|have|has|are|is|was|were|can|could|would|will|should|why|what|when|where|who|how)\b", low) \
+                and not re.match(r"^(do\s+it|do\s+whatever|act|work)\b", low):
+            return "", raw
+        revoke = (
+            r"\b(?:permission\s+(?:off|removed|revoked|denied|is\s+off)|(?:deep\s+)?permission\s+(?:off|is\s+off)|no\s+permission|"
+            r"revoke\s+(?:my\s+|the\s+|your\s+)?permission|remove\s+(?:my\s+|the\s+|your\s+)?permission|"
+            r"ask\s+me\s+(?:first|before)|(?:you\s+|u\s+)?(?:do\s+not|don'?t|dont|did\s+not|didn'?t|didnt)\s+(?:got\s+|have\s+)?permission|"
+            r"(?:i\s+)?(?:did\s+not|didn'?t|didnt|do\s+not|don'?t|dont)\s+give\s+you\s+permission|"
+            r"(?:you\s+are|you'?re|u\s+are)\s+not\s+allowed|(?:do\s+not|don'?t|dont)\s+do\s+it\s+(?:by\s+)?yourself)\b"
+        )
+        m = re.search(revoke, raw, re.I)
+        if m:
+            rest = (raw[:m.start()] + " " + raw[m.end():]).strip(" \t,.;:!-\n")
+            return "off", rest
+        grant = (
+            r"\b(?:you\s+got\s+(?:my\s+)?permission|u\s+got\s+(?:my\s+)?permission|you\s+have\s+(?:my\s+)?permission|"
+            r"u\s+have\s+(?:my\s+)?permission|i\s+give\s+you\s+(?:deep\s+)?permission|permission\s+(?:granted|given|on)|"
+            r"deep\s+permission\s+(?:on|granted)|you(?:'re|\s+are)\s+allowed|u\s+are\s+allowed|"
+            r"(?:do\s+it|act|work)\s+(?:by\s+)?yourself|auto[-\s]?approve(?:\s+(?:on|everything|all))?|"
+            r"you\s+can\s+do\s+it\s+(?:by\s+)?yourself)\b"
+        )
+        m = re.search(grant, raw, re.I)
+        if m:
+            rest = (raw[:m.start()] + " " + raw[m.end():]).strip(" \t,.;:!-\n")
+            return "on", rest
+        return "", raw
+
+    async def _set_deep_permission(self, update, uid: int, on: bool) -> str:
+        brain = Brain.for_store(self._store)
+        if on:
+            try:
+                res, restart_error = await self._manager.apply_settings_change(
+                    uid, lambda: brain.set_deep_permission(uid, True, self._store))
+            except Exception:  # noqa: BLE001
+                res = await asyncio.to_thread(brain.set_deep_permission, uid, True, self._store)
+                restart_error = ""
+            text = ("Deep permission is ON. I can now disable losing setups and change daily "
+                    "and You pick plans by myself. I log every change. Send /permission off "
+                    "to make me ask again.")
+            for item in (res or {}).get("applied", []):
+                text += "\n• Applied: " + str(item.get("summary") or item.get("title") or "pending request")[:500]
+                if item.get("halted"):
+                    try:
+                        if self._manager.status(uid).running:
+                            await self._manager.stop(uid)
+                        text += " (Trading stopped: loss budget reached.)"
+                    except Exception:  # noqa: BLE001
+                        pass
+            if restart_error:
+                text += "\n⚠️ Trading did not start again: " + str(restart_error)[:200]
+            return text
+        await asyncio.to_thread(brain.set_deep_permission, uid, False, self._store)
+        return ("Deep permission is OFF. I will ask you with a reason before disabling a setup "
+                "or changing a deep plan. Tap Allow or Deny in my message.")
+
+    async def _cmd_permission(self, update, context) -> None:
+        if not (file_push.is_authorized(update) or self._access_allowed(update)):
+            await update.message.reply_text("🚫 Not authorized.")
+            return
+        uid = update.effective_user.id
+        arg = (context.args[0].lower() if getattr(context, "args", None) else "status")
+        brain = Brain.for_store(self._store)
+        if arg in ("on", "yes", "grant", "allow", "start"):
+            text = await self._set_deep_permission(update, uid, True)
+        elif arg in ("off", "no", "revoke", "stop", "ask"):
+            text = await self._set_deep_permission(update, uid, False)
+        else:
+            on = await asyncio.to_thread(brain.deep_permission, uid)
+            pending = await asyncio.to_thread(brain.pending_approvals, uid)
+            text = ("Deep permission is ON. I can act on deep changes by myself." if on
+                    else "Deep permission is OFF. I ask you with a reason before any deep change.")
+            if pending:
+                text += f"\nWaiting for your answer: {len(pending)}."
+            text += "\nUse /permission on or /permission off."
+        await update.message.reply_text(text[:4000])
+
+    @staticmethod
+    def _approval_message_text(a: dict) -> str:
+        title = _esc(str(a.get("title") or "Approve this action?"))
+        reason = _esc(str(a.get("reason") or ""))
+        return (f"⚠️ <b>Approval needed</b>\n<b>{title}</b>\n\n{reason}\n\n"
+                "Deep permission is OFF. I will not make this change unless you tap Allow.\n"
+                "Tip: send “you got permission” to let me act by myself, or /permission off to ask again.")
+
+    async def _notify_pending_approvals(self, app) -> int:
+        """Send each unnotified pending approval to its owner once, with Allow/Deny buttons."""
+        brain = Brain.for_store(self._store)
+        rows = await asyncio.to_thread(brain.unnotified_approvals, 20)
+        sent = 0
+        logger = logging.getLogger(__name__)
+        for a in rows:
+            uid = int(a.get("user_id") or 0)
+            aid = int(a.get("id") or 0)
+            if not uid or not aid:
+                continue
+            text = self._approval_message_text(a)
+            kb = InlineKeyboardMarkup([[
+                InlineKeyboardButton("✅ Allow", callback_data=f"perm:yes:{aid}"),
+                InlineKeyboardButton("❌ Deny", callback_data=f"perm:no:{aid}"),
+            ]])
+            targets = [uid]
+            env_chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+            if env_chat.lstrip("-").isdigit() and int(env_chat) != uid:
+                targets.append(int(env_chat))
+            delivered = False
+            permanent = False
+            for chat_id in targets:
+                try:
+                    await app.bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=kb)
+                    delivered = True
+                    break
+                except BadRequest:
+                    permanent = True
+                    continue
+                except Exception as exc:  # noqa: BLE001 - retry transient errors on the next loop
+                    logger.warning("Approval notice failed for %s: %s", uid, exc)
+                    break
+            if delivered:
+                sent += 1
+                await asyncio.to_thread(brain.mark_approval_notified, aid)
+            elif permanent:
+                logger.warning("Approval %s could not be sent to chat %s", aid, uid)
+                await asyncio.to_thread(brain.mark_approval_notified, aid)
+        return sent
+
+    async def _approval_loop(self, app) -> None:
+        while True:
+            try:
+                await self._notify_pending_approvals(app)
+                await self._notify_pending_changes(app)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - notifier must never stop the bot
+                logging.getLogger(__name__).exception("Approval notification loop failed")
+            await asyncio.sleep(5)
+
+    @staticmethod
+    def _change_message_text(c: dict) -> str:
+        title = _esc(str(c.get("title") or "Bot change"))
+        summary = _esc(str(c.get("summary") or ""))
+        return (f"🔧 <b>Bot change #{int(c.get('id') or 0)}</b>\n<b>{title}</b>\n{summary[:1800]}\n\n"
+                "Tap Revert to undo it, or send /changes to see all changes.")
+
+    async def _notify_pending_changes(self, app) -> int:
+        """Send a short note with a Revert button for each new deep change."""
+        brain = Brain.for_store(self._store)
+        rows = await asyncio.to_thread(brain.unnotified_changes, 20)
+        sent = 0
+        logger = logging.getLogger(__name__)
+        for c in rows:
+            uid = int(c.get("user_id") or 0)
+            cid = int(c.get("id") or 0)
+            if not uid or not cid:
+                continue
+            text = self._change_message_text(c)
+            kb = InlineKeyboardMarkup([[
+                InlineKeyboardButton("↩️ Revert this change", callback_data=f"change:undo:{cid}"),
+            ]])
+            targets = [uid]
+            env_chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+            if env_chat.lstrip("-").isdigit() and int(env_chat) != uid:
+                targets.append(int(env_chat))
+            delivered = False
+            permanent = False
+            for chat_id in targets:
+                try:
+                    await app.bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=kb)
+                    delivered = True
+                    break
+                except BadRequest:
+                    permanent = True
+                    continue
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Change note failed for %s: %s", uid, exc)
+                    break
+            if delivered:
+                sent += 1
+                await asyncio.to_thread(brain.mark_change_notified, cid)
+            elif permanent:
+                logger.warning("Change %s could not be sent to chat %s", cid, uid)
+                await asyncio.to_thread(brain.mark_change_notified, cid)
+        return sent
+
+    async def _cmd_changes(self, update, context) -> None:
+        if not (file_push.is_authorized(update) or self._access_allowed(update)):
+            await update.message.reply_text("🚫 Not authorized.")
+            return
+        uid = update.effective_user.id
+        brain = Brain.for_store(self._store)
+        rows = await asyncio.to_thread(brain.changes, uid, 12)
+        if not rows:
+            await update.message.reply_text("No bot changes yet. I will tell you here when I change a setup or rule.")
+            return
+        lines = ["Recent bot changes (newest first):"]
+        active = []
+        for c in rows:
+            status = "REVERTED" if c.get("reverted") else "ACTIVE"
+            lines.append(f"#{c['id']} [{status}] {c['title']}\n  {str(c.get('summary') or '')[:260]}")
+            if not c.get("reverted"):
+                active.append(c)
+        lines.append("\nRevert: /revert <number> or /revert for the newest active change.")
+        kb = None
+        if active:
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton(f"↩️ Revert #{c['id']}", callback_data=f"change:undo:{c['id']}")]
+                for c in active[:5]
+            ])
+        try:
+            await update.message.reply_text("\n".join(lines)[:4000], reply_markup=kb)
+        except Exception:  # noqa: BLE001
+            await update.message.reply_text("\n".join(lines)[:4000])
+
+    async def _cmd_revert(self, update, context) -> None:
+        if not (file_push.is_authorized(update) or self._access_allowed(update)):
+            await update.message.reply_text("🚫 Not authorized.")
+            return
+        uid = update.effective_user.id
+        args = getattr(context, "args", None) or []
+        change_id = 0
+        if args:
+            if not str(args[0]).lstrip("#").isdigit():
+                await update.message.reply_text("Usage: /revert [change number]\nSend /changes to see the numbers.")
+                return
+            change_id = int(str(args[0]).lstrip("#"))
+        brain = Brain.for_store(self._store)
+        try:
+            res, restart_error = await self._manager.apply_settings_change(
+                uid, lambda: (brain.revert_change(uid, change_id, store=self._store) if change_id
+                              else brain.revert_latest_change(uid, store=self._store)))
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).exception("Revert failed")
+            await update.message.reply_text("⚠️ Could not revert: " + str(exc)[:200])
+            return
+        if not isinstance(res, dict) or not res.get("ok"):
+            err = res.get("error") if isinstance(res, dict) else "Change not found."
+            await update.message.reply_text("⚠️ " + str(err)[:300])
+            return
+        text = f"↩️ Reverted change #{res['id']}: {res['summary']}"
+        if res.get("kind") == "youpick_update":
+            text += "\nIf trading was stopped, send /run to start it."
+        if restart_error:
+            text += f"\n⚠️ Trading did not start again: {str(restart_error)[:200]}"
+        await update.message.reply_text(text[:4000])
+
+    async def _on_change_callback(self, update, context) -> None:
+        q = update.callback_query
+        if not self._access_allowed(update):
+            await q.answer("Not authorized", show_alert=True)
+            return
+        await q.answer()
+        parts = str(q.data or "").split(":")
+        try:
+            cid = int(parts[2]) if len(parts) == 3 and parts[1] == "undo" else 0
+        except ValueError:
+            cid = 0
+        if cid <= 0:
+            await q.edit_message_text("⚠️ Bad revert button.")
+            return
+        uid = update.effective_user.id
+        brain = Brain.for_store(self._store)
+        try:
+            res, restart_error = await self._manager.apply_settings_change(
+                uid, lambda: brain.revert_change(uid, cid, store=self._store))
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).exception("Revert callback failed")
+            await q.edit_message_text("⚠️ Could not revert: " + str(exc)[:200])
+            return
+        if not isinstance(res, dict) or not res.get("ok"):
+            err = res.get("error") if isinstance(res, dict) else "Change not found."
+            await q.edit_message_text("⚠️ " + str(err)[:300])
+            return
+        text = f"↩️ <b>Reverted change #{cid}</b>\n{_esc(str(res.get('summary') or '')[:2000])}"
+        if res.get("kind") == "youpick_update":
+            text += "\nIf trading was stopped, send /run to start it."
+        if restart_error:
+            text += "\n⚠️ Trading did not start again: " + _esc(str(restart_error)[:200])
+        try:
+            await q.edit_message_text(text[:4000], parse_mode="HTML")
+        except Exception:  # noqa: BLE001
+            try:
+                await q.edit_message_text(text[:3500])
+            except Exception:
+                pass
+
+    async def _on_permission_callback(self, update, context) -> None:
+        q = update.callback_query
+        if not self._access_allowed(update):
+            await q.answer("Not authorized", show_alert=True)
+            return
+        await q.answer()
+        parts = str(q.data or "").split(":")
+        approved = parts[1] == "yes" if len(parts) == 3 and parts[1] in ("yes", "no") else None
+        try:
+            aid = int(parts[2])
+        except (IndexError, ValueError):
+            aid = 0
+        if approved is None or aid <= 0:
+            await q.edit_message_text("⚠️ Bad approval button.")
+            return
+        uid = update.effective_user.id
+        brain = Brain.for_store(self._store)
+        restart_error = ""
+        try:
+            if approved:
+                res, restart_error = await self._manager.apply_settings_change(
+                    uid, lambda: brain.resolve_approval(uid, aid, True, store=self._store))
+            else:
+                res = await asyncio.to_thread(lambda: brain.resolve_approval(uid, aid, False, store=self._store))
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).exception("Approval callback failed")
+            await q.edit_message_text("⚠️ Could not handle approval: " + str(exc)[:200])
+            return
+        if not isinstance(res, dict) or not res.get("ok"):
+            err = res.get("error") if isinstance(res, dict) else "Request not found."
+            await q.edit_message_text("⚠️ " + str(err)[:300])
+            return
+        title = str(res.get("title") or "Approval")
+        summary = str(res.get("summary") or "")
+        head = "✅" if res.get("approved") else "❌"
+        verb = "Allowed" if res.get("approved") else "Denied"
+        text = f"{head} <b>{verb}: {_esc(title)}</b>\n{_esc(summary[:2000])}"
+        if res.get("halted"):
+            try:
+                if self._manager.status(uid).running:
+                    await self._manager.stop(uid)
+                text += "\n⏹ Trading stopped: loss budget reached."
+            except Exception:  # noqa: BLE001
+                pass
+        if res.get("change_id"):
+            text += f"\nChange #{res['change_id']} saved. Revert it with /revert {res['change_id']} or the Revert button in the change note."
+        if restart_error:
+            text += "\n⚠️ Trading did not start again: " + _esc(str(restart_error)[:200])
+        try:
+            await q.edit_message_text(text[:4000], parse_mode="HTML")
+        except Exception:  # noqa: BLE001
+            try:
+                await q.edit_message_text((text[:3500] + ("\nTrading did not start again." if restart_error else "")))
+            except Exception:
                 pass
 
     async def _propose_fix_ui(self, update, context, instruction: str) -> None:
@@ -2569,7 +2933,7 @@ class TelegramTradingBot:
             try:
                 if await asyncio.to_thread(brain.daily_review_due, uid):
                     result, restart_error = await self._manager.apply_settings_change(
-                        uid, lambda u=uid: brain.daily_review(u))
+                        uid, lambda u=uid: brain.daily_review(u, auto=True))
                     if restart_error:
                         log.warning(
                             "Daily review applied, but trading did not start again: %s", restart_error)
@@ -2580,8 +2944,8 @@ class TelegramTradingBot:
                     continue
                 world = await asyncio.to_thread(youpick.world_risk)
                 plan, restart_error = await self._manager.apply_settings_change(
-                    uid, lambda u=uid, w=world: youpick.run_daily_update(self._store, brain, u, world=w))
-                if plan and plan.get("halted"):
+                    uid, lambda u=uid, w=world: youpick.run_daily_update(self._store, brain, u, world=w, auto=True))
+                if plan and plan.get("halted") and not plan.get("pending_approval"):
                     try:
                         if self._manager.status(uid).running:
                             await self._manager.stop(uid)
@@ -2633,9 +2997,10 @@ class TelegramTradingBot:
                 logging.getLogger(__name__).info("Timed self-stop set for %.0fs", seconds)
         self._resume_task = asyncio.create_task(self._resume_after_restart())
         self._daily_reset_task = asyncio.create_task(self._daily_reset_loop(app))
+        self._approval_task = asyncio.create_task(self._approval_loop(app))
 
     async def _on_post_shutdown(self, app) -> None:
-        for attr in ("_resume_task", "_daily_reset_task"):
+        for attr in ("_resume_task", "_daily_reset_task", "_approval_task"):
             task = getattr(self, attr, None)
             if task is not None and not task.done():
                 task.cancel()
@@ -3884,6 +4249,10 @@ class TelegramTradingBot:
             "🕹 <b>Control</b>\n"
             "/run  ·  /stop  ·  /dashboard  ·  /status  ·  /showconfig  ·  /menu  ·  /link\n"
             "<code>/redeploy</code> - save state, stop cleanly and start the latest GitHub version (GitHub Actions, or a host with REDEPLOY_HOOK_URL)\n"
+            "<code>/permission on|off|status</code> - deep changes. OFF by default: I ask you with a reason before disabling a setup or changing daily/You pick plans. ON: I can do it by myself.\n"
+            "Say <i>you got permission</i> to turn it ON, or <i>ask me first</i> / <i>permission off</i> to turn it OFF.\n"
+            "<code>/changes</code> - list recent bot changes: disabled setups and rule changes, with reasons.\n"
+            "<code>/revert [number]</code> - undo a change (or /revert for the newest active one). Each change note also has a Revert button.\n"
             "<code>/pnl [today|week|month|all]</code> - broker P&amp;L (also <code>/week</code> <code>/month</code> <code>/all</code>)\n\n"
             "💡 <b>Tips</b>\n"
             "• TradeLocker says 'instrument not found'? Run <code>/listsymbols btc</code>, "

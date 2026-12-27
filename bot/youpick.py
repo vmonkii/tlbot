@@ -1066,11 +1066,20 @@ def apply_update(store: Any, brain: Any, user_id: int, plan: dict[str, Any],
     """Write the plan into AllOut settings, the strategy risk fields and youpick."""
     settings = brain.settings(user_id) or {}
     yp = dict(settings.get("youpick") or {})
+    old_allout = json.loads(json.dumps(settings.get("allout") or {}))
+    old_yp = json.loads(json.dumps(yp))
     if config is None and store is not None:
         try:
             config = store.get_user_config(user_id)
         except Exception:  # noqa: BLE001
             config = None
+    strat_fields = ("risk_mode", "risk_value", "min_risk_percent", "max_risk_percent",
+                    "daily_loss_mode", "daily_loss_value", "daily_target_mode", "daily_target_value",
+                    "max_trades_per_day", "max_trades_per_session")
+    strat_before: dict[str, Any] = {}
+    if config is not None:
+        for field in strat_fields:
+            strat_before[field] = getattr(config.strategy, field, None)
     allout_patch = {
         "on": True,
         "scope": "all",
@@ -1121,11 +1130,32 @@ def apply_update(store: Any, brain: Any, user_id: int, plan: dict[str, Any],
             store.save_user_config(user_id, config)
         except Exception:  # noqa: BLE001 - settings still apply without the config row
             pass
+    change_id = None
+    if hasattr(brain, "record_change"):
+        try:
+            changes = list(plan.get("changes") or [])
+            summary = "; ".join(changes[:8]) or (
+                f"Risk {plan.get('risk_pct')}% · {len(plan.get('setups') or [])} setups · "
+                f"{len(plan.get('symbols') or [])} markets · {plan.get('trades_per_day')} trades/day"
+            )
+            change_id = brain.record_change(
+                user_id, "youpick_update", "You pick update", summary[:900],
+                key=str(plan.get("day") or ""),
+                before={"allout": old_allout, "youpick": old_yp, "strategy": strat_before},
+                after={"risk_pct": plan.get("risk_pct"), "setups": list(plan.get("setups") or []),
+                       "symbols": list(plan.get("symbols") or []),
+                       "timeframes": list(plan.get("timeframes") or []),
+                       "halted": bool(plan.get("halted"))},
+            )
+        except Exception:  # noqa: BLE001 - the change log must not stop the update
+            change_id = None
     try:
         brain.log_decision(user_id, "youpick", str(plan.get("report") or "")[:900])
         brain._cache.clear()
     except Exception:  # noqa: BLE001
         pass
+    if change_id:
+        yp_new = {**yp_new, "change_id": int(change_id)}
     return yp_new
 
 
@@ -1143,8 +1173,14 @@ def run_profile_update(store: Any, brain: Any, user_id: int, answers: dict[str, 
 
 def run_daily_update(store: Any, brain: Any, user_id: int, *,
                       world: dict[str, Any] | None = None,
-                      now: float | None = None) -> dict[str, Any]:
-    """Daily auto-update: study the news and results, then re-fit the settings."""
+                      now: float | None = None,
+                      auto: bool = False) -> dict[str, Any]:
+    """Daily update: study the news and results, then re-fit the settings.
+
+    With auto=True (the background daily tick) and deep permission off, a plan
+    with real changes is only proposed to the owner with a reason. Manual runs
+    and deep-permission-on runs apply the plan right away.
+    """
     config = None
     if store is not None:
         try:
@@ -1152,6 +1188,28 @@ def run_daily_update(store: Any, brain: Any, user_id: int, *,
         except Exception:  # noqa: BLE001
             config = None
     plan = build_update(brain, user_id, config, world=world, now=now)
+    changes = list(plan.get("changes") or [])
+    deep = bool(changes) or bool(plan.get("halted"))
+    if auto and deep and not brain.deep_permission(user_id):
+        day = str(plan.get("day") or day_key(now))
+        yp = dict((brain.settings(user_id) or {}).get("youpick") or {})
+        ask_report = (f"You pick update for {day} is waiting for your approval.\n"
+                      + "\n".join(changes[:8] or ["Loss budget reached: trading would halt."]))
+        yp["last_day"] = day
+        yp["last_report"] = ask_report
+        brain.update_settings(user_id, {"youpick": yp})
+        why = ("You pick daily update would change: " + "; ".join(changes[:6])
+               + (f" (+{len(changes) - 6} more)" if len(changes) > 6 else ""))
+        if plan.get("halted"):
+            why += " Trading will be halted (loss budget reached)."
+        brain.request_approval(
+            user_id, "youpick_update", f"daily:{day}", why,
+            title="Apply the You pick daily update?",
+            payload={"plan": plan, "summary": why, "day": day, "changes": changes[:12]},
+            signature=f"youpick:{day}:{len(changes)}:{bool(plan.get('halted'))}",
+        )
+        plan["pending_approval"] = True
+        return plan
     apply_update(store, brain, user_id, plan, config=config)
     return plan
 

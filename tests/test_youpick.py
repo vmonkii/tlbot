@@ -437,7 +437,7 @@ class TestTelegramFlow(_Base):
         yp = self.brain.settings(111)["youpick"]
         yp["last_day"] = "2000-01-01"
         yp["halted"] = False
-        self.brain.update_settings(111, {"youpick": yp, "daily": {"on": False}})
+        self.brain.update_settings(111, {"youpick": yp, "daily": {"on": False}, "deep_permission": True})
         bot = self._bot()
         bot._manager.running = True
         with patch.object(youpick, "world_risk", return_value=CALM):
@@ -445,6 +445,27 @@ class TestTelegramFlow(_Base):
         self.assertEqual(bot._manager.events, ["off", "on"])
         self.assertEqual(bot._manager.stops, 1)
         self.assertTrue(self.brain.settings(111)["youpick"]["halted"])
+
+    def test_daily_tick_asks_before_stopping_bot_when_loss_budget_is_hit(self):
+        self.store.save_user_config(111, UserConfig())
+        youpick.run_profile_update(self.store, self.brain, 111, BALANCED, world=CALM,
+                                   now=time.time() - 16 * 3600)
+        self._trade("asia_range_sweep", net=-600.0, r=-3.0, closed_at=time.time() - 3600, uid=111)
+        youpick.set_auto(self.brain, 111, True)
+        yp = self.brain.settings(111)["youpick"]
+        yp["last_day"] = "2000-01-01"
+        yp["halted"] = False
+        self.brain.update_settings(111, {"youpick": yp, "daily": {"on": False}})
+        bot = self._bot()
+        bot._manager.running = True
+        with patch.object(youpick, "world_risk", return_value=CALM):
+            asyncio.run(TelegramTradingBot._daily_plan_tick(bot))
+        self.assertEqual(bot._manager.stops, 0)
+        self.assertFalse(self.brain.settings(111)["youpick"]["halted"])
+        pending = self.brain.pending_approvals(111)
+        self.assertEqual(len(pending), 1)
+        self.assertIn("You pick daily update would change", pending[0]["reason"])
+        self.assertIn("halted", pending[0]["reason"].lower())
 
     def test_commands_show_and_off(self):
         bot = self._bot()

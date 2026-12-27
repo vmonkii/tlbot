@@ -93,6 +93,18 @@ def test_live_validation_replays_real_modes_and_brain_uses_it(tmp_path, monkeypa
         "exp_r": -0.30, "recent_exp_r": -0.30, "status": "weak", "checked_at": now}
     lv._save(data)
 
+    # Deep permission is OFF by default: ask first with a reason, do not block yet.
+    blocked, why = brain.validation_block(7, "BTCUSD", "orb_retest_5m", 300)
+    assert blocked is False
+    pending = brain.pending_approvals(7)
+    assert any(a["kind"] == "disable_validation" and "Live backtest failed" in a["reason"] for a in pending), pending
+    score, mult, reason = brain.paper_rank(7, "BTCUSD", "orb_retest_5m", 300, 12, True, quality=0.8, side=1)
+    assert score is not None and "live backtest:" not in reason
+    # Owner taps Allow -> the setup is disabled with the backtest reason.
+    req = next(a for a in pending if a["kind"] == "disable_validation"
+               and a["key"] == "BTCUSD|orb_retest_5m|300")
+    res = brain.resolve_approval(7, req["id"], True)
+    assert res["ok"] and res["approved"]
     blocked, why = brain.validation_block(7, "BTCUSD", "orb_retest_5m", 300)
     assert blocked is True and why.startswith("live backtest:")
     score, mult, reason = brain.paper_rank(7, "BTCUSD", "orb_retest_5m", 300, 12, True, quality=0.8, side=1)

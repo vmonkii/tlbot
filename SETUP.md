@@ -130,6 +130,13 @@ the bot cleanly after 5h40m, uploads state to MongoDB, and queues the next run. 
    On Render, Railway, Fly or another host, set `REDEPLOY_HOOK_URL` to that host's
    deploy hook; `/redeploy` calls it and stops the old copy.
 
+6. Deep changes (disabling a setup after backtest or real trades, daily plan
+   changes, You pick updates) ask you in Telegram with a reason and Allow/Deny
+   buttons by default. Send `/permission on` or say "you got permission" to let
+   the bot do them by itself. Send `/permission off` or say "ask me first" to
+   make it ask again. `/changes` lists what changed and why; `/revert` (or the
+   Revert button on each change note) undoes it.
+
 To stop the cloud bot: cancel the running workflow and disable the workflow (or
 delete your secrets). To pause without deleting data, disable the workflow; your
 state stays in your MongoDB.
@@ -180,6 +187,7 @@ can restore your data.
 | `MONGODB_URI` | Cloud only | Your own Atlas link. Required on GitHub Actions. |
 | `MONGODB_DB` / `MONGODB_COLLECTION` | Optional | Override the database/collection names (default `tlbot` / `bot_files`). |
 | `MAINFRAME_PASSWORD` | Optional | Web dashboard login. Set a strong password before exposing the host. |
+| `PUBLIC_URL` | For web Mainframe | Public HTTPS address of the bot's web server. Render web services get `RENDER_EXTERNAL_URL` automatically. GitHub Actions has no public web address. |
 | `GITHUB_REPO` | For code push | `your-name/your-repo`. In Actions it is set to your repo automatically. There is no default; it must be your own repo. |
 | `GITHUB_TOKEN` / `TLBOT_GITHUB_TOKEN` | Optional | Your own token for your own repo. Local uses `GITHUB_TOKEN`; the Actions workflow reads the secret `TLBOT_GITHUB_TOKEN`. |
 | `REDEPLOY_HOOK_URL` | Optional | Deploy hook for `/redeploy` on Render/Railway/Fly and other hosts (Render: Settings → Deploy Hook). GitHub Actions needs no hook. |
@@ -194,6 +202,12 @@ leaks, rotate it in the provider's dashboard.
 ---
 
 ## 7. First start in Telegram
+
+To open the **Web Mainframe**, the bot must run on a host with a public HTTPS
+address (for example a Render web service, or your own server behind a tunnel).
+Set `MAINFRAME_PASSWORD`, then send `/web` in Telegram. The bot needs `PUBLIC_URL`
+set to that HTTPS address when the host does not provide it. GitHub Actions has
+no public web address, so `/web` there asks for `PUBLIC_URL`.
 
 1. Send `/start` to your bot.
 2. Read the **risk disclosure** and tap **I understand — show setup**.

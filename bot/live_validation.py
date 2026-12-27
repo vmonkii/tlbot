@@ -125,6 +125,18 @@ def lookup(user_id: Any, symbol: str, mode: str, tf: int) -> dict[str, Any] | No
     return None
 
 
+def cells_for_user(user_id: Any) -> list[dict[str, Any]]:
+    """All stored background replay cells for one user (safe, never raises)."""
+    try:
+        if user_id is None:
+            return []
+        data = _load()
+        cells = ((data.get("users") or {}).get(str(int(user_id))) or {}).get("cells") or {}
+        return [dict(c) for c in cells.values() if isinstance(c, dict)]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def summary(user_id: Any) -> dict[str, Any]:
     """Compact counts for the Mainframe brain/refinement panel."""
     out: dict[str, Any] = {"available": False, "cells": 0, "failed": [], "weak": [],
@@ -660,6 +672,14 @@ def run_once(user_id: int | None = None, *, store: Any = None, fetch_fn: Callabl
                 _save(data)
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"save: {type(exc).__name__}")
+            else:
+                try:
+                    from bot.brain import Brain
+                    brain = Brain.for_store(store)
+                    for uid in uids:
+                        brain.reconcile_validation_approvals(uid)
+                except Exception:  # noqa: BLE001 - approval requests must never stop validation
+                    pass
         _last_cycle.update({"ts": now_ts, "ran": [{k: v for k, v in r.items() if k != "results"} for r in ran]})
     return {"ok": bool(ran), "ran": ran, "errors": errors, "ts": now_ts}
 
