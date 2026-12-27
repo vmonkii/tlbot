@@ -5,13 +5,19 @@ Besides the raw broker state it rebuilds the TradeLocker app's
   * entry + exit fills are paired per position (partial closes net out),
   * P&L is priced in USD (USD quote direct, JPY quote converted at the exit rate;
     crosses in other quote currencies are counted as unpriced, never guessed),
-  * the day rolls over at 3:00 PM MST (22:00 UTC), the same time as the broker,
-  * the broker's own today figures (gross, fees, net) are shown when present;
-    rebuilt rows for the same day window are the fallback.
+  * the day rolls over at 5:00 PM New York (the app's Today reset),
+  * rebuilt rows are the headline gross P&L, count and lots for today,
+  * open P&L comes from the open positions' unrealizedPl when available
+    (app header floating P&L), with account-state fields as fallback,
+  * today fees use per-row broker commissions when present, else the broker
+    state's fee delta since the app-day reset (boundary sample), else the
+    state fee only when its day window matches the rebuilt rows.
 """
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
 import threading
 import time
@@ -68,6 +74,84 @@ def reset_clients() -> None:
         _SNAPSHOT_REFRESHING.clear()
         _SNAPSHOT_RETRY_AT.clear()
         _ORDERS_CACHE.clear()
+
+
+# ------------------------------------------------ app-day state baseline
+_BASELINE_FILE = "broker_day_baseline.json"
+_BASELINE_LOCK = threading.Lock()
+
+
+def _baseline_path() -> str:
+    storage = (os.getenv("STORAGE_PATH") or "./data/bot.db").strip() or "./data/bot.db"
+    path = os.path.abspath(storage)
+    base = os.path.dirname(path) if os.path.splitext(path)[1] else path
+    return os.path.join(base, _BASELINE_FILE)
+
+
+def _baseline_key(config: UserConfig) -> str:
+    creds = config.credentials if isinstance(config.credentials, dict) else {}
+    return "|".join(str(x or "") for x in (
+        creds.get("email"), creds.get("server"),
+        creds.get("selected_environment") or creds.get("environment"),
+        creds.get("selected_acc_num"), config.account_id,
+    ))
+
+
+def _load_baselines() -> dict[str, Any]:
+    try:
+        with open(_baseline_path(), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:  # noqa: BLE001 - missing or unreadable file is normal
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_baselines(data: dict[str, Any]) -> None:
+    path = _baseline_path()
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, sort_keys=True)
+        os.replace(tmp, path)
+    except Exception as exc:  # noqa: BLE001 - baseline is best effort
+        _log.info("Broker day baseline save skipped: %s", type(exc).__name__)
+
+
+def state_baseline(config: UserConfig, day: str | None = None) -> dict[str, Any] | None:
+    """Broker state totals sampled just after the current app-day reset, if any."""
+    wanted = day or trading_day.day_id()
+    with _BASELINE_LOCK:
+        rec = _load_baselines().get(_baseline_key(config))
+    if isinstance(rec, dict) and str(rec.get("day") or "") == wanted:
+        return rec
+    return None
+
+
+def capture_state_baseline(config: UserConfig, *, now: Any = None) -> dict[str, Any] | None:
+    """Sample broker state right after the 5 PM New York reset (exact app-day fees).
+
+    TradeLocker's account-state today fields follow the broker's own server day,
+    which can start before the app's Today window. Subtracting this boundary
+    sample from a later state read gives the app-day gross, fees and net.
+    """
+    ts = time.time() if now is None else trading_day._timestamp(now)
+    start = trading_day.day_start_ts(ts)
+    if ts - start > 20.0:  # only a sample taken at the rollover is a valid baseline
+        return None
+    _account, _rows, state, _info = _read(config, orders_ttl=_SNAPSHOT_ORDERS_TTL)
+    rec: dict[str, Any] = {"day": trading_day.day_id(ts), "sampled": ts}
+    for key in ("todayGross", "todayFees", "todayNet", "balance"):
+        value = _number(state, key)
+        if value is not None:
+            rec[key] = str(value)
+    with _BASELINE_LOCK:
+        data = _load_baselines()
+        data[_baseline_key(config)] = rec
+        _save_baselines(data)
+    with _GUARD:
+        _SNAPSHOT_CACHE.clear()
+    return rec
 
 
 def report_error_hint(exc: BaseException) -> str:
@@ -130,7 +214,7 @@ def _fmt_qty(value: Decimal | None) -> str:
 
 
 def day_start_ms(now: Any = None) -> int:
-    """Millisecond timestamp of the current broker day start (15:00 MST / 22:00 UTC)."""
+    """Millisecond timestamp of the current app-day start (5:00 PM New York)."""
     return trading_day.day_start_ms(now)
 
 
@@ -165,6 +249,7 @@ def _prepare_order(rec: dict[str, Any]) -> dict[str, Any] | None:
     if pos_raw is None:
         pos_raw = rec.get('position_id', rec.get('position'))
     oid = _number(rec, 'id', 'orderId', 'fillId')
+    fee = _number(rec, 'commission', 'fee', 'fees', 'orderCommission', 'brokerCommission', 'commissionAmount')
     return {
         'id': int(oid) if oid is not None else 0,
         'iid': str(iid) if iid is not None else '',
@@ -173,6 +258,7 @@ def _prepare_order(rec: dict[str, Any]) -> dict[str, Any] | None:
         'price': price,
         'ts': ts_i,
         'pos': str(pos_raw) if pos_raw is not None and str(pos_raw) != '' else '',
+        'fee': fee,
     }
 
 
@@ -249,6 +335,7 @@ def _rows_from_orders(client: Any, records: list[dict[str, Any]],
 
     prepped = [p for p in (_prepare_order(r) for r in records) if p]
     prepped.sort(key=lambda p: (p['ts'], p['id']))
+    fee_seen = any(p.get('fee') is not None for p in prepped)
 
     groups: dict[str, list[dict[str, Any]]] = {}
     loose: dict[str, list[dict[str, Any]]] = {}
@@ -282,14 +369,18 @@ def _rows_from_orders(client: Any, records: list[dict[str, Any]],
         pos_side = 0
         open_qty = Decimal(0)
         avg = Decimal(0)
+        open_fee = Decimal(0)
         for o in items:
             if pos_side == 0:
                 pos_side, open_qty, avg = o['side'], o['qty'], o['price']
+                open_fee = o.get('fee') or Decimal(0)
                 continue
             if o['side'] == pos_side:
                 new_qty = open_qty + o['qty']
                 avg = (avg * open_qty + o['price'] * o['qty']) / new_qty if new_qty > 0 else o['price']
                 open_qty = new_qty
+                if o.get('fee') is not None:
+                    open_fee += o['fee']
                 continue
             if open_qty <= 0:
                 continue
@@ -300,6 +391,10 @@ def _rows_from_orders(client: Any, records: list[dict[str, Any]],
                 pnl = _cents(gross_quote)
             elif quote == 'JPY' and o['price'] > 0:
                 pnl = _cents(gross_quote / o['price'])
+            open_share = open_fee * close_q / open_qty if open_qty > 0 else Decimal(0)
+            row_fee: Decimal | None = None
+            if fee_seen:
+                row_fee = open_share + (o.get('fee') or Decimal(0))
             rows.append({
                 'symbol': name,
                 'side': 'buy' if pos_side > 0 else 'sell',
@@ -310,10 +405,12 @@ def _rows_from_orders(client: Any, records: list[dict[str, Any]],
                 'unpriced': pnl is None,
                 'quote': quote,
                 'ts': o['ts'],
+                'fee': row_fee,
             })
             open_qty -= close_q
+            open_fee -= open_share
             if open_qty <= 0:
-                pos_side, open_qty, avg = 0, Decimal(0), Decimal(0)
+                pos_side, open_qty, avg, open_fee = 0, Decimal(0), Decimal(0), Decimal(0)
     return rows
 
 
@@ -403,7 +500,16 @@ def _read(config: UserConfig, *, zone: Any = None, include_fills: bool = False,
                 if attempt == 2:
                     raise
         rows, orders_error = _orders_for_read(client, key, names or {}, orders_ttl)
-    info = {'fills': fills, 'names': names or {}, 'orders_error': orders_error, 'zone': zone}
+        open_pnl: float | None = None
+        positions_count: int | None = None
+        try:
+            pnl_fn = getattr(client, 'open_positions_pnl', None)
+            if callable(pnl_fn):
+                open_pnl, positions_count = pnl_fn(account_id=config.account_id)
+        except Exception as exc:  # noqa: BLE001 - open P&L falls back to state
+            _log.info('Open position P&L read failed: %s', report_error_hint(exc))
+    info = {'fills': fills, 'names': names or {}, 'orders_error': orders_error, 'zone': zone,
+            'open_pnl': open_pnl, 'positions_count': positions_count}
     return account, rows, state, info
 
 
@@ -416,20 +522,23 @@ def closed_range_summary(rows: list[dict[str, Any]], start_ms: int, end_ms: int 
     gross = sum((r['pnl'] for r in picked if r.get('pnl') is not None), Decimal('0.00'))
     lots = sum((Decimal(r.get('qty') or 0) for r in picked), Decimal('0.00'))
     unpriced = sum(1 for r in picked if r.get('pnl') is None)
+    fee_rows = [r for r in picked if r.get('fee') is not None]
+    fee = _cents(sum((r['fee'] for r in fee_rows), Decimal('0.00'))) if picked and len(fee_rows) == len(picked) else None
     return {
         'count': len(picked),
         'gross': _cents(gross),
         'lots': lots,
         'unpriced': unpriced,
+        'fee': fee,
         'rows': picked,
     }
 
 
 def closed_summary(rows: list[dict[str, Any]], zone: Any = None) -> dict[str, Any]:
-    """Aggregate rebuilt rows for the current broker day (rolls at 15:00 MST).
+    """Aggregate rebuilt rows for the current app day (rolls at 5:00 PM New York).
 
-    `zone` is kept for callers that pass the display timezone; the broker day
-    boundary is always 22:00 UTC.
+    `zone` is kept for callers that pass the display timezone; the day boundary
+    is always 5:00 PM New York time.
     """
     start = day_start_ms()
     return closed_range_summary(rows, start, start + _DAY_MS)
@@ -462,8 +571,8 @@ def period_summary(rows: list[dict[str, Any]], period: str = 'today', now: Any =
         start_ms, end_ms = 0, None
     else:
         days = _PNL_PERIOD_DAYS.get(key, 1)
-        start_ms = trading_day.day_start_ms(now) - (days - 1) * _DAY_MS
-        end_ms = start_ms + days * _DAY_MS if key == 'today' else None
+        start_ms = int(round(trading_day.day_start_ts(now, days_back=days - 1) * 1000))
+        end_ms = int(round(trading_day.next_reset_ts(now) * 1000)) if key == 'today' else None
     summary = closed_range_summary(rows, start_ms, end_ms)
     summary.update({'period': key, 'start_ms': start_ms, 'end_ms': end_ms})
     return summary
@@ -474,29 +583,116 @@ def _day_label(ms: int) -> str:
     return f"{moment.strftime('%b')} {moment.day}, {moment.strftime('%H:%M')} MST"
 
 
+def _open_and_equity(state: dict[str, Any], info: dict[str, Any]) -> tuple[
+        Decimal | None, Decimal | None, Decimal | None, Decimal | None]:
+    """Balance, equity, free margin and open P&L as the app header shows them.
+
+    Open P&L prefers the sum of open-position unrealizedPl (live floating P&L);
+    account-state openNetPnL/projectedBalance are only the fallback.
+    """
+    balance = _number(state, 'balance', 'accountBalance', 'cashBalance')
+    state_equity = _number(state, 'projectedBalance', 'equity', 'accountEquity', 'netLiquidation', 'netLiq')
+    free_margin = _number(state, 'marginAvailable', 'availableMargin', 'freeMargin', 'availableFunds')
+    open_pnl = _dec(info.get('open_pnl'))
+    from_positions = open_pnl is not None
+    if open_pnl is None:
+        open_pnl = _number(state, 'openNetPnL')
+    if open_pnl is None and state_equity is not None and balance is not None:
+        open_pnl = state_equity - balance
+    if from_positions and balance is not None:
+        equity = _cents(balance + open_pnl)
+    elif state_equity is not None:
+        equity = state_equity
+    elif balance is not None and open_pnl is not None:
+        equity = _cents(balance + open_pnl)
+    else:
+        equity = None
+    return balance, equity, free_margin, open_pnl
+
+
+def _account_figures(config: UserConfig, state: dict[str, Any], info: dict[str, Any],
+                     summary: dict[str, Any] | None) -> dict[str, Any]:
+    """Today figures for the app window (5:00 PM New York reset).
+
+    Rebuilt closed rows are the app's Closed Positions view, so their gross P&L
+    wins over state `todayGross` (whose day window can start earlier). Fees use
+    per-row broker commissions when present, the boundary-sample state delta
+    second, and the state fee only when its window matches the rebuilt rows.
+    """
+    balance, equity, free_margin, open_pnl = _open_and_equity(state, info)
+    broker_gross = _number(state, 'todayGross')
+    broker_fees = _number(state, 'todayFees')
+    broker_net = _number(state, 'todayNet')
+    rebuilt = summary is not None
+    rebuilt_gross = summary['gross'] if rebuilt else None
+    rebuilt_fee = summary.get('fee') if rebuilt else None
+
+    base = state_baseline(config)
+    adj_gross: Decimal | None = None
+    adj_fee: Decimal | None = None
+    adj_net: Decimal | None = None
+    if base:
+        at_reset = _dec(base.get('todayGross'))
+        if broker_gross is not None and at_reset is not None:
+            adj_gross = broker_gross - at_reset
+        at_reset = _dec(base.get('todayFees'))
+        if broker_fees is not None and at_reset is not None:
+            adj_fee = broker_fees - at_reset
+        at_reset = _dec(base.get('todayNet'))
+        if broker_net is not None and at_reset is not None:
+            adj_net = broker_net - at_reset
+
+    if rebuilt_gross is not None:
+        today_gross = rebuilt_gross
+    elif adj_gross is not None:
+        today_gross = _cents(adj_gross)
+    else:
+        today_gross = broker_gross
+
+    today_fee: Decimal | None = None
+    fee_source = ''
+    if rebuilt and rebuilt_fee is not None:
+        today_fee = abs(_cents(rebuilt_fee))
+        fee_source = 'rows'
+    elif adj_fee is not None:
+        today_fee = abs(_cents(adj_fee))
+        fee_source = 'baseline'
+    elif rebuilt_gross is None:
+        if broker_fees is not None:
+            today_fee = abs(broker_fees)
+            fee_source = 'state'
+    elif broker_gross is not None and broker_fees is not None and abs(broker_gross - rebuilt_gross) <= _TOL:
+        today_fee = abs(broker_fees)
+        fee_source = 'state'
+
+    if today_gross is not None and today_fee is not None:
+        today_net = _cents(today_gross - today_fee)
+    elif not rebuilt:
+        if adj_net is not None:
+            today_net = _cents(adj_net)
+        else:
+            today_net = broker_net
+    else:
+        today_net = None
+    return {'balance': balance, 'equity': equity, 'free_margin': free_margin, 'open_pnl': open_pnl,
+            'today_gross': today_gross, 'today_fee': today_fee, 'today_net': today_net,
+            'fee_source': fee_source}
+
+
 def trade_locker_report(config: UserConfig, *, include_fills: bool = False, tz: Any = None) -> str:
     account, rows, state, info = _read(config, zone=tz, include_fills=include_fills)
     fetched = datetime.now(timezone.utc).strftime('%H:%M:%S UTC')
 
-    balance = _number(state, 'balance', 'accountBalance', 'cashBalance')
-    equity = _number(state, 'projectedBalance', 'equity', 'accountEquity', 'netLiquidation', 'netLiq')
-    open_pnl = _number(state, 'openNetPnL')
-    if open_pnl is None and equity is not None and balance is not None:
-        open_pnl = equity - balance
     count = _number(state, 'todayTradesCount')
     summary = None if info.get('orders_error') else closed_summary(rows, tz)
-    broker_gross = _number(state, 'todayGross')
-    broker_fees = _number(state, 'todayFees')
-    broker_net = _number(state, 'todayNet')
-    today_gross = broker_gross if broker_gross is not None else (summary['gross'] if summary else None)
-    today_fee = abs(broker_fees) if broker_fees is not None else None
-    today_net = broker_net
-    if today_net is None and today_gross is not None and today_fee is not None:
-        today_net = _cents(today_gross - today_fee)
+    fig = _account_figures(config, state, info, summary)
+    balance, equity, free_margin = fig['balance'], fig['equity'], fig['free_margin']
+    open_pnl = fig['open_pnl']
+    today_gross, today_fee, today_net = fig['today_gross'], fig['today_fee'], fig['today_net']
     lines = [f"🏦 TradeLocker · {account} · fetched {fetched}",
              f"Balance: {_money(balance)}",
              f"Equity: {_money(equity)}",
-             f"Free margin: {_money(_number(state, 'marginAvailable', 'availableMargin', 'freeMargin', 'availableFunds'))}",
+             f"Free margin: {_money(free_margin)}",
              f"Open net P&L: {_money(open_pnl)}",
              f"Today gross P&L: {_money(today_gross)}",
              f"Today fees: {_money(today_fee)}",
@@ -523,14 +719,13 @@ def trade_locker_report(config: UserConfig, *, include_fills: bool = False, tz: 
         lines.append(f"Total P&L: {_money(today_gross)}")
         if summary.get('unpriced'):
             lines.append(f"Unpriced (non-USD quote): {summary['unpriced']}")
-        if broker_gross is not None and abs(broker_gross - summary['gross']) > _TOL:
-            lines.append(f"Rebuilt rows P&L: {summary['gross']:.2f}")
         if today_fee is not None:
             lines.append(f"Fee: -{today_fee:.2f}")
             lines.append(f"Net after fees: {_money(today_net)}")
         else:
             lines.append('Fee: unavailable')
             lines.append('Net after fees: unavailable')
+            lines.append('Fee syncs at the next 5 PM New York reset.')
 
     if include_fills:
         lines += ['', 'Recent broker fills (current session; includes entries and exits):']
@@ -596,6 +791,8 @@ def snapshot_report(snap: dict[str, Any] | None) -> str | None:
             )
         if snap.get('unpriced'):
             lines.append(f"Unpriced (non-USD quote): {int(snap['unpriced'])}")
+    if snap.get('today_fees') is None and not snap.get('orders_error'):
+        lines.append('Fees sync at the next 5 PM New York reset.')
     lines.append(f"Day resets: {trading_day.RESET_TEXT}")
     return '\n'.join(lines)
 
@@ -624,11 +821,7 @@ def trade_locker_pnl_report(config: UserConfig, period: str = 'today', *, tz: An
     else:
         range_line = f"From: {_day_label(summary['start_ms'])} → now"
 
-    balance = _number(state, 'balance', 'accountBalance', 'cashBalance')
-    equity = _number(state, 'projectedBalance', 'equity', 'accountEquity', 'netLiquidation', 'netLiq')
-    open_pnl = _number(state, 'openNetPnL')
-    if open_pnl is None and equity is not None and balance is not None:
-        open_pnl = equity - balance
+    balance, equity, _free_margin, open_pnl = _open_and_equity(state, info)
 
     lines = [
         f"📊 Broker P&L · {title}",
@@ -682,20 +875,10 @@ def _snapshot_from_read(config: UserConfig, account: str, rows: list[dict[str, A
     """Build one broker-app snapshot from data returned by `_read`."""
     orders_error = info.get('orders_error')
     summary = closed_summary(rows, zone)
-    balance = _number(state, 'balance', 'accountBalance', 'cashBalance')
-    equity = _number(state, 'projectedBalance', 'equity', 'accountEquity', 'netLiquidation', 'netLiq')
-    free_margin = _number(state, 'marginAvailable', 'availableMargin', 'freeMargin', 'availableFunds')
-    open_pnl = _number(state, 'openNetPnL')
-    if open_pnl is None and equity is not None and balance is not None:
-        open_pnl = equity - balance
-    broker_gross = _number(state, 'todayGross')
-    broker_fees = _number(state, 'todayFees')
-    broker_net = _number(state, 'todayNet')
-    today_gross = broker_gross if broker_gross is not None else summary['gross']
-    today_fee = abs(broker_fees) if broker_fees is not None else None
-    today_net = broker_net
-    if today_net is None and today_gross is not None and today_fee is not None:
-        today_net = _cents(today_gross - today_fee)
+    fig = _account_figures(config, state, info, None if orders_error else summary)
+    balance, equity, free_margin = fig['balance'], fig['equity'], fig['free_margin']
+    open_pnl = fig['open_pnl']
+    today_gross, today_fee, today_net = fig['today_gross'], fig['today_fee'], fig['today_net']
     mode = ''
     try:
         creds = config.credentials if isinstance(config.credentials, dict) else {}
@@ -855,8 +1038,7 @@ def apply_snapshot(status: dict[str, Any], snap: dict[str, Any]) -> dict[str, An
     if snap.get('open_net_pnl') is not None:
         status['unrealized_pnl'] = snap['open_net_pnl']
     status['daily_realized_pnl'] = snap.get('today_net')
-    if snap.get('today_fees') is not None:
-        status['daily_fees'] = snap['today_fees']
+    status['daily_fees'] = snap.get('today_fees')
     if snap.get('today_gross') is not None:
         status['today_gross_pnl'] = snap['today_gross']
     if snap.get('all_time_gross') is not None:

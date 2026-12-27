@@ -37,10 +37,10 @@ from telegram.ext import (
 )
 
 from bot.account_report import (
-    account_snapshot, normalize_pnl_period, report_error_hint, snapshot_report, trade_locker_pnl_report,
-    trade_locker_report,
+    account_snapshot, capture_state_baseline, normalize_pnl_period, report_error_hint, snapshot_report,
+    trade_locker_pnl_report, trade_locker_report,
 )
-from bot.trading_day import RESET_TEXT, reset_label
+from bot.trading_day import RESET_TEXT, day_id, next_reset_ts, reset_label
 from bot.allout import LiveConfirmationRequired, resolve_execution
 from bot import blocks as _blocks
 from bot import youpick
@@ -3085,11 +3085,32 @@ class TelegramTradingBot:
             except Exception:
                 log.exception("You pick daily update failed")
 
+    async def _capture_report_baselines(self) -> None:
+        """Sample TradeLocker state right after the 5 PM New York app-day reset."""
+        try:
+            users = self._store.list_user_configs()
+        except Exception:
+            return
+        for uid, cfg in users:
+            try:
+                if cfg is None or normalize_broker_name(getattr(cfg, "broker", "")) != "tradelocker":
+                    continue
+                if not cfg.credentials or not cfg.account_id:
+                    continue
+                await asyncio.to_thread(capture_state_baseline, cfg)
+            except Exception:
+                logging.getLogger(__name__).info("Broker day baseline skipped for %s", uid)
+
     async def _daily_reset_loop(self, app) -> None:
         last_sent_day = ""
+        last_broker_day = ""
         while True:
             try:
                 await self._daily_plan_tick()
+                today = day_id()
+                if today != last_broker_day:
+                    last_broker_day = today
+                    await self._capture_report_baselines()
                 now_utc = datetime.now(timezone.utc)
                 day_key = now_utc.strftime("%Y-%m-%d")
                 if now_utc.hour == 22 and now_utc.minute == 5 and last_sent_day != day_key:
@@ -3101,7 +3122,11 @@ class TelegramTradingBot:
                         await app.bot.send_message(chat_id=int(chat_id), text=review, parse_mode="Markdown")
             except Exception:
                 pass
-            await asyncio.sleep(30)
+            try:
+                until_reset = next_reset_ts() - time.time()
+            except Exception:
+                until_reset = 3600.0
+            await asyncio.sleep(2 if 0 < until_reset <= 45 else 30)
 
     async def _resume_after_restart(self) -> None:
         """Put auto trading back on the same account after a restart."""

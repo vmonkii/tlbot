@@ -164,7 +164,7 @@ def _broker_facts(snap: dict[str, Any]) -> str:
         "BROKER ACCOUNT — TradeLocker app view (authoritative; trust these over the bot's paper ledger):",
         f"Account {acct}{suffix}",
         f"Balance {_money(snap.get('balance'))} · equity {_money(snap.get('equity'))} · open net P&L {_money(snap.get('open_net_pnl'))}",
-        f"Today (broker day resets 3:00 PM MST): net {_money(snap.get('today_net'))} · gross {_money(snap.get('today_gross'))} · "
+        f"Today (app day: resets 5:00 PM New York): net {_money(snap.get('today_net'))} · gross {_money(snap.get('today_gross'))} · "
         f"fees {_money(snap.get('today_fees'))} · closed positions {count if count is not None else 'n/a'} · "
         f"wins/losses {wins if wins is not None else 'n/a'}/{losses if losses is not None else 'n/a'}",
     ]
@@ -174,7 +174,7 @@ def _broker_facts(snap: dict[str, Any]) -> str:
         lines.append(f"Last 7 broker days: {_money(snap.get('week_gross'))} before fees over {snap.get('week_count')} positions")
     if snap.get('month_gross') is not None:
         lines.append(f"Last 30 broker days: {_money(snap.get('month_gross'))} before fees over {snap.get('month_count')} positions")
-    lines.append("Broker history P&L is before fees; only today's fees and net come from the broker state. "
+    lines.append("Broker history P&L is before fees; today's fees and net come from the broker state or broker order commissions. "
                  "Use these broker numbers, not the bot paper ledger, for any P&L, trade-count or fee answer.")
     return "\n".join(lines)
 

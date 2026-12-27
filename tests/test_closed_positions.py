@@ -18,8 +18,10 @@ INSTRUMENTS = {  # id: (name, lotSize, quote)
 class StubSDK:
     account_id, acc_num = 100, 1
 
-    def __init__(self, orders, state):
+    def __init__(self, orders, state, positions=None):
         self.orders, self.state = orders, state
+        if positions is not None:
+            self.get_all_positions = lambda: list(positions)
 
     def get_all_accounts(self):
         return [{'id': 200, 'accNum': 2}]
@@ -57,16 +59,17 @@ class Book:
             self.orders.append({'id': oid, 'tradableInstrumentId': inst, 'side': s, 'filledQty': qty, 'avgPrice': px,
                                 'positionId': self.n, 'lastModified': when, 'createdDate': when, 'status': 'Filled'})
 
-    def client(self, **state):
+    def client(self, positions=None, **state):
         base = {'balance': '474.32', 'availableFunds': '474.32'}
         client = object.__new__(TradeLockerBrokerClient)
-        client._tl = StubSDK(self.orders, {**base, **state})
+        client._tl = StubSDK(self.orders, {**base, **state}, positions=positions)
         client._account_acc_num, client._report_environment = {}, 'demo'
         return client
 
 
 @pytest.fixture(autouse=True)
-def _fresh():
+def _fresh(tmp_path, monkeypatch):
+    monkeypatch.setenv('STORAGE_PATH', str(tmp_path / 'bot.db'))
     account_report.reset_clients()
     yield
     account_report.reset_clients()
@@ -76,8 +79,9 @@ def cfg():
     return SimpleNamespace(credentials={'environment': 'demo'}, account_id='200', broker='tradelocker')
 
 
-def run(monkeypatch, book, **state):
-    monkeypatch.setattr(account_report, 'create_broker_client', lambda *_: book.client(**state))
+def run(monkeypatch, book, positions=None, **state):
+    monkeypatch.setattr(account_report, 'create_broker_client',
+                        lambda *_: book.client(positions=positions, **state))
     return account_report.trade_locker_report(cfg(), include_fills=True, tz=ZONE)
 
 
@@ -137,18 +141,20 @@ def test_fee_is_exact_when_broker_session_equals_app_day(monkeypatch):
     assert 'Fee: -1.25' in text and 'Net after fees: -4.27' in text and '~' not in text
 
 
-def test_broker_today_figures_win_when_rebuilt_rows_differ(monkeypatch):
-    # The broker's own day figures are the headline, even if rebuilt rows drift.
+def test_rebuilt_rows_win_when_broker_state_window_differs(monkeypatch):
+    # State todayGross can follow the broker's own earlier day window; rebuilt rows match the app.
     text = run(monkeypatch, screenshot_book(), todayGross='1.50', todayFees='0.60', todayNet='0.90', todayTradesCount=6)
-    assert 'Today gross P&L: 1.50' in text and 'Today fees: 0.60' in text and 'Today net P&L: 0.90' in text
-    assert 'Total P&L: 1.50' in text and 'Rebuilt rows P&L: -3.02' in text
-    assert 'Fee: -0.60' in text and 'Net after fees: 0.90' in text
+    assert 'Today gross P&L: -3.02' in text and 'Total P&L: -3.02' in text
+    assert 'Today fees: unavailable' in text and 'Today net P&L: unavailable' in text
+    assert 'Fee: unavailable' in text and 'Net after fees: unavailable' in text
+    assert '5 PM New York reset' in text
 
 
-def test_broker_figures_are_used_without_inventing_anything(monkeypatch):
+def test_mismatched_state_fees_are_not_shown_as_today(monkeypatch):
     text = run(monkeypatch, screenshot_book(), todayGross='-999.00', todayFees='5.00', todayNet='-1004.00', todayTradesCount=3)
-    assert 'Total P&L: -999.00' in text and 'Rebuilt rows P&L: -3.02' in text
-    assert 'Fee: -5.00' in text and 'Net after fees: -1,004.00' in text
+    assert 'Total P&L: -3.02' in text
+    assert 'Today fees: unavailable' in text and 'Today net P&L: unavailable' in text
+    assert 'Fee: -5.00' not in text and 'Today fees: 5.00' not in text
 
 
 def test_broker_day_resets_at_3pm_mst(monkeypatch):
@@ -257,6 +263,80 @@ def test_overlay_status_pushes_broker_figures_to_mainframe(monkeypatch):
     assert status['daily_fees'] == pytest.approx(0.50)
     assert status['total_pnl'] == pytest.approx(-3.02)
     assert status['trade_count'] == 6
+
+
+def live_sync_book():
+    """11 losses, 0.29 lots, -31.70 gross: the app screenshot at 23:04 UTC."""
+    b = Book()
+    for minute in range(1, 7):      # 6 x 0.02 BTCUSD, -0.05 each
+        b.trade(2, 'buy', 0.02, 50000.0, 49997.5, minute)
+    for minute in range(7, 12):     # 5 x 0.034 BTCUSD, -6.28 each
+        b.trade(2, 'buy', 0.034, 50000.0, 49815.3, minute)
+    return b
+
+
+def test_telegram_figures_match_the_trade_locker_app_screenshot(monkeypatch):
+    b = live_sync_book()
+    positions = [
+        {'tradableInstrumentId': 1, 'qty': '0.14', 'unrealizedPl': '-1.14'},
+        {'tradableInstrumentId': 5, 'qty': '0.01', 'unrealizedPl': '-0.37'},
+    ]
+    state = dict(balance='156.72', availableFunds='64.47', projectedBalance='156.33',
+                 openNetPnL='-8.60', todayGross='-26.99', todayFees='2.71', todayNet='-29.70',
+                 todayTradesCount=12)
+    text = run(monkeypatch, b, positions=positions, **state)
+    # App header and Closed Positions -> Today: 156.72 balance, -1.51 floating, 155.21 equity,
+    # 11 closed positions, 0.29 lots, -31.70 total P&L.
+    assert 'Balance: 156.72' in text and 'Equity: 155.21' in text and 'Open net P&L: -1.51' in text
+    assert 'Today gross P&L: -31.70' in text and 'Total P&L: -31.70' in text
+    assert 'Closed positions: 11' in text and 'Amount: 0.29 lots' in text
+    snap = account_report.account_snapshot(cfg(), ttl=0)
+    assert snap['equity'] == pytest.approx(155.21) and snap['open_net_pnl'] == pytest.approx(-1.51)
+    assert snap['today_gross'] == pytest.approx(-31.70) and snap['today_count'] == 11
+    assert snap['today_wins'] == 0 and snap['today_losses'] == 11
+    assert snap['today_fees'] is None and snap['today_net'] is None
+
+
+def test_baseline_delta_gives_exact_app_day_fees_and_net(monkeypatch):
+    b = live_sync_book()
+    client = b.client(positions=[{'unrealizedPl': '-1.51'}], balance='156.72',
+                      availableFunds='64.47', projectedBalance='156.33', openNetPnL='-8.60')
+    monkeypatch.setattr(account_report, 'create_broker_client', lambda *_: client)
+    # At the 5 PM New York reset the state held totals from before the app day began.
+    client._tl.state.update(todayGross='4.71', todayFees='1.16', todayNet='3.55')
+    rec = account_report.capture_state_baseline(cfg(), now=account_report.trading_day.day_start_ts() + 2)
+    assert rec and rec['day'] == account_report.trading_day.day_id()
+    # Later the same app day, the state totals grew by the app-day amounts.
+    client._tl.state.update(todayGross='-26.99', todayFees='2.71', todayNet='-29.70')
+    text = account_report.trade_locker_report(cfg(), tz=ZONE)
+    assert 'Today gross P&L: -31.70' in text
+    assert 'Today fees: 1.55' in text and 'Today net P&L: -33.25' in text
+    assert 'Fee: -1.55' in text and 'Net after fees: -33.25' in text
+    snap = account_report.account_snapshot(cfg(), ttl=0)
+    assert snap['today_fees'] == pytest.approx(1.55) and snap['today_net'] == pytest.approx(-33.25)
+
+
+def test_row_commission_fields_feed_today_fees(monkeypatch):
+    b = screenshot_book()
+    for order in b.orders:
+        if order['id'] % 10 == 1:  # closing orders carry the broker commission
+            order['commission'] = '-0.25'
+    text = run(monkeypatch, b, todayGross='-999.00', todayFees='9.99', todayNet='-1008.99')
+    assert 'Today gross P&L: -3.02' in text and 'Today fees: 1.50' in text
+    assert 'Today net P&L: -4.52' in text and 'Net after fees: -4.52' in text
+
+
+def test_broker_day_resets_at_5pm_new_york_year_round():
+    summer_before = datetime(2026, 7, 1, 20, 59, tzinfo=timezone.utc)
+    summer_at = datetime(2026, 7, 1, 21, 0, tzinfo=timezone.utc)      # 5 PM EDT
+    summer_prev = datetime(2026, 6, 30, 21, 0, tzinfo=timezone.utc)
+    assert account_report.day_start_ms(summer_before) == int(summer_prev.timestamp() * 1000)
+    assert account_report.day_start_ms(summer_at) == int(summer_at.timestamp() * 1000)
+    winter_at = datetime(2026, 12, 19, 22, 0, tzinfo=timezone.utc)    # 5 PM EST
+    assert account_report.day_start_ms(winter_at) == int(winter_at.timestamp() * 1000)
+    now = datetime(2026, 7, 1, 22, 0, tzinfo=timezone.utc)
+    assert account_report.trading_day.day_start_ts(now, days_back=6) == int(
+        datetime(2026, 6, 25, 21, 0, tzinfo=timezone.utc).timestamp())
 
 
 def test_recent_closed_positions_returns_the_real_exit_and_pnl():

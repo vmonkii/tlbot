@@ -2152,6 +2152,38 @@ class TradeLockerBrokerClient:
             })
         return positions
 
+    def open_positions_pnl(self, *, account_id: str | None = None) -> tuple[float | None, int | None]:
+        """App-style floating P&L: sum of unrealizedPl over the open position rows.
+
+        Returns (None, None) when the SDK cannot list positions and (None, count)
+        when the rows carry no P&L field. The TradeLocker app header floating P&L
+        matches this sum; account-state openNetPnL can lag behind the app.
+        """
+        records = self._open_position_records(account_id)
+        if records is None:
+            return None, None
+        total = 0.0
+        count = 0
+        missing = False
+        for row in records:
+            if not isinstance(row, dict):
+                continue
+            qty = _first_float(row, ("qty", "quantity", "positionQty", "volume"))
+            if qty is not None and qty <= 0:
+                continue
+            count += 1
+            value = _first_float(row, (
+                "unrealizedPl", "unrealizedPL", "unrealizedPnl", "unrealizedPnL",
+                "unrealized_pnl", "openPnL", "pnl", "profitLoss", "unrealizedProfit",
+            ))
+            if value is None:
+                missing = True
+                continue
+            total += value
+        if missing:
+            return None, count
+        return round(total, 2), count
+
     def list_open_positions(self, *, account_id: str | None = None) -> list[dict[str, Any]]:
         """Every open position on the active account, with its broker symbol name."""
         records = self._open_position_records(account_id)
