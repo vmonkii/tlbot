@@ -1,0 +1,116 @@
+# Free 24/7 runtime on GitHub Actions (public repo = free standard runners).
+# Use YOUR OWN fork/copy and add your own repository secrets (see SETUP.md):
+#   TELEGRAM_BOT_TOKEN, CREDENTIAL_ENCRYPTION_KEY, TELEGRAM_CHAT_ID, MONGODB_URI
+#   optional: ALLOWED_USER_IDS, MAINFRAME_PASSWORD, AI/search keys, TLBOT_GITHUB_TOKEN
+#
+# GitHub caps each hosted job at 6 hours, so the supervisor stops the bot after
+# 5h40m, backs up state to MongoDB, and this workflow queues the next run.
+# A 6-hour schedule is only a fallback if a chain run ever fails.
+# The runner has no disk between runs, so MONGODB_URI is required here.
+name: Live bot
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_seconds:
+        description: "Test only: limit this run to N seconds (blank = normal long run)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "17 */6 * * *"
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: tlbot-live
+  cancel-in-progress: false
+
+jobs:
+  live-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      TZ: UTC
+    steps:
+      - name: Check out bot
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Check your own cloud backup secret
+        env:
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+        run: |
+          if [ -z "$MONGODB_URI" ]; then
+            echo "::error::MONGODB_URI secret is missing. GitHub Actions runners keep no disk between runs, so the bot cannot save your settings, trades or Nova memory without it. Add your own MongoDB Atlas link as the MONGODB_URI secret (see SETUP.md section 5)."
+            exit 1
+          fi
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-vest.txt
+
+      - name: Set up Node for Freebuff command
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Freebuff CLI (optional)
+        run: |
+          npm install -g freebuff --no-audit --no-fund || echo "WARNING: Freebuff CLI install failed; /freebuff disabled"
+
+      - name: Cache Playwright Chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('requirements-vest.txt') }}
+
+      - name: Install Playwright Chromium (optional)
+        run: |
+          python -m playwright install chromium || echo "WARNING: Chromium install failed; Vest browser mode disabled"
+
+      - name: Run bot until handoff time
+        env:
+          BOT_RUN_SECONDS: ${{ github.event.inputs.run_seconds }}
+          STORAGE_PATH: ./data/bot.db
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          CREDENTIAL_ENCRYPTION_KEY: ${{ secrets.CREDENTIAL_ENCRYPTION_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
+          MAINFRAME_PASSWORD: ${{ secrets.MAINFRAME_PASSWORD }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          CLOUDFARE_ACCOUNT_ID: ${{ secrets.CLOUDFARE_ACCOUNT_ID }}
+          CLOUDFARE_API_TOKEN: ${{ secrets.CLOUDFARE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.TLBOT_GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: python -u scripts/actions_supervisor.py
+
+      - name: Queue next run
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsS --retry 5 --retry-delay 5 -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/live-bot.yml/dispatches" \
+            -d '{"ref":"main"}'
