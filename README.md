@@ -131,6 +131,7 @@ Open your bot in Telegram and use these commands:
 | `/dashboard`              | Dashboard view                                                   |
 | `/showconfig`             | Show saved config                                                |
 | `/clearcreds`             | Wipe stored credentials                                          |
+| `/redeploy`               | Save state, stop cleanly and start the latest GitHub version     |
 
 > Before `/run` works you must have: broker set, credentials saved, account
 > selected. The bot will tell you exactly what is missing if any step is skipped.

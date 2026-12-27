@@ -1340,6 +1340,7 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("musashi", self._cmd_ronin))
         self._app.add_handler(CommandHandler("memory", self._cmd_memory))
         self._app.add_handler(CommandHandler("fix", self._cmd_fix))
+        self._app.add_handler(CommandHandler("redeploy", self._cmd_redeploy))
         self._app.add_handler(CallbackQueryHandler(self._on_ronin_fix_callback, pattern=r"^ronin_fix:"), group=-1)
         self._app.add_handler(CallbackQueryHandler(self._menu_callback, pattern=r"^(?!ronin_fix:|ronin_push:|ronin_do:|mf:web|nova:)"))
         self._app.add_handler(CallbackQueryHandler(self._on_ronin_do, pattern=r"^ronin_do:"), group=-1)
@@ -1857,6 +1858,117 @@ class TelegramTradingBot:
                 update, context,
                 f"{blk.rest}\n\n[ALREADY EXECUTED, do not repeat: {done}]",
                 allow_code_fallback=False)
+
+    def _schedule_clean_stop(self, delay: float = 2.5) -> None:
+        """Stop the polling loop cleanly so the host can start the newest code."""
+        loop = asyncio.get_running_loop()
+        loop.call_later(max(0.2, float(delay)), loop.stop)
+        logging.getLogger(__name__).info("Clean stop scheduled in %.1fs for redeploy", delay)
+
+    async def _cmd_redeploy(self, update, context) -> None:
+        """Owner-only: save state, stop this copy and start the latest GitHub version."""
+        msg = update.message
+        allowed = file_push.is_authorized(update)
+        if not allowed:
+            try:  # no env allowlist yet: the private-bot gate already matched the claimed owner
+                allowed = bool(self._access_allowed(update))
+            except Exception:  # noqa: BLE001 - keep the command safe if storage fails
+                allowed = False
+        if not allowed:
+            await msg.reply_text("🚫 Not authorized.")
+            return
+        from bot import cloud_store, redeploy
+        if getattr(self, "_redeploying", False):
+            await msg.reply_text("♻️ Redeploy is already starting.")
+            return
+        mode = redeploy.mode()
+        if mode == "unsupported":
+            await msg.reply_text(
+                "⚠️ /redeploy cannot switch this copy to the latest GitHub version.\n"
+                "• GitHub Actions: it works automatically.\n"
+                "• Other cloud hosts: set REDEPLOY_HOOK_URL to the host deploy hook.\n"
+                "• Local PC: pull the latest GitHub code and start the bot again."
+            )
+            return
+        self._redeploying = True
+        storage_path = os.getenv("STORAGE_PATH", "./data/bot.db")
+        hook_sent = False
+        try:
+            latest = await asyncio.to_thread(redeploy.github_latest)
+            sync = await asyncio.to_thread(cloud_store.sync_now, storage_path, only_changed=False)
+            if mode == "actions" and not sync.get("enabled"):
+                self._redeploying = False
+                await msg.reply_text(
+                    "❌ Redeploy cancelled: MONGODB_URI is not set. This cloud run cannot save "
+                    "your state for the next run. The bot is still running."
+                )
+                return
+            if sync.get("error") and (mode == "actions" or sync.get("enabled")):
+                self._redeploying = False
+                await msg.reply_text(
+                    "❌ Redeploy cancelled: state backup failed: " + redeploy.short_error(sync.get("error"))
+                    + "\nThe bot is still running. Try /redeploy again."
+                )
+                return
+            if mode == "hook":
+                ok, err = await asyncio.to_thread(redeploy.trigger_hook)
+                if not ok:
+                    self._redeploying = False
+                    await msg.reply_text(
+                        "❌ Redeploy hook failed: " + redeploy.short_error(err)
+                        + "\nThe bot is still running."
+                    )
+                    return
+                hook_sent = True
+            branch = redeploy.branch()
+            lines = ["♻️ Redeploy started."]
+            if latest.get("ok"):
+                lead = "Latest GitHub: " + str(latest.get("short") or "")
+                note = str(latest.get("message") or "").strip()
+                lines.append(lead + (" · " + note if note else ""))
+                current = (os.getenv("GITHUB_SHA") or "").strip()[:7]
+                if mode == "actions" and current and current == latest.get("short"):
+                    lines.append("This run already uses that version. A fresh copy reloads code and state.")
+            else:
+                lines.append("The next run checks out the latest " + branch + " from GitHub.")
+            if mode == "actions":
+                changed = bool(sync.get("uploaded") or sync.get("deleted"))
+                lines.append("State saved to MongoDB." if changed else "State is already up to date in MongoDB.")
+                lines.append(
+                    "This run stops cleanly now. GitHub Actions starts a fresh run on the latest "
+                    + branch + ". It takes about 1–2 minutes. Your settings, accounts, brain and "
+                    "memory come back from the backup."
+                )
+            else:
+                if sync.get("enabled"):
+                    changed = bool(sync.get("uploaded") or sync.get("deleted"))
+                    lines.append("State is saved to MongoDB." if changed else "State is already up to date in MongoDB.")
+                else:
+                    lines.append("Cloud backup is off: this host keeps state only if it has a persistent disk.")
+                lines.append("Deploy hook accepted. This copy stops now and the host starts the latest GitHub version.")
+            try:
+                await msg.reply_text("\n".join(lines))
+            except Exception:  # noqa: BLE001 - keep the redeploy going if the notice fails
+                logging.getLogger(__name__).exception("Redeploy notice could not be sent")
+            self._schedule_clean_stop(2.5)
+        except Exception as exc:  # noqa: BLE001 - never leave the bot half stopped
+            logging.getLogger(__name__).exception("Redeploy failed")
+            if hook_sent:
+                # The host is already replacing this copy; do not claim it is still running.
+                try:
+                    await msg.reply_text("♻️ Deploy hook accepted, but the notice hit an error: " + redeploy.short_error(exc))
+                except Exception:  # noqa: BLE001
+                    pass
+                self._schedule_clean_stop(1.0)
+                return
+            self._redeploying = False
+            try:
+                await msg.reply_text(
+                    "❌ Redeploy failed before stopping: " + redeploy.short_error(exc)
+                    + "\nThe bot is still running."
+                )
+            except Exception:  # noqa: BLE001
+                pass
 
     async def _propose_fix_ui(self, update, context, instruction: str) -> None:
         if not file_push.is_authorized(update):
@@ -3771,6 +3883,7 @@ class TelegramTradingBot:
             "while it is on, it studies the news and your results and updates itself once a day.\n\n"
             "🕹 <b>Control</b>\n"
             "/run  ·  /stop  ·  /dashboard  ·  /status  ·  /showconfig  ·  /menu  ·  /link\n"
+            "<code>/redeploy</code> - save state, stop cleanly and start the latest GitHub version (GitHub Actions, or a host with REDEPLOY_HOOK_URL)\n"
             "<code>/pnl [today|week|month|all]</code> - broker P&amp;L (also <code>/week</code> <code>/month</code> <code>/all</code>)\n\n"
             "💡 <b>Tips</b>\n"
             "• TradeLocker says 'instrument not found'? Run <code>/listsymbols btc</code>, "

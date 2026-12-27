@@ -125,6 +125,10 @@ the bot cleanly after 5h40m, uploads state to MongoDB, and queues the next run. 
 3. Open the **Actions** tab, enable workflows if GitHub asks, choose **Live bot**,
    and click **Run workflow**. Leave `run_seconds` empty for a normal 5h40m run.
 4. Send `/start` to your bot in Telegram and accept the first-run guide.
+5. Later, send `/redeploy` to save state, stop the current run cleanly and make
+   GitHub Actions start a fresh run on the latest `main`. No extra setup is needed.
+   On Render, Railway, Fly or another host, set `REDEPLOY_HOOK_URL` to that host's
+   deploy hook; `/redeploy` calls it and stops the old copy.
 
 To stop the cloud bot: cancel the running workflow and disable the workflow (or
 delete your secrets). To pause without deleting data, disable the workflow; your
@@ -178,6 +182,7 @@ can restore your data.
 | `MAINFRAME_PASSWORD` | Optional | Web dashboard login. Set a strong password before exposing the host. |
 | `GITHUB_REPO` | For code push | `your-name/your-repo`. In Actions it is set to your repo automatically. There is no default; it must be your own repo. |
 | `GITHUB_TOKEN` / `TLBOT_GITHUB_TOKEN` | Optional | Your own token for your own repo. Local uses `GITHUB_TOKEN`; the Actions workflow reads the secret `TLBOT_GITHUB_TOKEN`. |
+| `REDEPLOY_HOOK_URL` | Optional | Deploy hook for `/redeploy` on Render/Railway/Fly and other hosts (Render: Settings → Deploy Hook). GitHub Actions needs no hook. |
 | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY` | Optional | Nova's AI providers. Use your own keys. |
 | `TAVILY_API_KEY`, `CLOUDFARE_*` | Optional | Web search and Cloudflare Workers AI. Use your own keys. |
 | `NOVA_BRIDGE_URL`, `NOVA_BRIDGE_TOKEN` | Optional | Connect your own Nova bridge on your PC. Set URL to `off` to disable. |
