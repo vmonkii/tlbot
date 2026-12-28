@@ -2,11 +2,14 @@
 
 Three jobs, all from price bars and the bot's own trade log:
 
-1. Price-action discovery: test a wide library of 30 price-action patterns
-   (levels, double tops/bottoms, head and shoulders, flags, EMA trends,
-   candlesticks, bars, gaps, squeezes, sweeps, opening range and more) on real
-   OHLC bars, net of costs, with a train/test split. New patterns can be added
-   to the pattern map, so the library is not limited to a fixed few. Any
+1. Price-action discovery: test a wide library of 45 patterns (levels, double
+   tops/bottoms, head and shoulders, flags, EMA trends, candlesticks, bars,
+   gaps, squeezes, sweeps, opening range, Smart Money Concepts models such as
+   order blocks, fair value gaps, breakers, mitigation blocks, structure shifts,
+   BOS, equal-high/low sweeps and OTE, plus ICT models such as Judas swing,
+   silver bullet, power of three, turtle soup, 2022 model and new-day gap) on
+   real OHLC bars, net of costs, with a train/test split. New patterns can be
+   added to the pattern map, so the library is not limited to a fixed few. Any
    pattern that stays positive out of sample gets its own generated name and
    mode (``pa_...``), is added to the Quant Desk library and is replayed by the
    background backtest like every other setup. It is re-tested every cycle;
@@ -82,6 +85,23 @@ TEMPLATES: tuple[str, ...] = (
     "gap_continuation",
     "liquidity_sweep_reversal",
     "opening_range_breakout",
+    # Smart Money Concepts (SMC)
+    "order_block",
+    "fair_value_gap",
+    "breaker_block",
+    "mitigation_block",
+    "market_structure_shift",
+    "bos_continuation",
+    "equal_highs_sweep",
+    "equal_lows_sweep",
+    "premium_discount_ote",
+    # ICT models
+    "ict_judas_swing",
+    "ict_silver_bullet",
+    "ict_power_of_three",
+    "ict_turtle_soup",
+    "ict_2022_model",
+    "ict_new_day_gap",
 )
 
 TEMPLATE_TITLES: dict[str, str] = {
@@ -115,6 +135,21 @@ TEMPLATE_TITLES: dict[str, str] = {
     "gap_continuation": "Gap Continuation",
     "liquidity_sweep_reversal": "Liquidity Sweep Reversal",
     "opening_range_breakout": "Opening Range Breakout",
+    "order_block": "SMC Order Block Retest",
+    "fair_value_gap": "SMC Fair Value Gap Retest",
+    "breaker_block": "SMC Breaker Block Retest",
+    "mitigation_block": "SMC Mitigation Block Retest",
+    "market_structure_shift": "SMC Market Structure Shift",
+    "bos_continuation": "SMC Break of Structure Continuation",
+    "equal_highs_sweep": "SMC Equal Highs Sweep",
+    "equal_lows_sweep": "SMC Equal Lows Sweep",
+    "premium_discount_ote": "SMC Premium/Discount OTE",
+    "ict_judas_swing": "ICT Judas Swing",
+    "ict_silver_bullet": "ICT Silver Bullet FVG",
+    "ict_power_of_three": "ICT Power of Three",
+    "ict_turtle_soup": "ICT Turtle Soup",
+    "ict_2022_model": "ICT 2022 Model",
+    "ict_new_day_gap": "ICT New Day Gap",
 }
 
 TEMPLATE_RULES: dict[str, str] = {
@@ -246,6 +281,78 @@ TEMPLATE_RULES: dict[str, str] = {
         "The first bars of the UTC day set an opening range. The first close "
         "outside that range is traded. Stop at the other side of the range; fixed R target."
     ),
+    "order_block": (
+        "The last opposite candle before a strong displacement move is the order "
+        "block. Price returns to that candle's zone and closes back out of it. "
+        "Stop beyond the block; target is a fixed R multiple."
+    ),
+    "fair_value_gap": (
+        "A three-bar imbalance leaves a gap between the first and third candle "
+        "ranges. Price trades back into the gap and closes back in the trend "
+        "direction. Stop beyond the gap; target is a fixed R multiple."
+    ),
+    "breaker_block": (
+        "An order block fails when price closes through it. Price then retests "
+        "the failed block from the other side and continues. Stop beyond the "
+        "block; target is a fixed R multiple."
+    ),
+    "mitigation_block": (
+        "After a strong close through a prior opposite candle, price returns "
+        "to the middle of that candle (mitigation) and holds. Stop beyond the "
+        "block; target is a fixed R multiple."
+    ),
+    "market_structure_shift": (
+        "Price sweeps a recent swing low, then closes above the recent swing "
+        "high (bullish shift) or sweeps a high and closes below the swing low "
+        "(bearish shift). Stop beyond the sweep; fixed R target."
+    ),
+    "bos_continuation": (
+        "In an EMA20/EMA50 trend with a higher low (long) or lower high "
+        "(short), price breaks the last swing level. Stop below the higher low "
+        "or above the lower high (capped at 2.5 ATR); fixed R target."
+    ),
+    "equal_highs_sweep": (
+        "Two similar highs form an equal-highs liquidity pool. Price wicks "
+        "above both highs and closes back below them. Stop above the sweep "
+        "wick; target is a fixed R multiple."
+    ),
+    "equal_lows_sweep": (
+        "Two similar lows form an equal-lows liquidity pool. Price wicks below "
+        "both lows and closes back above them. Stop below the sweep wick; "
+        "target is a fixed R multiple."
+    ),
+    "premium_discount_ote": (
+        "An impulse leg forms, then price retraces into the 62 to 79 percent "
+        "optimal trade entry zone and turns. Stop beyond the leg origin; target "
+        "is a fixed R multiple."
+    ),
+    "ict_judas_swing": (
+        "Inside a kill zone (UTC hours), price raids the prior range high or low "
+        "and closes back inside, trapping breakout traders. Stop beyond the raid "
+        "wick; target is a fixed R multiple."
+    ),
+    "ict_silver_bullet": (
+        "Inside the silver bullet time window (UTC hours), price retests a "
+        "three-bar fair value gap and holds it. Stop beyond the gap; fixed R target."
+    ),
+    "ict_power_of_three": (
+        "A tight accumulation range forms. Inside a kill zone price manipulates "
+        "one side of the range, then closes out the other side (distribution). "
+        "Stop beyond the range; target is a fixed R multiple."
+    ),
+    "ict_turtle_soup": (
+        "Price sweeps the prior range high or low and closes back inside it, "
+        "fading breakout traders. Stop beyond the sweep wick; fixed R target."
+    ),
+    "ict_2022_model": (
+        "Price sweeps a prior low (or high), shifts structure and leaves a fair "
+        "value gap. Price retests that gap for entry. Stop beyond the gap; fixed R target."
+    ),
+    "ict_new_day_gap": (
+        "The first bar of a new UTC day opens with a gap from the prior close "
+        "and closes back toward the prior close. Stop beyond the bar wick; "
+        "target is a fixed R multiple."
+    ),
 }
 
 PARAM_GRID: dict[str, list[dict[str, float]]] = {
@@ -329,6 +436,54 @@ PARAM_GRID: dict[str, list[dict[str, float]]] = {
     ],
     "opening_range_breakout": [
         {"or_bars": ob, "rr": rr} for ob in (4, 8) for rr in (1.5, 2.0)
+    ],
+    "order_block": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "fair_value_gap": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "breaker_block": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "mitigation_block": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "market_structure_shift": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "bos_continuation": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "equal_highs_sweep": [
+        {"lookback": lb, "rr": rr} for lb in (24, 40) for rr in (1.5, 2.0)
+    ],
+    "equal_lows_sweep": [
+        {"lookback": lb, "rr": rr} for lb in (24, 40) for rr in (1.5, 2.0)
+    ],
+    "premium_discount_ote": [
+        {"lookback": lb, "rr": rr} for lb in (24, 40) for rr in (1.5, 2.0)
+    ],
+    "ict_judas_swing": [
+        {"lookback": 20, "start_hour": sh, "end_hour": eh, "rr": rr}
+        for sh, eh in ((7.0, 10.0), (12.0, 15.0)) for rr in (1.5, 2.0)
+    ],
+    "ict_silver_bullet": [
+        {"lookback": 20, "start_hour": 15.0, "end_hour": 16.0, "rr": rr}
+        for rr in (1.5, 2.0)
+    ],
+    "ict_power_of_three": [
+        {"start_hour": sh, "end_hour": eh, "rr": rr}
+        for sh, eh in ((7.0, 10.0), (12.0, 15.0)) for rr in (1.5, 2.0)
+    ],
+    "ict_turtle_soup": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "ict_2022_model": [
+        {"lookback": lb, "rr": rr} for lb in (20, 35) for rr in (1.5, 2.0)
+    ],
+    "ict_new_day_gap": [
+        {"gap_atr": ga, "rr": rr} for ga in (0.2, 0.5) for rr in (1.5, 2.0)
     ],
 }
 
@@ -515,7 +670,9 @@ def _defaults(template: str, params: dict[str, Any] | None = None) -> dict[str, 
                             "eq_tol": 0.35, "wick_frac": 0.5, "sq_bars": 7,
                             "squeeze_frac": 2.2, "gap_atr": 0.4, "sweep_atr": 0.15,
                             "div": 2.0, "ext_atr": 2.0, "pull_bars": 6,
-                            "flag_atr": 1.6, "or_bars": 6}
+                            "flag_atr": 1.6, "or_bars": 6, "acc_bars": 12,
+                            "manip_bars": 3, "acc_atr": 2.0, "disp_atr": 1.2,
+                            "start_hour": 7.0, "end_hour": 10.0}
     if params:
         base.update(params)
     return base
@@ -985,6 +1142,378 @@ def _sig_opening_range_breakout(p, bars, i, ind, atr, tol, buf, res, sup, lookba
     return None
 
 
+def _in_killzone(p, t):
+    try:
+        start = float(p.get("start_hour", 7.0))
+        end = float(p.get("end_hour", 10.0))
+        hr = (float(t) % 86400.0) / 3600.0
+    except (TypeError, ValueError):
+        return False
+    if start <= end:
+        return start <= hr < end
+    return hr >= start or hr < end
+
+
+def _fvg_retest(bars, i, lookback, atr, tol, buf):
+    """Return (side, stop, quality, note, k) when bar i retests a recent FVG."""
+    if i < 5:
+        return None
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    for k in range(i - 1, max(1, i - lookback) - 1, -1):
+        b1, b2, b3 = bars[k - 2], bars[k - 1], bars[k]
+        later = bars[k + 1:i]
+        if b3["l"] > b1["h"] + 0.1 * atr and b2["c"] > b2["o"]:
+            glo, ghi = b1["h"], b3["l"]
+            if later and min(x["c"] for x in later) < glo - tol:
+                continue
+            if (b["l"] <= ghi + tol and b["l"] >= glo - tol and b["c"] >= glo
+                    and b["c"] > b["o"] and b["c"] >= b["l"] + 0.35 * rng):
+                return (1, glo - buf, 0.67, f"bullish FVG retest {glo:.5g}-{ghi:.5g}", k)
+        if b3["h"] < b1["l"] - 0.1 * atr and b2["c"] < b2["o"]:
+            glo, ghi = b3["h"], b1["l"]
+            if later and max(x["c"] for x in later) > ghi + tol:
+                continue
+            if (b["h"] >= glo - tol and b["h"] <= ghi + tol and b["c"] <= ghi
+                    and b["c"] < b["o"] and b["c"] <= b["h"] - 0.35 * rng):
+                return (-1, ghi + buf, 0.67, f"bearish FVG retest {glo:.5g}-{ghi:.5g}", k)
+    return None
+
+
+def _block_signal(bars, i, lookback, disp_atr, atr, tol, buf, kind):
+    if i < 6:
+        return None
+    start = max(1, i - lookback)
+    cur = bars[i]
+    rng = cur["h"] - cur["l"]
+    if rng <= 0:
+        return None
+    for j in range(i - 2, start - 1, -1):
+        blk = bars[j]
+        later = bars[j + 1:i]
+        if not later:
+            continue
+        if blk["c"] < blk["o"]:
+            if kind == "ob":
+                ok = (max(x["h"] for x in later) >= blk["h"] + disp_atr * atr
+                      and min(x["c"] for x in later) > blk["l"])
+            else:
+                ok = (any(x["c"] > blk["h"] + 0.25 * atr for x in later)
+                      and min(x["c"] for x in later) > blk["l"] - tol)
+            if ok:
+                if kind == "mitigation":
+                    mid = (blk["l"] + blk["h"]) / 2.0
+                    touched = cur["l"] <= mid + tol and cur["l"] >= blk["l"] - tol
+                    closed = cur["c"] > mid and cur["c"] > cur["o"]
+                else:
+                    touched = cur["l"] <= blk["h"] + tol and cur["l"] >= blk["l"] - tol
+                    closed = cur["c"] > blk["h"] and cur["c"] > cur["o"]
+                if touched and closed and cur["c"] >= cur["l"] + 0.3 * rng:
+                    return (1, blk["l"] - buf, 0.68 if kind == "ob" else 0.66,
+                            f"bullish {kind} block retest {blk['l']:.5g}-{blk['h']:.5g}")
+        elif blk["c"] > blk["o"]:
+            if kind == "ob":
+                ok = (min(x["l"] for x in later) <= blk["l"] - disp_atr * atr
+                      and max(x["c"] for x in later) < blk["h"])
+            else:
+                ok = (any(x["c"] < blk["l"] - 0.25 * atr for x in later)
+                      and max(x["c"] for x in later) < blk["h"] + tol)
+            if ok:
+                if kind == "mitigation":
+                    mid = (blk["l"] + blk["h"]) / 2.0
+                    touched = cur["h"] >= mid - tol and cur["h"] <= blk["h"] + tol
+                    closed = cur["c"] < mid and cur["c"] < cur["o"]
+                else:
+                    touched = cur["h"] >= blk["l"] - tol and cur["h"] <= blk["h"] + tol
+                    closed = cur["c"] < blk["l"] and cur["c"] < cur["o"]
+                if touched and closed and cur["c"] <= cur["h"] - 0.3 * rng:
+                    return (-1, blk["h"] + buf, 0.68 if kind == "ob" else 0.66,
+                            f"bearish {kind} block retest {blk['l']:.5g}-{blk['h']:.5g}")
+    return None
+
+
+def _sig_order_block(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    return _block_signal(bars, i, lookback, float(p.get("disp_atr", 1.2)) * atr,
+                         atr, tol, buf, "ob")
+
+
+def _sig_breaker_block(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    return _block_signal(bars, i, lookback, float(p.get("disp_atr", 1.2)) * atr,
+                         atr, tol, buf, "breaker")
+
+
+def _sig_mitigation_block(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    return _block_signal(bars, i, lookback, float(p.get("disp_atr", 1.2)) * atr,
+                         atr, tol, buf, "mitigation")
+
+
+def _sig_fair_value_gap(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    hit = _fvg_retest(bars, i, lookback, atr, tol, buf)
+    return hit[:4] if hit else None
+
+
+def _sig_ict_silver_bullet(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if not _in_killzone(p, bars[i]["t"]):
+        return None
+    hit = _fvg_retest(bars, i, lookback, atr, tol, buf)
+    if not hit:
+        return None
+    side, stop, q, note = hit[:4]
+    return (side, stop, max(q, 0.68), f"silver bullet: {note}")
+
+
+def _sig_market_structure_shift(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < lookback + 2:
+        return None
+    highs = _pivot_indices(bars, i - lookback, i, True)
+    lows = _pivot_indices(bars, i - lookback, i, False)
+    if not highs or not lows:
+        return None
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    sh = bars[highs[-1]]["h"]
+    sl = bars[lows[-1]]["l"]
+    # A sweep can become the newest pivot itself, so check earlier pivots too.
+    sweep_low = None
+    for idx in reversed(lows):
+        val = bars[idx]["l"]
+        since = min(bars[j]["l"] for j in range(idx + 1, i + 1))
+        if since < val - tol:
+            sweep_low = (val, since)
+            break
+    if (sweep_low is not None and b["c"] > sh + tol and b["c"] > b["o"]
+            and b["c"] >= b["h"] - 0.3 * rng):
+        lo_val, lo_since = sweep_low
+        stop = max(lo_since, b["c"] - 2.5 * atr) - buf
+        if stop < b["c"]:
+            return (1, stop, 0.68,
+                    f"bullish structure shift above {sh:.5g} after low sweep {lo_since:.5g}")
+    sweep_high = None
+    for idx in reversed(highs):
+        val = bars[idx]["h"]
+        since = max(bars[j]["h"] for j in range(idx + 1, i + 1))
+        if since > val + tol:
+            sweep_high = (val, since)
+            break
+    if (sweep_high is not None and b["c"] < sl - tol and b["c"] < b["o"]
+            and b["c"] <= b["l"] + 0.3 * rng):
+        hi_val, hi_since = sweep_high
+        stop = min(hi_since, b["c"] + 2.5 * atr) + buf
+        if stop > b["c"]:
+            return (-1, stop, 0.68,
+                    f"bearish structure shift below {sl:.5g} after high sweep {hi_since:.5g}")
+    return None
+
+
+def _sig_bos_continuation(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < lookback + 2:
+        return None
+    highs = _pivot_indices(bars, i - lookback, i, True)
+    lows = _pivot_indices(bars, i - lookback, i, False)
+    if not highs or len(lows) < 2:
+        return None
+    e20 = float(ind["ema20"][i] or 0.0)
+    e50 = float(ind["ema50"][i] or 0.0)
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0 or e20 <= 0 or e50 <= 0:
+        return None
+    ph = bars[highs[-1]]["h"]
+    pl1, pl2 = bars[lows[-2]]["l"], bars[lows[-1]]["l"]
+    if (e20 > e50 and pl2 > pl1 + tol and b["c"] > ph + tol and b["c"] > b["o"]
+            and b["c"] >= b["h"] - 0.3 * rng):
+        stop = max(pl2, b["c"] - 2.5 * atr) - buf
+        if stop < b["c"]:
+            return (1, stop, 0.66, f"bullish break of structure above {ph:.5g}")
+    if e20 < e50 and len(highs) >= 2:
+        h1, h2 = bars[highs[-2]]["h"], bars[highs[-1]]["h"]
+        last_low = bars[lows[-1]]["l"]
+        if (h2 < h1 - tol and b["c"] < last_low - tol and b["c"] < b["o"]
+                and b["c"] <= b["l"] + 0.3 * rng):
+            stop = min(h2, b["c"] + 2.5 * atr) + buf
+            if stop > b["c"]:
+                return (-1, stop, 0.66, f"bearish break of structure below {last_low:.5g}")
+    return None
+
+
+def _sig_equal_highs_sweep(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < lookback + 2:
+        return None
+    win = bars[i - lookback:i]
+    half = len(win) // 2
+    if half < 3:
+        return None
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    eq = float(p.get("eq_tol", 0.35)) * atr
+    sweep = float(p.get("sweep_atr", 0.15)) * atr
+    h1 = max(x["h"] for x in win[:half])
+    h2 = max(x["h"] for x in win[half:])
+    if (abs(h1 - h2) <= eq and b["h"] > max(h1, h2) + sweep and b["c"] < min(h1, h2)
+            and b["c"] < b["o"] and b["c"] <= b["h"] - 0.45 * rng):
+        return (-1, b["h"] + buf, 0.70, f"equal highs {max(h1, h2):.5g} swept and rejected")
+    return None
+
+
+def _sig_equal_lows_sweep(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < lookback + 2:
+        return None
+    win = bars[i - lookback:i]
+    half = len(win) // 2
+    if half < 3:
+        return None
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    eq = float(p.get("eq_tol", 0.35)) * atr
+    sweep = float(p.get("sweep_atr", 0.15)) * atr
+    l1 = min(x["l"] for x in win[:half])
+    l2 = min(x["l"] for x in win[half:])
+    if (abs(l1 - l2) <= eq and b["l"] < min(l1, l2) - sweep and b["c"] > max(l1, l2)
+            and b["c"] > b["o"] and b["c"] >= b["l"] + 0.45 * rng):
+        return (1, b["l"] - buf, 0.70, f"equal lows {min(l1, l2):.5g} swept and reclaimed")
+    return None
+
+
+def _sig_premium_discount_ote(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < lookback + 2:
+        return None
+    win = bars[i - lookback:i]
+    if len(win) < 8:
+        return None
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    li = min(range(len(win)), key=lambda k: win[k]["l"])
+    if li < len(win) - 3:
+        hi = max(range(li + 1, len(win)), key=lambda k: win[k]["h"])
+        ll, lh = win[li]["l"], win[hi]["h"]
+        if lh - ll >= 1.5 * atr and (len(win) - 1 - hi) <= 10:
+            retr = (lh - b["l"]) / (lh - ll)
+            if (0.55 <= retr <= 0.82 and b["l"] > ll and b["c"] > b["o"]
+                    and b["c"] >= b["l"] + 0.4 * rng):
+                return (1, ll - buf, 0.67, f"OTE {retr * 100:.0f}% long retracement")
+    hi0 = max(range(len(win)), key=lambda k: win[k]["h"])
+    if hi0 < len(win) - 3:
+        li2 = min(range(hi0 + 1, len(win)), key=lambda k: win[k]["l"])
+        lh, ll = win[hi0]["h"], win[li2]["l"]
+        if lh - ll >= 1.5 * atr and (len(win) - 1 - li2) <= 10:
+            retr = (b["h"] - ll) / (lh - ll)
+            if (0.55 <= retr <= 0.82 and b["h"] < lh and b["c"] < b["o"]
+                    and b["c"] <= b["h"] - 0.4 * rng):
+                return (-1, lh + buf, 0.67, f"OTE {retr * 100:.0f}% short retracement")
+    return None
+
+
+def _sig_ict_judas_swing(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    b = bars[i]
+    if not _in_killzone(p, b["t"]):
+        return None
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    sweep = float(p.get("sweep_atr", 0.15)) * atr
+    if (b["h"] > res + sweep and b["c"] < res and b["c"] < b["o"]
+            and b["c"] <= b["h"] - 0.5 * rng):
+        return (-1, b["h"] + buf, 0.69, f"Judas swing up through {res:.5g} rejected")
+    if (b["l"] < sup - sweep and b["c"] > sup and b["c"] > b["o"]
+            and b["c"] >= b["l"] + 0.5 * rng):
+        return (1, b["l"] - buf, 0.69, f"Judas swing down through {sup:.5g} reclaimed")
+    return None
+
+
+def _sig_ict_power_of_three(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    acc_bars = max(6, int(p.get("acc_bars", 12)))
+    manip = max(1, int(p.get("manip_bars", 3)))
+    if i < acc_bars + manip + 2:
+        return None
+    b = bars[i]
+    if not _in_killzone(p, b["t"]):
+        return None
+    end_acc = i - manip
+    acc = bars[end_acc - acc_bars:end_acc]
+    if len(acc) < acc_bars:
+        return None
+    ah = max(x["h"] for x in acc)
+    al = min(x["l"] for x in acc)
+    if ah - al > float(p.get("acc_atr", 2.0)) * atr:
+        return None
+    manip_b = bars[end_acc:i + 1]
+    sweep = float(p.get("sweep_atr", 0.15)) * atr
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    if (min(x["l"] for x in manip_b) < al - sweep and b["c"] > ah + tol
+            and b["c"] > b["o"] and b["c"] >= b["h"] - 0.3 * rng):
+        return (1, al - buf, 0.68, f"power of three: swept {al:.5g}, closed above {ah:.5g}")
+    if (max(x["h"] for x in manip_b) > ah + sweep and b["c"] < al - tol
+            and b["c"] < b["o"] and b["c"] <= b["l"] + 0.3 * rng):
+        return (-1, ah + buf, 0.68, f"power of three: swept {ah:.5g}, closed below {al:.5g}")
+    return None
+
+
+def _sig_ict_turtle_soup(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    sweep = float(p.get("sweep_atr", 0.15)) * atr
+    if (b["h"] > res + sweep and b["c"] < res and b["c"] < b["o"]
+            and b["c"] <= b["h"] - 0.45 * rng):
+        return (-1, b["h"] + buf, 0.68, f"turtle soup: swept {res:.5g} and closed back inside")
+    if (b["l"] < sup - sweep and b["c"] > sup and b["c"] > b["o"]
+            and b["c"] >= b["l"] + 0.45 * rng):
+        return (1, b["l"] - buf, 0.68, f"turtle soup: swept {sup:.5g} and closed back inside")
+    return None
+
+
+def _sig_ict_2022_model(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < 2 * lookback + 4:
+        return None
+    hit = _fvg_retest(bars, i, lookback, atr, tol, buf)
+    if not hit:
+        return None
+    side, stop, q, note, k = hit
+    old = bars[i - 2 * lookback:i - lookback]
+    recent = bars[i - lookback:int(k)]
+    if not old or not recent:
+        return None
+    if side > 0:
+        if min(x["l"] for x in recent) < min(x["l"] for x in old) - tol:
+            return (1, stop, 0.67, f"ICT 2022 model: sweep, MSS, {note}")
+    else:
+        if max(x["h"] for x in recent) > max(x["h"] for x in old) + tol:
+            return (-1, stop, 0.67, f"ICT 2022 model: sweep, MSS, {note}")
+    return None
+
+
+def _sig_ict_new_day_gap(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < 3:
+        return None
+    b, prev = bars[i], bars[i - 1]
+    if int(b["t"] // 86400) == int(prev["t"] // 86400):
+        return None
+    gap = float(p.get("gap_atr", 0.4)) * atr
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    if (b["o"] < prev["c"] - gap and b["c"] > b["o"]
+            and b["c"] > (b["o"] + prev["c"]) / 2.0):
+        return (1, b["l"] - buf, 0.63, "new day gap fill long")
+    if (b["o"] > prev["c"] + gap and b["c"] < b["o"]
+            and b["c"] < (b["o"] + prev["c"]) / 2.0):
+        return (-1, b["h"] + buf, 0.63, "new day gap fill short")
+    return None
+
+
 _EXTRA_PATTERNS: dict[str, Callable[..., Any]] = {
     "double_top_reversal": _sig_double_top,
     "double_bottom_reversal": _sig_double_bottom,
@@ -1010,6 +1539,21 @@ _EXTRA_PATTERNS: dict[str, Callable[..., Any]] = {
     "gap_continuation": _sig_gap_continuation,
     "liquidity_sweep_reversal": _sig_liquidity_sweep_reversal,
     "opening_range_breakout": _sig_opening_range_breakout,
+    "order_block": _sig_order_block,
+    "fair_value_gap": _sig_fair_value_gap,
+    "breaker_block": _sig_breaker_block,
+    "mitigation_block": _sig_mitigation_block,
+    "market_structure_shift": _sig_market_structure_shift,
+    "bos_continuation": _sig_bos_continuation,
+    "equal_highs_sweep": _sig_equal_highs_sweep,
+    "equal_lows_sweep": _sig_equal_lows_sweep,
+    "premium_discount_ote": _sig_premium_discount_ote,
+    "ict_judas_swing": _sig_ict_judas_swing,
+    "ict_silver_bullet": _sig_ict_silver_bullet,
+    "ict_power_of_three": _sig_ict_power_of_three,
+    "ict_turtle_soup": _sig_ict_turtle_soup,
+    "ict_2022_model": _sig_ict_2022_model,
+    "ict_new_day_gap": _sig_ict_new_day_gap,
 }
 
 

@@ -423,3 +423,58 @@ def test_wide_pattern_library_all_configured_and_detects_on_mixed_bars():
     assert len(fired) >= 20
     assert {"double_top_reversal", "head_shoulders_top", "flag_breakout",
             "gap_fill", "rsi_divergence", "volatility_squeeze_breakout"} <= fired
+
+
+def test_smc_and_ict_models_are_in_library_and_detect():
+    import random
+
+    from bot import discovery
+
+    smc = ("order_block", "fair_value_gap", "breaker_block", "mitigation_block",
+           "market_structure_shift", "bos_continuation", "equal_highs_sweep",
+           "equal_lows_sweep", "premium_discount_ote")
+    ict = ("ict_judas_swing", "ict_silver_bullet", "ict_power_of_three",
+           "ict_turtle_soup", "ict_2022_model", "ict_new_day_gap")
+    assert len(discovery.TEMPLATES) >= 42
+    for name in smc + ict:
+        assert name in discovery.TEMPLATES
+        assert name in discovery._EXTRA_PATTERNS
+        assert name in discovery.TEMPLATE_TITLES and name in discovery.TEMPLATE_RULES
+        assert discovery.PARAM_GRID.get(name)
+
+    rnd = random.Random(7)
+    t0 = 1_700_000_000.0
+    px = 100.0
+    bars: list[dict[str, float]] = []
+    for k in range(900):
+        o = px + rnd.choice([-0.6, 0.0, 0.0, 0.45])
+        drift = 0.15 if (k // 60) % 2 == 0 else -0.12
+        c = o + drift + rnd.uniform(-0.5, 0.5)
+        h = max(o, c) + rnd.uniform(0.05, 0.6)
+        l = min(o, c) - rnd.uniform(0.05, 0.6)
+        bars.append({"t": t0 + k * 300.0, "o": o, "h": h, "l": l, "c": c})
+        px = c
+    ind = discovery.indicators(bars)
+    fired: set[str] = set()
+    for name in smc + ict:
+        for params in discovery.PARAM_GRID[name]:
+            if discovery.scan_signals(name, params, bars, ind):
+                fired.add(name)
+                break
+    assert len(fired) >= 13
+    assert {"order_block", "fair_value_gap", "market_structure_shift",
+            "premium_discount_ote", "ict_judas_swing", "ict_2022_model"} <= fired
+
+    # ICT power of three needs a tight accumulation, a sweep and a kill-zone close.
+    day = int(1_700_000_000 // 86400) * 86400
+    ts = day + 6 * 3600 + 40 * 60
+    po3 = [{"t": ts + i * 300.0, "o": 100.0, "h": 100.15, "l": 99.85, "c": 100.0}
+           for i in range(40)]
+    po3[37].update({"o": 100.0, "h": 100.1, "l": 99.0, "c": 99.8})
+    po3[39].update({"o": 100.0, "h": 101.5, "l": 99.95, "c": 101.4})
+    params = {"start_hour": 7.0, "end_hour": 10.0, "rr": 2.0}
+    sig = discovery.template_signal("ict_power_of_three", params, po3, 39, discovery.indicators(po3))
+    assert sig is not None and sig["side"] == 1 and sig["stop"] < 100.0
+    outside = [{**b, "t": b["t"] + 6 * 3600} for b in po3]
+    assert discovery.template_signal("ict_power_of_three", params, outside, 39,
+                                     discovery.indicators(outside)) is None
