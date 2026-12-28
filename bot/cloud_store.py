@@ -43,6 +43,9 @@ BACKUP_FILES: tuple[str, ...] = (
     "copy_state.json",
     "vest_selectors.json",
     "broker_day_baseline.json",
+    "learned_strategies.json",
+    "shadow_ledger.json",
+    "trade_reflections.json",
 )
 
 # Freebuff's saved login lives in a nested folder, so it is archived as ONE encrypted doc.

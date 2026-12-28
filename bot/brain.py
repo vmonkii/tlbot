@@ -1152,10 +1152,21 @@ class Brain:
         session = grouped["sess_sym"].get((symbol, hour // SESSION_HOURS))
         hour_st = grouped.get("hour_sym", {}).get((symbol, int(hour) % 24))
         source = arm if arm and arm["n"] >= SCALE_MIN_ARM_TRADES else market_mode
+        # Skipped-move shadows: if this skipped setup kept winning without us,
+        # bring it back at half size instead of staying blind to it.
+        sh = self._shadow_evidence(user_id, symbol, mode)
+        revive = bool(sh and int(sh.get("n") or 0) >= 3
+                      and float(sh.get("avg_r") or 0.0) > 0.08
+                      and float(sh.get("recent_r") or 0.0) > 0.0)
+        revived: list[str] = []
         if session and session["n"] >= MIN_SESSION_TRADES and session["exp_r"] < -0.15 and session["recent_exp"] < -0.10:
-            return None, 0.0, f"{symbol}: weak {hour // SESSION_HOURS * SESSION_HOURS:02d} UTC block."
+            if not revive:
+                return None, 0.0, f"{symbol}: weak {hour // SESSION_HOURS * SESSION_HOURS:02d} UTC block."
+            revived.append("session")
         if source and source["n"] >= MIN_ARM_TRADES_FOR_SCALE and source["exp_r"] < -0.15 and source["recent_exp"] < -0.10:
-            return None, 0.0, f"{symbol} {mode}: negative net paper expectancy."
+            if not revive:
+                return None, 0.0, f"{symbol} {mode}: negative net paper expectancy."
+            revived.append("setup")
         n = arm["n"] if arm else 0
         mean = edge_score(source) if source else 0.0
         explore = min(0.25, 0.10 * math.sqrt(math.log(grouped["rows"] + 2) / (n + 1)))
@@ -1179,15 +1190,22 @@ class Brain:
                 reasons.append(f"hour {hm:.2f}x")
         dmult, dwhy = self._plan_weight(user_id, symbol, mode, hour, time.time())
         if dmult <= 0:
-            return None, 0.0, dwhy
+            if not revive:
+                return None, 0.0, dwhy
+            dmult = 0.5
+            dwhy = "plan skip (missed winners revive)"
+            revived.append("plan")
         mult *= dmult
         if abs(dmult - 1.0) > 0.01:
-            reasons.append(f"plan {dmult:.2f}x")
+            reasons.append(f"plan {dmult:.2f}x" if not revived else str(dwhy))
         # Live background backtest on current price data: weak edges lose size,
         # failed edges are skipped; strong verified edges get a small boost.
         vmult, vwhy, vblock = self._validation_adjustment(user_id, symbol, mode, tf)
         if vblock:
-            return None, 0.0, vwhy
+            if not revive:
+                return None, 0.0, vwhy
+            vmult, vwhy, vblock = 0.5, "backtest block (missed winners revive)", False
+            revived.append("backtest")
         if vmult != 1.0:
             mult *= vmult
             if vwhy:
@@ -1199,7 +1217,20 @@ class Brain:
             mult *= float(n_adj.get("mult") or 1.0)
             if n_adj.get("reason"):
                 reasons.append(str(n_adj["reason"]))
+        if revive and revived:
+            score += 0.15
+            mult = max(mult, 0.5)
+            reasons.append(
+                f"missed winners revive: {int(sh.get('wins') or 0)}/{int(sh.get('n') or 0)} "
+                f"shadow wins (+{float(sh.get('avg_r') or 0.0):.2f}R)")
         return score, _clamp(mult, RISK_MIN_MULT, RISK_MAX_MULT), "; ".join(reasons)
+
+    def _shadow_evidence(self, user_id: int, symbol: str, mode: str) -> dict[str, Any] | None:
+        try:
+            from bot import discovery
+            return discovery.shadow_evidence(user_id, symbol, mode)
+        except Exception:  # noqa: BLE001
+            return None
 
     def arm_score(self, user_id: int, symbol: str, mode: str, tf: int) -> float:
         """Expected net R for an arm: arm data if present, else mode+symbol, else the prior."""
@@ -1520,6 +1551,12 @@ class Brain:
             cur = d.get("plan") or {}
             champ = d.get("champion") or {}
             rows_all = self._daily_rows(user_id)
+            shadow_rows: list[dict[str, Any]] = []
+            try:
+                from bot import discovery
+                shadow_rows = discovery.shadow_rows(user_id, since=now - max(DAILY_WINDOW_DAYS, 21) * 86400)
+            except Exception:  # noqa: BLE001
+                shadow_rows = []
 
             # 1) judge yesterday's plan against the trades before it
             verdict = "no plan yet"
@@ -1558,21 +1595,37 @@ class Brain:
             # 2) fresh targets from the last 21 days
             since = now - DAILY_WINDOW_DAYS * 86400
             rows = [r for r in rows_all if r["closed_at"] >= since]
+            shadow_window = [r for r in shadow_rows if float(r.get("closed_at") or 0.0) >= since]
             buckets: dict[str, list[dict[str, Any]]] = {}
-            for r in rows:
+            shadow_buckets: dict[str, list[dict[str, Any]]] = {}
+            for r in rows + shadow_window:
                 sym, blk, mode = r["symbol"], r["block"], r["mode"]
                 dow = time.gmtime(float(r.get("opened_at") or r["closed_at"])).tm_wday
                 for k in (f"pair:{sym}", f"sess:{sym}|{blk}", f"setup:{mode}", f"dow:{sym}|{dow}"):
                     buckets.setdefault(k, []).append(r)
+                    if r.get("shadow"):
+                        shadow_buckets.setdefault(k, []).append(r)
+
+            def _shadow_good(k: str) -> bool:
+                if k not in shadow_buckets:
+                    return False
+                st = group_stats(shadow_buckets[k])
+                return bool(st["n"] >= 3 and st["exp_r"] > 0.08 and st["recent_exp"] > 0.0)
+
             keys = set(buckets) | set(base_w)
             new_w: dict[str, float] = {}
+            revived_shadow: list[str] = []
             for k in keys:
                 prev = float(base_w.get(k, 1.0))
                 if k in hold:
                     new_w[k] = float((champ.get("w") or {}).get(k, 1.0)) if verdict.startswith("WORSE") else prev
                     continue
                 if prev <= 0.0:
-                    if today_ord - int(zeroed.get(k, today_ord)) >= DAILY_REVIVE_DAYS:
+                    if _shadow_good(k):
+                        new_w[k] = 0.5          # missed winners: bring it back at half size
+                        zeroed.pop(k, None)
+                        revived_shadow.append(k)
+                    elif today_ord - int(zeroed.get(k, today_ord)) >= DAILY_REVIVE_DAYS:
                         new_w[k] = 0.5          # retest a skipped cell at half size
                         zeroed.pop(k, None)
                     else:
@@ -1580,9 +1633,13 @@ class Brain:
                     continue
                 tgt = self._target(group_stats(buckets.get(k, [])), k.split(":")[0]) if k in buckets else 1.0
                 if tgt <= 0.0:
-                    new_w[k] = 0.0              # clear loser: skip it at once
-                    zeroed[k] = today_ord
-                    continue
+                    if _shadow_good(k):
+                        tgt = 0.5               # shadow winners override a full skip
+                        revived_shadow.append(k)
+                    else:
+                        new_w[k] = 0.0          # clear loser: skip it at once
+                        zeroed[k] = today_ord
+                        continue
                 step = max(-DAILY_STEP_DOWN, min(DAILY_STEP_UP, tgt - prev))
                 nv = round(max(0.0, prev + step), 3)
                 if nv <= 0.0:
@@ -1607,6 +1664,9 @@ class Brain:
             lines += changes[:8] or ["No changes - not enough data to move anything yet."]
             if len(changes) > 8:
                 lines.append(f"...+{len(changes) - 8} more")
+            if revived_shadow:
+                lines.append("Missed winners revived: "
+                             + ", ".join(self._label(k) for k in dict.fromkeys(revived_shadow)))
             report = "\n".join(lines)
             hist = (d.get("history") or [])[-29:] + [{"day": today, "verdict": verdict.split(" ")[0], "changes": len(changes)}]
             daily_new = {**d, "plan": plan, "champion": champ_new, "last_day": today,
@@ -1756,15 +1816,22 @@ class Brain:
             goal_line = self._goal_line(self.goal_report(user_id))
         except Exception:  # noqa: BLE001 - report must still show the plan
             goal_line = ""
+        try:
+            from bot import discovery
+            win_line = discovery.reflection_text(user_id)
+        except Exception:  # noqa: BLE001
+            win_line = ""
         if not plan:
             return "\n".join(x for x in (
-                head, goal_line,
+                head, goal_line, win_line,
                 "No plan yet - first one is written on the first scan of a new UTC day (or /plan run).") if x)
         press = sorted(((k, v) for k, v in w.items() if v > 1.05), key=lambda x: -x[1])[:5]
         cut = sorted(((k, v) for k, v in w.items() if v < 0.95), key=lambda x: x[1])[:5]
         out = [head, goal_line, d.get("last_report") or ""]
         out.append("Pressing: " + (", ".join(f"{self._label(k)} {v:.2f}x" for k, v in press) or "nothing yet"))
         out.append("Cutting: " + (", ".join(f"{self._label(k)} {'SKIP' if v <= 0 else f'{v:.2f}x'}" for k, v in cut) or "nothing yet"))
+        if win_line:
+            out.append(win_line)
         hist = d.get("history") or []
         if hist:
             out.append("History: " + " ".join(f"{h['day'][5:]}:{h['verdict'][:1]}" for h in hist[-7:]))
@@ -1859,6 +1926,21 @@ class Brain:
                 goal = self.goal_report(user_id)
             except Exception:  # noqa: BLE001 - the rest of the report still works
                 goal = {}
+            try:
+                from bot import discovery
+                maximizer = discovery.reflection_summary(user_id)
+                learned = discovery.learned_summary()
+                shadows = discovery.shadow_totals(user_id)
+            except Exception:  # noqa: BLE001
+                maximizer, learned, shadows = {}, [], {}
+            if int(maximizer.get("n") or 0) >= 3:
+                thinking.append(
+                    f"Win study: {int(maximizer.get('wins') or 0)}/{int(maximizer.get('n') or 0)} wins; "
+                    f"left {float(maximizer.get('avg_left_r') or 0.0):+.2f}R after exit; "
+                    f"target scale {float(maximizer.get('target_scale') or 1.0):.2f}x; "
+                    f"limit fill {float(maximizer.get('limit_fill_share') or 0.0) * 100:.0f}%.")
+            if learned:
+                thinking.append(f"Market study: {len(learned)} learned setup(s) tracked from price action.")
             return {
                 "generated_at": time.time(),
                 "goal": goal,
@@ -1876,13 +1958,17 @@ class Brain:
                             "samples_until_active": int(ns.get("samples_until_active") or 0),
                             "skill": float((ns.get("eval") or {}).get("skill") or 0.0)},
                 "validation": val,
+                "maximizer": maximizer,
+                "learned": learned,
+                "shadows": shadows,
                 "thinking": thinking,
                 "daily": (s.get("daily") or {}).get("last_report") or "",
             }
         except Exception as exc:  # noqa: BLE001
             return {"generated_at": time.time(), "goal": {}, "trades": 0, "working": [], "needs_help": [],
                     "refine": [], "watching": [], "sessions": [], "validation": {"available": False},
-                    "neural": {}, "thinking": [], "daily": "", "error": str(exc)[:120]}
+                    "neural": {}, "thinking": [], "daily": "", "maximizer": {}, "learned": [],
+                    "shadows": {}, "error": str(exc)[:120]}
 
     def log_refinement(self, user_id: int) -> str | None:
         """Write one decision when the refinement picture changes. Returns the logged line."""

@@ -1,0 +1,1512 @@
+"""Self-learning market study for tlbot.
+
+Three jobs, all from price bars and the bot's own trade log:
+
+1. Price-action discovery: test a small library of price-action patterns
+   (level rejection, failed breakout, breakout, retest, momentum continuation,
+   range fade) on real OHLC bars, net of costs, with a train/test split. Any
+   pattern that stays positive out of sample gets its own generated name and
+   mode (``pa_...``), is added to the Quant Desk library and is replayed by the
+   background backtest like every other setup. It is re-tested every cycle;
+   its average R, average win/loss (avg RR), recent R and status update on the
+   card. A setup that turns negative is marked watch or retired automatically.
+
+2. Skipped-move learning: when the brain skips a setup (daily plan or a failed
+   live backtest), AllOut records a shadow candidate. Price is checked on later
+   ticks and bars. Missed winners are stored in a shadow ledger. Enough shadow
+   winners revive the skipped cell at half size and feed the daily plan, so a
+   setup is never blocked forever without watching what it would have done.
+
+3. Win maximizer: every closed trade is reviewed against the OHLC bars around
+   it. The review measures how far price ran after the exit (left on the
+   table), how deep the best pullback entry was (would a limit order have
+   filled?), and the peak favourable move inside the trade. Strong evidence
+   that winners keep running widens the profit target slightly (capped), and
+   the desk and brain reports show the findings.
+
+All state is JSON in STORAGE_PATH and is included in the cloud backup.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+SCHEMA = 1
+MAX_ACTIVE_LEARNED = 12
+MIN_DISCOVERY_TRADES = 12
+MAX_HOLD_BARS = 40
+DEFAULT_BARS_LIMIT = 900
+
+TEMPLATES: tuple[str, ...] = (
+    "resistance_rejection",
+    "failed_breakout",
+    "level_breakout",
+    "breakout_retest",
+    "momentum_continuation",
+    "range_fade",
+)
+
+TEMPLATE_TITLES: dict[str, str] = {
+    "resistance_rejection": "Resistance Rejection",
+    "failed_breakout": "Failed Breakout Reversal",
+    "level_breakout": "Level Breakout",
+    "breakout_retest": "Breakout Retest",
+    "momentum_continuation": "Momentum Continuation",
+    "range_fade": "Range Fade",
+}
+
+TEMPLATE_RULES: dict[str, str] = {
+    "resistance_rejection": (
+        "Price trades into the prior range high (short) or low (long), then closes "
+        "back inside the range with a rejection candle. Stop beyond the rejection "
+        "wick; target is a fixed R multiple."
+    ),
+    "failed_breakout": (
+        "Price wicks beyond the prior range high (short) or low (long) but closes "
+        "back inside. Stop beyond the wick; target is a fixed R multiple."
+    ),
+    "level_breakout": (
+        "A strong candle closes beyond the prior range high (long) or low (short) "
+        "with a body filter and closes near the break side. Stop back at the broken "
+        "level; target is a fixed R multiple."
+    ),
+    "breakout_retest": (
+        "After a close beyond the prior range, price pulls back to the broken level "
+        "and holds it (long above / short below). Stop beyond the retest low/high; "
+        "target is a fixed R multiple."
+    ),
+    "momentum_continuation": (
+        "A wide body candle closes near its high (long) or low (short) in the "
+        "direction of the EMA20/EMA50 trend, without being over-extended. Stop is "
+        "an ATR distance; target is a fixed R multiple."
+    ),
+    "range_fade": (
+        "Price tests the range high (short) or low (long) with an overbought or "
+        "oversold RSI reading and closes back inside. Stop beyond the range edge; "
+        "target is a fixed R multiple."
+    ),
+}
+
+PARAM_GRID: dict[str, list[dict[str, float]]] = {
+    "resistance_rejection": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0, 3.0)
+    ],
+    "failed_breakout": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0, 3.0)
+    ],
+    "level_breakout": [
+        {"lookback": lb, "body_atr": bd, "rr": rr}
+        for lb in (20, 40) for bd in (0.6, 1.0) for rr in (1.5, 2.0)
+    ],
+    "breakout_retest": [
+        {"lookback": lb, "hold_bars": hb, "rr": rr}
+        for lb in (20, 40) for hb in (6, 10) for rr in (1.5, 2.0)
+    ],
+    "momentum_continuation": [
+        {"body_atr": bd, "rr": rr} for bd in (0.8, 1.2) for rr in (1.5, 2.0)
+    ],
+    "range_fade": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+}
+
+_TF_LABEL = {60: "1m", 300: "5m", 900: "15m", 1800: "30m", 3600: "1h",
+             14400: "4h", 86400: "1d"}
+_DISCOVERY_TFS = (300, 900, 3600)
+
+_reg_lock = threading.RLock()
+_registered: set[str] = set()
+_json_cache: dict[str, tuple[tuple[int, int] | None, Any]] = {}
+_json_lock = threading.RLock()
+
+
+# ------------------------------------------------------------------ storage ---
+def storage_dir() -> Path:
+    raw = os.getenv("STORAGE_PATH", "").strip()
+    if raw:
+        p = Path(raw)
+        return p.parent if p.suffix else p
+    return Path("data")
+
+
+def registry_path() -> Path:
+    return storage_dir() / "learned_strategies.json"
+
+
+def shadow_path() -> Path:
+    return storage_dir() / "shadow_ledger.json"
+
+
+def reflection_path() -> Path:
+    return storage_dir() / "trade_reflections.json"
+
+
+def _touch_cloud() -> None:
+    try:
+        from bot import cloud_store
+        cloud_store.request_sync()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    key = str(path)
+    try:
+        st = path.stat()
+        fp: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return copy.deepcopy(default)
+    with _json_lock:
+        hit = _json_cache.get(key)
+        if hit and hit[0] == fp:
+            return copy.deepcopy(hit[1])
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return copy.deepcopy(default)
+    with _json_lock:
+        _json_cache[key] = (fp, data)
+    return copy.deepcopy(data)
+
+
+def _write_json(path: Path, data: Any) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
+        os.replace(tmp, path)
+        st = path.stat()
+        with _json_lock:
+            _json_cache[str(path)] = ((st.st_mtime_ns, st.st_size), copy.deepcopy(data))
+        _touch_cloud()
+    except Exception:  # noqa: BLE001 - learning must not break trading
+        pass
+
+
+def _default_fetch(symbol: str, tf: int, limit: int = DEFAULT_BARS_LIMIT) -> list[dict[str, float]]:
+    try:
+        from bot import live_validation
+        return live_validation.fetch_bars(symbol, int(tf), int(limit))
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _norm_bars(rows: Any) -> list[dict[str, float]]:
+    out: list[dict[str, float]] = []
+    for row in rows or []:
+        try:
+            if isinstance(row, dict):
+                t = float(row.get("t", row.get("time", row.get("timestamp", row.get("ts")))))
+                o = float(row.get("o", row.get("open")))
+                h = float(row.get("h", row.get("high")))
+                l = float(row.get("l", row.get("low")))
+                c = float(row.get("c", row.get("close")))
+            else:
+                if len(row) < 5:
+                    continue
+                t, o, h, l, c = (float(x) for x in row[:5])
+            if t > 1e11:
+                t /= 1000.0
+            if not all(math.isfinite(x) and x > 0 for x in (t, o, h, l, c)):
+                continue
+            if h < max(o, c) - 1e-9 or l > min(o, c) + 1e-9 or h < l:
+                continue
+            out.append({"t": t, "o": o, "h": h, "l": l, "c": c})
+        except (TypeError, ValueError, IndexError):
+            continue
+    out.sort(key=lambda b: b["t"])
+    dedup: list[dict[str, float]] = []
+    for b in out:
+        if dedup and abs(dedup[-1]["t"] - b["t"]) < 1e-6:
+            dedup[-1] = b
+        else:
+            dedup.append(b)
+    return dedup
+
+
+def _tf_label(tf: Any) -> str:
+    try:
+        return _TF_LABEL.get(int(tf or 0), f"{int(tf or 0)}s")
+    except (TypeError, ValueError):
+        return "5m"
+
+
+def _sfx(value: Any, digits: int = 2) -> str:
+    try:
+        return f"{float(value):+.{digits}f}R"
+    except (TypeError, ValueError):
+        return "n/a"
+
+
+# ---------------------------------------------------------------- indicators ---
+def indicators(bars: list[dict[str, float]]) -> dict[str, list[float | None]]:
+    """ATR(14), RSI(14), EMA20 and EMA50 series; causal for each bar index."""
+    n = len(bars)
+    atr: list[float | None] = [None] * n
+    rsi_s: list[float] = [50.0] * n
+    ema20: list[float] = [0.0] * n
+    ema50: list[float] = [0.0] * n
+    if n == 0:
+        return {"atr": atr, "rsi": rsi_s, "ema20": ema20, "ema50": ema50}
+    trs: list[float] = []
+    prev_close = None
+    for i, b in enumerate(bars):
+        tr = (b["h"] - b["l"]) if prev_close is None else max(
+            b["h"] - b["l"], abs(b["h"] - prev_close), abs(b["l"] - prev_close))
+        trs.append(max(float(tr), 1e-12))
+        prev_close = b["c"]
+        if i >= 13:
+            atr[i] = sum(trs[i - 13:i + 1]) / 14.0
+    gains: list[float] = []
+    losses: list[float] = []
+    avg_gain = avg_loss = 0.0
+    for i, b in enumerate(bars):
+        if i == 0:
+            ema20[i] = ema50[i] = b["c"]
+            rsi_s[i] = 50.0
+            continue
+        diff = b["c"] - bars[i - 1]["c"]
+        gain = max(diff, 0.0)
+        loss = max(-diff, 0.0)
+        gains.append(gain)
+        losses.append(loss)
+        if i == 1:
+            avg_gain, avg_loss = gain, loss
+        else:
+            avg_gain = (avg_gain * 13 + gain) / 14.0
+            avg_loss = (avg_loss * 13 + loss) / 14.0
+        if avg_loss <= 1e-12:
+            rsi_s[i] = 100.0 if avg_gain > 0 else 50.0
+        else:
+            rs = avg_gain / avg_loss
+            rsi_s[i] = 100.0 - 100.0 / (1.0 + rs)
+        a20, a50 = 2.0 / 21.0, 2.0 / 51.0
+        ema20[i] = (b["c"] - ema20[i - 1]) * a20 + ema20[i - 1]
+        ema50[i] = (b["c"] - ema50[i - 1]) * a50 + ema50[i - 1]
+    return {"atr": atr, "rsi": rsi_s, "ema20": ema20, "ema50": ema50}
+
+
+# ----------------------------------------------------------------- templates ---
+def _defaults(template: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    base: dict[str, Any] = {"lookback": 20, "tol": 0.15, "buf": 0.25, "rr": 2.0,
+                            "body_atr": 0.8, "hold_bars": 8, "rsi_hi": 65.0, "rsi_lo": 35.0}
+    if params:
+        base.update(params)
+    return base
+
+
+def template_signal(template: str, params: dict[str, Any] | None, bars: list[dict[str, float]],
+                    i: int, ind: dict[str, list[float | None]] | None = None) -> dict[str, Any] | None:
+    """Causal price-action signal at the close of bar ``i``. Returns a dict or None."""
+    if template not in TEMPLATES or i < 2 or i >= len(bars):
+        return None
+    p = _defaults(template, params)
+    lookback = max(6, int(p["lookback"]))
+    if i < lookback + 2:
+        return None
+    ind = ind or indicators(bars)
+    atr_v = ind["atr"][i] if i < len(ind["atr"]) else None
+    if atr_v is None or not math.isfinite(float(atr_v)) or atr_v <= 0:
+        return None
+    atr = float(atr_v)
+    tol = float(p["tol"]) * atr
+    buf = float(p["buf"]) * atr
+    rr = max(1.0, float(p["rr"]))
+    bar = bars[i]
+    o, h, l, c = bar["o"], bar["h"], bar["l"], bar["c"]
+    rng = h - l
+    if rng <= 0 or c <= 0:
+        return None
+    prior = bars[i - lookback:i]
+    res = max(b["h"] for b in prior)
+    sup = min(b["l"] for b in prior)
+    side = 0
+    stop = 0.0
+    quality = 0.65
+    note = ""
+
+    if template == "resistance_rejection":
+        if h >= res - tol and c < res and c < o and c <= h - 0.45 * rng:
+            side, stop, quality = -1, h + buf, 0.72
+            note = f"rejected {lookback}-bar high {res:.5g}"
+        elif l <= sup + tol and c > sup and c > o and c >= l + 0.45 * rng:
+            side, stop, quality = 1, l - buf, 0.72
+            note = f"held {lookback}-bar low {sup:.5g}"
+    elif template == "failed_breakout":
+        if h > res + tol and c < res and c < o:
+            side, stop, quality = -1, h + buf, 0.70
+            note = f"failed break above {res:.5g}"
+        elif l < sup - tol and c > sup and c > o:
+            side, stop, quality = 1, l - buf, 0.70
+            note = f"failed break below {sup:.5g}"
+    elif template == "level_breakout":
+        body = abs(c - o)
+        body_atr = float(p["body_atr"])
+        if c > res and (c - o) >= body_atr * atr and body >= 0.5 * atr and c >= h - 0.25 * rng:
+            side, stop, quality = 1, res - buf, 0.68
+            note = f"broke {lookback}-bar high {res:.5g}"
+        elif c < sup and (o - c) >= body_atr * atr and body >= 0.5 * atr and c <= l + 0.25 * rng:
+            side, stop, quality = -1, sup + buf, 0.68
+            note = f"broke {lookback}-bar low {sup:.5g}"
+        if side:
+            risk = abs(c - stop)
+            if risk <= 0 or risk > 2.5 * atr:
+                return None
+    elif template == "breakout_retest":
+        hold = max(2, int(p["hold_bars"]))
+        start = max(lookback + 1, i - hold)
+        for j in range(i - 1, start - 1, -1):
+            if j < lookback + 1:
+                break
+            pj = bars[j - lookback:j]
+            ph = max(b["h"] for b in pj)
+            pl = min(b["l"] for b in pj)
+            cj = bars[j]["c"]
+            if cj > ph:
+                if l <= ph + tol and c >= ph - 0.1 * atr and c > o:
+                    side, stop, quality = 1, min(l, ph) - buf, 0.70
+                    note = f"retest of broken high {ph:.5g}"
+                    break
+            elif cj < pl:
+                if h >= pl - tol and c <= pl + 0.1 * atr and c < o:
+                    side, stop, quality = -1, max(h, pl) + buf, 0.70
+                    note = f"retest of broken low {pl:.5g}"
+                    break
+    elif template == "momentum_continuation":
+        body = c - o
+        body_atr = float(p["body_atr"])
+        e20 = float(ind["ema20"][i] or c)
+        e50 = float(ind["ema50"][i] or c)
+        if (body >= body_atr * atr and c >= h - 0.25 * rng and e20 > e50
+                and c > e20 and c - e20 <= 3.0 * atr):
+            side, stop, quality = 1, c - 0.8 * atr, 0.66
+            note = "momentum thrust long above EMA20/50"
+        elif (body <= -body_atr * atr and c <= l + 0.25 * rng and e20 < e50
+              and c < e20 and e20 - c <= 3.0 * atr):
+            side, stop, quality = -1, c + 0.8 * atr, 0.66
+            note = "momentum thrust short below EMA20/50"
+    elif template == "range_fade":
+        rv = float(ind["rsi"][i] or 50.0)
+        if h >= res - tol and c < res and rv >= float(p["rsi_hi"]):
+            side, stop, quality = -1, h + buf, 0.64
+            note = f"range-top fade RSI {rv:.0f}"
+        elif l <= sup + tol and c > sup and rv <= float(p["rsi_lo"]):
+            side, stop, quality = 1, l - buf, 0.64
+            note = f"range-low fade RSI {rv:.0f}"
+
+    if side == 0:
+        return None
+    risk = side * (c - stop)
+    if not (math.isfinite(risk) and risk > 0 and risk <= c * 0.10):
+        return None
+    target = c + side * rr * risk
+    return {"side": side, "stop": float(stop), "target": float(target), "atr": atr,
+            "quality": quality, "note": note, "rr": rr}
+
+
+def scan_signals(template: str, params: dict[str, Any] | None, bars: list[dict[str, float]],
+                 ind: dict[str, list[float | None]] | None = None) -> list[dict[str, Any]]:
+    ind = ind or indicators(bars)
+    out: list[dict[str, Any]] = []
+    start = max(30, int(_defaults(template, params)["lookback"]) + 2)
+    for i in range(start, len(bars)):
+        sig = template_signal(template, params, bars, i, ind)
+        if sig:
+            out.append({"i": i, **sig})
+    return out
+
+
+# --------------------------------------------------------------- simulation ---
+def _cost_price(symbol: str, price: float, overrides: dict[str, Any] | None = None) -> float:
+    try:
+        from bot.costs import round_trip_cost_price
+        return max(0.0, float(round_trip_cost_price(symbol, price, overrides or {})))
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def trade_stats(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    if not trades:
+        return {"n": 0, "exp_r": 0.0, "avg_r": 0.0, "avg_rr": 0.0, "win_rate": 0.0,
+                "profit_factor": 0.0, "total_r": 0.0, "max_dd": 0.0,
+                "recent_exp_r": 0.0, "recent_n": 0, "avg_win_r": 0.0, "avg_loss_r": 0.0}
+    ordered = sorted(trades, key=lambda t: (float(t.get("exit_t") or 0), int(t.get("exit_i") or 0)))
+    rs = [float(t.get("net_r") or 0.0) for t in ordered]
+    wins = [r for r in rs if r > 0]
+    losses = [r for r in rs if r <= 0]
+    gw, gl = sum(wins), abs(sum(losses))
+    cum = peak = dd = 0.0
+    for r in rs:
+        cum += r
+        peak = max(peak, cum)
+        dd = max(dd, peak - cum)
+    tail = ordered[-max(5, len(ordered) // 3):]
+    recent = [float(t.get("net_r") or 0.0) for t in tail]
+    avg_win = (sum(wins) / len(wins)) if wins else 0.0
+    avg_loss = (sum(losses) / len(losses)) if losses else 0.0
+    avg_rr = (avg_win / abs(avg_loss)) if avg_loss < -1e-12 else (99.0 if wins else 0.0)
+    exp_r = sum(rs) / len(rs)
+    return {
+        "n": len(rs), "exp_r": exp_r, "avg_r": exp_r, "avg_rr": avg_rr,
+        "win_rate": len(wins) / len(rs),
+        "profit_factor": (gw / gl) if gl > 1e-12 else (99.0 if gw > 0 else 0.0),
+        "total_r": sum(rs), "max_dd": dd,
+        "recent_exp_r": sum(recent) / len(recent), "recent_n": len(recent),
+        "avg_win_r": avg_win, "avg_loss_r": avg_loss,
+    }
+
+
+def simulate_signals(signals: list[dict[str, Any]], bars: list[dict[str, float]], symbol: str,
+                     *, cost_overrides: dict[str, Any] | None = None,
+                     min_rr: float = 1.5, max_hold: int = MAX_HOLD_BARS) -> list[dict[str, Any]]:
+    """Conservative one-position simulation: next-bar-open entry, stop before target."""
+    by_i: dict[int, dict[str, Any]] = {}
+    for s in signals:
+        by_i.setdefault(int(s["i"]), s)
+    trades: list[dict[str, Any]] = []
+    n = len(bars)
+    pos: dict[str, Any] | None = None
+    pending: dict[str, Any] | None = None
+
+    def close_pos(exit_price: float, j: int, reason: str) -> None:
+        nonlocal pos
+        if pos is None:
+            return
+        side = pos["side"]
+        risk = pos["risk"]
+        net_r = side * (exit_price - pos["entry"]) / risk - pos["cost"] / risk
+        trades.append({
+            "side": side, "entry_i": pos["entry_i"], "exit_i": j,
+            "entry": pos["entry"], "exit": exit_price, "risk": risk,
+            "gross_r": side * (exit_price - pos["entry"]) / risk,
+            "net_r": net_r, "reason": reason,
+            "entry_t": bars[pos["entry_i"]]["t"], "exit_t": bars[j]["t"],
+        })
+        pos = None
+
+    for i, bar in enumerate(bars):
+        if pos is None and pending is not None:
+            sig = pending
+            pending = None
+            side = int(sig["side"])
+            entry = float(bar["o"])
+            stop = float(sig["stop"])
+            risk = side * (entry - stop)
+            if (math.isfinite(risk) and risk > 0 and risk <= entry * 0.25):
+                cost = _cost_price(symbol, entry, cost_overrides)
+                target = float(sig["target"])
+                min_reward = max(min_rr, 1.5) * (risk + cost) + cost
+                if side * (target - entry) < min_reward:
+                    target = entry + side * max(2.0 * risk, min_reward)
+                pos = {"side": side, "entry": entry, "entry_i": i, "stop": stop,
+                       "target": target, "risk": risk, "cost": cost}
+        if pos is not None:
+            side, entry, stop, target = pos["side"], pos["entry"], pos["stop"], pos["target"]
+            hit = None
+            if side > 0:
+                if bar["l"] <= stop:
+                    hit = (stop, "stop")
+                elif bar["h"] >= target:
+                    hit = (target, "target")
+            else:
+                if bar["h"] >= stop:
+                    hit = (stop, "stop")
+                elif bar["l"] <= target:
+                    hit = (target, "target")
+            if hit is not None:
+                close_pos(hit[0], i, hit[1])
+            elif i - pos["entry_i"] >= max_hold:
+                close_pos(float(bar["c"]), i, "time")
+        if pos is None and i in by_i and i < n - 1:
+            pending = by_i[i]
+    if pos is not None:
+        close_pos(float(bars[-1]["c"]), n - 1, "end")
+    return trades
+
+
+def evaluate_template(template: str, params: dict[str, Any] | None, symbol: str, tf: int,
+                      bars: list[dict[str, float]], *, cost_overrides: dict[str, Any] | None = None,
+                      ind: dict[str, list[float | None]] | None = None) -> dict[str, Any]:
+    ind = ind or indicators(bars)
+    sigs = scan_signals(template, params, bars, ind)
+    trades = simulate_signals(sigs, bars, symbol, cost_overrides=cost_overrides)
+    split_t = bars[int(len(bars) * 0.7)]["t"] if len(bars) >= 20 else bars[-1]["t"]
+    train = [t for t in trades if t["entry_t"] <= split_t]
+    test = [t for t in trades if t["entry_t"] > split_t]
+    met = trade_stats(trades)
+    met = {**met, "signals": len(sigs), "window_start": bars[0]["t"],
+           "window_end": bars[-1]["t"]}
+    return {"trades": trades, "metrics": met, "train": trade_stats(train),
+            "test": trade_stats(test), "signals": len(sigs)}
+
+
+def _objective(rep: dict[str, Any]) -> float:
+    m, test = rep["metrics"], rep["test"]
+    if int(test.get("n") or 0) < 4:
+        return float(m.get("exp_r") or 0.0)
+    return (0.20 * float(m.get("exp_r") or 0.0)
+            + 0.35 * float(m.get("recent_exp_r") or 0.0)
+            + 0.45 * float(test.get("exp_r") or 0.0))
+
+
+def _qualifies(metrics: dict[str, Any], train: dict[str, Any], test: dict[str, Any]) -> bool:
+    return bool(
+        int(metrics.get("n") or 0) >= MIN_DISCOVERY_TRADES
+        and float(metrics.get("exp_r") or 0.0) >= 0.06
+        and float(metrics.get("profit_factor") or 0.0) >= 1.2
+        and float(metrics.get("recent_exp_r") or 0.0) >= 0.0
+        and int(train.get("n") or 0) >= 6 and float(train.get("exp_r") or 0.0) > 0.0
+        and int(test.get("n") or 0) >= 4 and float(test.get("exp_r") or 0.0) > 0.0
+    )
+
+
+# ------------------------------------------------------------------ registry ---
+def _empty_registry() -> dict[str, Any]:
+    return {"schema": SCHEMA, "rotation": 0, "strategies": {}, "updated": 0.0}
+
+
+def registry() -> dict[str, Any]:
+    data = _read_json(registry_path(), _empty_registry())
+    if not isinstance(data, dict):
+        data = _empty_registry()
+    if not isinstance(data.get("strategies"), dict):
+        data["strategies"] = {}
+    return data
+
+
+def _save_registry(data: dict[str, Any]) -> None:
+    data["schema"] = SCHEMA
+    data["updated"] = time.time()
+    _write_json(registry_path(), data)
+
+
+def mode_name(template: str, symbol: str, tf: Any) -> str:
+    sym = "".join(ch for ch in str(symbol).lower() if ch.isalnum()) or "market"
+    return f"pa_{template}_{sym}_{_tf_label(tf)}"[:64]
+
+
+def learned_entries() -> list[dict[str, Any]]:
+    return list((registry().get("strategies") or {}).values())
+
+
+def active_modes() -> tuple[str, ...]:
+    return tuple(sorted(
+        m for m, e in (registry().get("strategies") or {}).items()
+        if isinstance(e, dict) and e.get("status") in ("learning", "library")
+    ))
+
+
+def is_learned_mode(mode: str) -> bool:
+    return str(mode or "").startswith("pa_") and mode in (registry().get("strategies") or {})
+
+
+def is_retired(mode: str) -> bool:
+    e = (registry().get("strategies") or {}).get(str(mode or ""))
+    return bool(e and e.get("status") == "retired")
+
+
+def mode_params(mode: str) -> dict[str, Any] | None:
+    e = (registry().get("strategies") or {}).get(str(mode or ""))
+    if not isinstance(e, dict) or e.get("status") not in ("learning", "library"):
+        return None
+    return dict(e)
+
+
+def set_card_id(mode: str, card_id: str) -> None:
+    reg = registry()
+    e = reg["strategies"].get(mode)
+    if isinstance(e, dict) and e.get("card_id") != card_id:
+        e["card_id"] = card_id
+        _save_registry(reg)
+
+
+def _strategy_entry(e: dict[str, Any]) -> dict[str, Any]:
+    m = e.get("metrics") or {}
+    tf = e.get("tf") or 0
+    label = e.get("timeframe") or _tf_label(tf)
+    title = e.get("title") or e.get("mode")
+    rules = [TEMPLATE_RULES.get(e.get("template"), "Learned price-action pattern."),
+             "Parameters: " + json.dumps(e.get("params") or {}, sort_keys=True),
+             f"Symbol: {e.get('symbol')} · timeframe: {label}."]
+    warnings = list(e.get("warnings") or [])
+    status = e.get("status") or "learning"
+    if status == "retired":
+        warnings = ["Retired by the background study after recent results turned negative."] + warnings
+    elif status == "watch":
+        warnings = ["On watch: recent results are no longer positive. Not auto-traded until it passes again."] + warnings
+    metrics = {
+        "trades": int(m.get("n") or 0), "expectancy": float(m.get("avg_r") or 0.0),
+        "avg_r": float(m.get("avg_r") or 0.0), "avg_rr": float(m.get("avg_rr") or 0.0),
+        "win_rate": float(m.get("win_rate") or 0.0),
+        "profit_factor": float(m.get("profit_factor") or 0.0),
+        "total_r": float(m.get("total_r") or 0.0), "max_dd": float(m.get("max_dd") or 0.0),
+        "recent_r": float(m.get("recent_exp_r") or 0.0), "timeframe": label,
+    }
+    live = e.get("live") or {}
+    if live:
+        metrics.update({
+            "live_n": int(live.get("n") or 0), "live_avg_r": float(live.get("avg_r") or 0.0),
+            "live_avg_rr": float(live.get("avg_rr") or 0.0),
+            "live_recent_r": float(live.get("recent_r") or 0.0),
+        })
+    return {
+        "mode": e["mode"], "title": title, "family": "market memory (price action)",
+        "timeframe": label, "source": "tlbot market study (price bars only)",
+        "source_type": "bot learned", "rules": rules,
+        "why": ["Learned from price action on this market. Tested net of fees with a "
+                "train/test split and re-tested by the background backtest every cycle."],
+        "warnings": warnings, "status": "library" if status in ("library", "learning") else "library",
+        "learned": True, "learned_status": status,
+        "default_params": dict(e.get("params") or {}),
+        "default_metrics": metrics, "metrics": dict(metrics),
+        "params": dict(e.get("params") or {}),
+        "default_train": dict(e.get("train") or {}), "default_test": dict(e.get("test") or {}),
+        "card_id": e.get("card_id") or "",
+        "active": status in ("library", "learning"),
+    }
+
+
+def refresh_registries() -> tuple[list[str], list[str]]:
+    """Sync learned modes into the strategy/desk registries. Returns (added, removed)."""
+    reg = registry()
+    strategies = reg.get("strategies") or {}
+    active = {m for m, e in strategies.items()
+              if isinstance(e, dict) and e.get("status") in ("library", "learning")}
+    try:
+        from bot.models import SUPPORTED_STRATEGY_MODES
+        for m in [m for m in list(SUPPORTED_STRATEGY_MODES) if str(m).startswith("pa_") and m not in active]:
+            SUPPORTED_STRATEGY_MODES.discard(m)
+        for m in active:
+            SUPPORTED_STRATEGY_MODES.add(m)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from bot import desk_strategies as ds
+        for m in [m for m in list(ds.STRATEGIES) if str(m).startswith("pa_") and m not in strategies]:
+            ds.STRATEGIES.pop(m, None)
+        for m, e in strategies.items():
+            if isinstance(e, dict):
+                ds.STRATEGIES[m] = _strategy_entry(e)
+                ds.MODE_TIMEFRAMES[m] = int(e.get("tf") or 300)
+    except Exception:  # noqa: BLE001
+        pass
+    with _reg_lock:
+        prev = set(_registered)
+        if not prev:
+            added: list[str] = []
+            removed: list[str] = []
+        else:
+            added = sorted(active - prev)
+            removed = sorted(prev - active)
+        _registered.clear()
+        _registered.update(active)
+    return added, removed
+
+
+# -------------------------------------------------------------------- shadow ---
+def _empty_shadow() -> dict[str, Any]:
+    return {"schema": SCHEMA, "open": [], "resolved": []}
+
+
+def _load_shadow() -> dict[str, Any]:
+    data = _read_json(shadow_path(), _empty_shadow())
+    if not isinstance(data, dict):
+        data = _empty_shadow()
+    data.setdefault("open", [])
+    data.setdefault("resolved", [])
+    return data
+
+
+def _save_shadow(data: dict[str, Any]) -> None:
+    data["schema"] = SCHEMA
+    data["open"] = list(data.get("open") or [])[-300:]
+    data["resolved"] = list(data.get("resolved") or [])[-800:]
+    _write_json(shadow_path(), data)
+
+
+def record_skip(user_id: Any, symbol: str, mode: str, tf: Any, side: Any, entry: Any,
+                stop: Any, target: Any, atr: Any, ts: Any, reason: str = "") -> None:
+    """Track a setup the brain skipped so its would-be outcome is still learned."""
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return
+    try:
+        entry = float(entry); side = int(side); ts = float(ts); tf = int(tf or 0)
+    except (TypeError, ValueError):
+        return
+    if not (entry > 0 and side in (1, -1)):
+        return
+    atr_v = float(atr) if isinstance(atr, (int, float)) and math.isfinite(float(atr)) and float(atr) > 0 else entry * 0.002
+    try:
+        stop_v = float(stop)
+    except (TypeError, ValueError):
+        stop_v = 0.0
+    if not (math.isfinite(stop_v) and side * (entry - stop_v) > 0):
+        stop_v = entry - side * 1.2 * atr_v
+    risk = abs(entry - stop_v)
+    if not (risk > 0 and risk <= entry * 0.25):
+        return
+    try:
+        tgt_v = float(target)
+    except (TypeError, ValueError):
+        tgt_v = 0.0
+    if not (math.isfinite(tgt_v) and side * (tgt_v - entry) >= 0.8 * risk):
+        tgt_v = entry + side * 2.0 * risk
+    data = _load_shadow()
+    window = max(tf * 1.5, 120.0)
+    for c in data["open"]:
+        if (c.get("user_id") == uid and c.get("symbol") == str(symbol).upper()
+                and c.get("mode") == mode and int(c.get("tf") or 0) == tf
+                and int(c.get("side") or 0) == side and abs(ts - float(c.get("ts") or 0)) < window):
+            return
+    data["open"].append({
+        "id": f"{uid}:{symbol}:{mode}:{int(ts * 1000)}",
+        "user_id": uid, "symbol": str(symbol).upper(), "mode": str(mode), "tf": tf,
+        "side": side, "entry": entry, "stop": stop_v, "target": tgt_v,
+        "risk": risk, "atr": atr_v, "ts": ts,
+        "expires_at": ts + max(tf * 4.0, 3600.0),
+        "cost": _cost_price(str(symbol), entry), "reason": str(reason)[:160],
+    })
+    _save_shadow(data)
+
+
+def _resolve_candidate(c: dict[str, Any], exit_price: float, ts: float, reason: str) -> dict[str, Any]:
+    side = int(c["side"])
+    risk = max(float(c["risk"] or 0.0), 1e-12)
+    entry = float(c["entry"])
+    net_r = side * (float(exit_price) - entry) / risk - float(c.get("cost") or 0.0) / risk
+    opened = float(c.get("ts") or ts)
+    hour = time.gmtime(opened).tm_hour
+    return {
+        "id": c.get("id"), "user_id": int(c.get("user_id") or 0),
+        "symbol": c.get("symbol"), "mode": c.get("mode"), "tf": int(c.get("tf") or 0),
+        "side": side, "ts": opened, "resolved_ts": float(ts),
+        "entry": entry, "exit": float(exit_price), "reason": reason,
+        "r": net_r, "win": net_r > 0.0, "hour": hour, "block": hour // 4,
+        "skip_reason": c.get("reason") or "",
+    }
+
+
+def note_price(symbol: str, price: float, ts: float) -> None:
+    """Resolve open shadow candidates for one market against a live tick."""
+    sym = str(symbol or "").upper()
+    try:
+        price = float(price); ts = float(ts)
+    except (TypeError, ValueError):
+        return
+    if not (math.isfinite(price) and price > 0):
+        return
+    data = _load_shadow()
+    if not data["open"]:
+        return
+    keep: list[dict[str, Any]] = []
+    changed = False
+    for c in data["open"]:
+        if str(c.get("symbol") or "").upper() != sym:
+            keep.append(c)
+            continue
+        side = int(c.get("side") or 0)
+        stop = float(c.get("stop") or 0.0)
+        target = float(c.get("target") or 0.0)
+        if side * (price - stop) <= 0:
+            data["resolved"].append(_resolve_candidate(c, stop, ts, "stop"))
+            changed = True
+        elif side * (price - target) >= 0:
+            data["resolved"].append(_resolve_candidate(c, target, ts, "target"))
+            changed = True
+        elif ts >= float(c.get("expires_at") or 0.0):
+            data["resolved"].append(_resolve_candidate(c, price, ts, "time"))
+            changed = True
+        else:
+            keep.append(c)
+    if changed:
+        data["open"] = keep
+        _save_shadow(data)
+
+
+def resolve_with_bars(symbol: str, tf: int, bars: list[dict[str, float]]) -> int:
+    """Resolve open shadow candidates from OHLC bars (stop checked before target)."""
+    sym = str(symbol or "").upper()
+    if not bars:
+        return 0
+    data = _load_shadow()
+    if not data["open"]:
+        return 0
+    keep: list[dict[str, Any]] = []
+    changed = 0
+    for c in data["open"]:
+        if str(c.get("symbol") or "").upper() != sym:
+            keep.append(c)
+            continue
+        side = int(c.get("side") or 0)
+        stop, target = float(c.get("stop") or 0.0), float(c.get("target") or 0.0)
+        ts0 = float(c.get("ts") or 0.0)
+        expires = float(c.get("expires_at") or 0.0)
+        resolved = False
+        last_bar = None
+        for b in bars:
+            if b["t"] + int(tf or 0) <= ts0:
+                continue
+            last_bar = b
+            if side > 0:
+                if b["l"] <= stop:
+                    data["resolved"].append(_resolve_candidate(c, stop, b["t"], "stop"))
+                    resolved = True; break
+                if b["h"] >= target:
+                    data["resolved"].append(_resolve_candidate(c, target, b["t"], "target"))
+                    resolved = True; break
+            else:
+                if b["h"] >= stop:
+                    data["resolved"].append(_resolve_candidate(c, stop, b["t"], "stop"))
+                    resolved = True; break
+                if b["l"] <= target:
+                    data["resolved"].append(_resolve_candidate(c, target, b["t"], "target"))
+                    resolved = True; break
+            if b["t"] >= expires:
+                data["resolved"].append(_resolve_candidate(c, b["c"], b["t"], "time"))
+                resolved = True; break
+        if resolved:
+            changed += 1
+        elif last_bar is not None and last_bar["t"] >= expires:
+            data["resolved"].append(_resolve_candidate(c, last_bar["c"], last_bar["t"], "time"))
+            changed += 1
+        elif ts0 + max(int(tf or 0) * 4.0, 3600.0) < bars[-1]["t"] - max(int(tf or 0) * 4.0, 3600.0):
+            data["resolved"].append(_resolve_candidate(c, bars[-1]["c"], bars[-1]["t"], "expired"))
+            changed += 1
+        else:
+            keep.append(c)
+    if changed:
+        data["open"] = keep
+        _save_shadow(data)
+    return changed
+
+
+def shadow_evidence(user_id: Any, symbol: str, mode: str) -> dict[str, Any]:
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return {"n": 0, "wins": 0, "avg_r": 0.0, "recent_r": 0.0, "net_r": 0.0}
+    rows = [r for r in _load_shadow().get("resolved", [])
+            if int(r.get("user_id") or 0) == uid
+            and str(r.get("symbol") or "").upper() == str(symbol or "").upper()
+            and r.get("mode") == mode]
+    rows.sort(key=lambda r: float(r.get("resolved_ts") or 0.0))
+    rows = rows[-60:]
+    if not rows:
+        return {"n": 0, "wins": 0, "avg_r": 0.0, "recent_r": 0.0, "net_r": 0.0}
+    rs = [float(r.get("r") or 0.0) for r in rows]
+    tail = rs[-max(3, len(rs) // 2):]
+    return {"n": len(rs), "wins": sum(1 for x in rs if x > 0),
+            "avg_r": sum(rs) / len(rs), "recent_r": sum(tail) / len(tail),
+            "net_r": sum(rs)}
+
+
+def shadow_rows(user_id: Any, since: float = 0.0) -> list[dict[str, Any]]:
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return []
+    out: list[dict[str, Any]] = []
+    for r in _load_shadow().get("resolved", []):
+        if int(r.get("user_id") or 0) != uid:
+            continue
+        if float(r.get("resolved_ts") or 0.0) < since:
+            continue
+        rv = float(r.get("r") or 0.0)
+        hour = int(r.get("hour") if r.get("hour") is not None else time.gmtime(float(r.get("ts") or 0)).tm_hour)
+        out.append({
+            "id": r.get("id"), "symbol": r.get("symbol"), "mode": r.get("mode"),
+            "tf": int(r.get("tf") or 0), "side": int(r.get("side") or 0),
+            "opened_at": float(r.get("ts") or 0.0), "closed_at": float(r.get("resolved_ts") or 0.0),
+            "r": rv, "net": rv, "net_r": rv, "fees": 0.0, "win": rv > 0.0,
+            "hour": hour, "block": hour // 4, "shadow": True,
+            "exit_reason": f"shadow {r.get('reason') or ''}".strip(),
+            "allout": 1, "executed": 0, "is_paper": 1,
+        })
+    return out
+
+
+def shadow_totals(user_id: Any = None) -> dict[str, Any]:
+    rows = _load_shadow().get("resolved", [])
+    if user_id is not None:
+        try:
+            uid = int(user_id)
+            rows = [r for r in rows if int(r.get("user_id") or 0) == uid]
+        except (TypeError, ValueError):
+            rows = []
+    wins = sum(1 for r in rows if float(r.get("r") or 0.0) > 0)
+    rs = [float(r.get("r") or 0.0) for r in rows]
+    return {"n": len(rows), "wins": wins, "avg_r": (sum(rs) / len(rs)) if rs else 0.0,
+            "net_r": sum(rs), "open": len(_load_shadow().get("open", []))}
+
+
+# ---------------------------------------------------------------- reflection ---
+def _empty_reflect() -> dict[str, Any]:
+    return {"schema": SCHEMA, "users": {}}
+
+
+def _load_reflect() -> dict[str, Any]:
+    data = _read_json(reflection_path(), _empty_reflect())
+    if not isinstance(data, dict) or not isinstance(data.get("users"), dict):
+        data = _empty_reflect()
+    return data
+
+
+def _save_reflect(data: dict[str, Any]) -> None:
+    data["schema"] = SCHEMA
+    _write_json(reflection_path(), data)
+
+
+def _atr_at(bars: list[dict[str, float]], ind: dict[str, list[float | None]], i: int) -> float:
+    if 0 <= i < len(ind["atr"]) and ind["atr"][i]:
+        return float(ind["atr"][i])
+    return 0.0
+
+
+def reflect_trade(trade: dict[str, Any], bars: list[dict[str, float]], tf: int, now: float) -> dict[str, Any] | None:
+    """Measure one closed trade against the bars around it. Never raises."""
+    try:
+        side = int(trade.get("side") or 0)
+        entry = float(trade.get("entry") or 0.0)
+        exit_px = float(trade.get("exit") or 0.0)
+        opened = float(trade.get("opened_at") or trade.get("closed_at") or 0.0)
+        closed = float(trade.get("closed_at") or opened)
+        if side not in (1, -1) or entry <= 0 or exit_px <= 0 or not bars:
+            return None
+        ind = indicators(bars)
+        # index of the bar that contains the entry
+        entry_i = 0
+        for j, b in enumerate(bars):
+            if b["t"] <= opened + 1e-6:
+                entry_i = j
+            else:
+                break
+        exit_i = entry_i
+        for j in range(entry_i, len(bars)):
+            if bars[j]["t"] <= closed + 1e-6:
+                exit_i = j
+            else:
+                break
+        risk_unit = _atr_at(bars, ind, entry_i) or abs(entry - exit_px) or entry * 0.002
+        risk_unit = max(risk_unit, 1e-9)
+        max_fav = entry
+        max_adv = entry
+        for b in bars[entry_i:exit_i + 1]:
+            if side > 0:
+                max_fav = max(max_fav, b["h"])
+                max_adv = min(max_adv, b["l"])
+            else:
+                max_fav = min(max_fav, b["l"])
+                max_adv = max(max_adv, b["h"])
+        mfe_r = side * (max_fav - entry) / risk_unit
+        mae_r = max(0.0, side * (entry - max_adv) / risk_unit)
+        pullback = max(0.0, side * (entry - max_adv) / risk_unit)
+        # How far the entry was from the recent 5-bar pullback: high chase means
+        # an earlier signal or a resting limit would have got a better price.
+        prior_bars = bars[max(0, entry_i - 5):entry_i]
+        chase = 0.0
+        if prior_bars:
+            if side > 0:
+                chase = max(0.0, (entry - min(b["l"] for b in prior_bars)) / risk_unit)
+            else:
+                chase = max(0.0, (max(b["h"] for b in prior_bars) - entry) / risk_unit)
+        left_r = 0.0
+        post = [b for b in bars[exit_i + 1:exit_i + 13]]
+        if post:
+            if side > 0:
+                best_after = max(b["h"] for b in post)
+                left_r = max(0.0, (best_after - exit_px) / risk_unit)
+            else:
+                worst_after = min(b["l"] for b in post)
+                left_r = max(0.0, (exit_px - worst_after) / risk_unit)
+        r = float(trade.get("r") or 0.0)
+        win = bool(trade.get("net", 0.0) > 0 or r > 0)
+        return {
+            "trade_id": trade.get("id"), "symbol": trade.get("symbol"),
+            "mode": trade.get("mode"), "tf": int(trade.get("tf") or tf or 300),
+            "side": side, "entry": entry, "exit": exit_px,
+            "opened_at": opened, "closed_at": closed, "r": r, "win": win,
+            "mfe_r": round(mfe_r, 3), "mae_r": round(mae_r, 3),
+            "best_exit_r": round(mfe_r, 3),
+            "inside_giveback_r": round(max(0.0, mfe_r - max(0.0, r)), 3),
+            "left_on_table_r": round(left_r, 3),
+            "continued_after_exit": left_r >= 0.25,
+            "max_pullback_atr": round(pullback, 3),
+            "entry_chase_atr": round(chase, 3),
+            "limit_atr_better": 0.25,
+            "limit_would_fill": pullback >= 0.25,
+            "bars_in_trade": max(1, exit_i - entry_i + 1),
+            "exit_reason": trade.get("exit_reason") or "",
+            "reflected_at": float(now),
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def reflection_summary(user_id: Any, symbol: str | None = None, mode: str | None = None) -> dict[str, Any]:
+    try:
+        uid = str(int(user_id))
+    except (TypeError, ValueError):
+        return {"n": 0, "wins": 0, "target_scale": 1.0, "limit_fill_share": 0.0, "avg_left_r": 0.0}
+    data = (_load_reflect().get("users") or {}).get(uid) or {}
+    rows = list((data.get("trades") or {}).values())
+    if symbol:
+        rows = [r for r in rows if str(r.get("symbol") or "").upper() == str(symbol).upper()]
+    if mode:
+        rows = [r for r in rows if r.get("mode") == mode]
+    rows.sort(key=lambda r: float(r.get("closed_at") or 0.0))
+    rows = [r for r in rows if isinstance(r, dict)][-100:]
+    if not rows:
+        return {"n": 0, "wins": 0, "target_scale": 1.0, "limit_fill_share": 0.0,
+                "avg_left_r": 0.0, "avg_left_wins_r": 0.0, "continued_share": 0.0,
+                "avg_pullback_atr": 0.0, "avg_mfe_r": 0.0, "avg_mae_r": 0.0,
+                "avg_giveback_r": 0.0, "limit_atr_better": 0.0, "advice": ""}
+    wins = [r for r in rows if r.get("win")]
+    n = len(rows)
+    nw = len(wins)
+    def _mean(xs: Iterable[float]) -> float:
+        xs = list(xs)
+        return sum(xs) / len(xs) if xs else 0.0
+    left_all = _mean(float(r.get("left_on_table_r") or 0.0) for r in rows)
+    left_wins = _mean(float(r.get("left_on_table_r") or 0.0) for r in wins)
+    continued = (sum(1 for r in wins if r.get("continued_after_exit")) / nw) if nw else 0.0
+    pullback = _mean(float(r.get("max_pullback_atr") or 0.0) for r in rows)
+    limit_fill = sum(1 for r in rows if r.get("limit_would_fill")) / n
+    mfe = _mean(float(r.get("mfe_r") or 0.0) for r in rows)
+    mae = _mean(float(r.get("mae_r") or 0.0) for r in rows)
+    giveback = _mean(float(r.get("inside_giveback_r") or 0.0) for r in wins)
+    chase = _mean(float(r.get("entry_chase_atr") or 0.0) for r in rows)
+    scale = 1.0
+    if nw >= 5 and continued >= 0.60 and left_wins >= 0.25:
+        scale = 1.15
+    if nw >= 8 and continued >= 0.70 and left_wins >= 0.60:
+        scale = 1.25
+    limit_atr = 0.25 if (n >= 5 and limit_fill >= 0.60 and pullback >= 0.30) else 0.0
+    advice = ""
+    if scale > 1.0:
+        advice = (f"winners keep running after the exit ({continued * 100:.0f}% of wins, "
+                  f"{left_wins:+.2f}R left): target widened to {scale:.2f}x")
+    elif limit_atr > 0:
+        advice = (f"a limit {limit_atr:.2f} ATR better would have filled on "
+                  f"{limit_fill * 100:.0f}% of trades")
+    elif n >= 5:
+        advice = "no clear exit or entry improvement yet"
+    return {
+        "n": n, "wins": nw, "target_scale": scale, "limit_fill_share": round(limit_fill, 3),
+        "avg_left_r": round(left_all, 3), "avg_left_wins_r": round(left_wins, 3),
+        "continued_share": round(continued, 3), "avg_pullback_atr": round(pullback, 3),
+        "avg_mfe_r": round(mfe, 3), "avg_mae_r": round(mae, 3),
+        "avg_giveback_r": round(giveback, 3), "avg_entry_chase_atr": round(chase, 3),
+        "limit_atr_better": limit_atr,
+        "advice": advice, "updated_at": max(float(r.get("reflected_at") or 0.0) for r in rows),
+    }
+
+
+def target_scale(user_id: Any, symbol: str, mode: str, tf: Any = None) -> tuple[float, str]:
+    """Evidence-gated profit-target multiplier from the win maximizer (1.0 = no change)."""
+    try:
+        s = reflection_summary(user_id, symbol=symbol, mode=mode)
+        if int(s.get("n") or 0) < 8:
+            s = reflection_summary(user_id, mode=mode)
+        scale = float(s.get("target_scale") or 1.0)
+        if scale > 1.0 and int(s.get("wins") or 0) >= 5:
+            return min(1.25, scale), str(s.get("advice") or "")
+    except Exception:  # noqa: BLE001
+        pass
+    return 1.0, ""
+
+
+def reflection_text(user_id: Any) -> str:
+    s = reflection_summary(user_id)
+    if int(s.get("n") or 0) < 3:
+        return ""
+    bits = []
+    if s.get("wins"):
+        bits.append(f"{s['wins']}/{s['n']} wins left {float(s.get('avg_left_wins_r') or 0.0):+.2f}R "
+                    f"after exit ({float(s.get('continued_share') or 0.0) * 100:.0f}% kept running)")
+    bits.append(f"better entry pullback {float(s.get('avg_pullback_atr') or 0.0):.2f} ATR "
+                f"(limit fill {float(s.get('limit_fill_share') or 0.0) * 100:.0f}%"
+                f", entry chase {float(s.get('avg_entry_chase_atr') or 0.0):.2f} ATR)")
+    if s.get("target_scale", 1.0) > 1.0:
+        bits.append(f"target scale {s['target_scale']:.2f}x")
+    return "Wins study: " + "; ".join(bits) + "."
+
+
+def reflect_cycle(store: Any = None, fetch_fn: Callable[..., Any] | None = None,
+                  now: float | None = None) -> dict[str, Any]:
+    """Review recent closed trades the bot has not studied yet."""
+    now_ts = float(now if now is not None else time.time())
+    out: dict[str, Any] = {"reviewed": 0, "errors": []}
+    if store is None:
+        return out
+    try:
+        from bot import live_validation
+        from bot.brain import Brain
+        uids = live_validation._user_ids(store)
+    except Exception:  # noqa: BLE001
+        return out
+    data = _load_reflect()
+    changed = False
+    for uid in uids:
+        try:
+            brain = Brain.for_store(store)
+            trades = brain.trades(int(uid))
+        except Exception:  # noqa: BLE001
+            continue
+        user = data["users"].setdefault(str(uid), {"trades": {}, "updated": 0.0})
+        seen = user.setdefault("trades", {})
+        pending = [t for t in trades
+                   if str(t.get("id")) not in seen and t.get("entry") and t.get("exit")
+                   and float(t.get("closed_at") or 0.0) >= now_ts - 10 * 86400]
+        pending.sort(key=lambda t: float(t.get("closed_at") or 0.0))
+        pending = pending[-10:]
+        by_pair: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        for t in pending:
+            tf = int(t.get("tf") or 0) or 300
+            by_pair.setdefault((str(t.get("symbol") or "").upper(), tf), []).append(t)
+        fetch_cache: dict[tuple[str, int], list[dict[str, float]]] = {}
+        for (sym, tf), rows in by_pair.items():
+            key = (sym, tf)
+            if key not in fetch_cache:
+                try:
+                    fetch_cache[key] = _norm_bars((fetch_fn or _default_fetch)(sym, tf, 500))
+                except Exception:  # noqa: BLE001
+                    fetch_cache[key] = []
+            bars = fetch_cache[key]
+            if len(bars) < 5:
+                continue
+            for t in rows:
+                ref = reflect_trade(t, bars, tf, now_ts)
+                if ref is None:
+                    continue
+                seen[str(t.get("id"))] = ref
+                out["reviewed"] += 1
+                changed = True
+        if len(seen) > 600:
+            for k in sorted(seen, key=lambda x: float((seen[x] or {}).get("closed_at") or 0.0))[:-600]:
+                seen.pop(k, None)
+        user["updated"] = now_ts
+    if changed:
+        _save_reflect(data)
+    return out
+
+
+# -------------------------------------------------------------------- cycle ---
+def _discovery_symbols(store: Any = None) -> list[str]:
+    symbols: list[str] = []
+    try:
+        for r in _load_shadow().get("resolved", [])[-30:]:
+            sym = str(r.get("symbol") or "").upper()
+            if sym:
+                symbols.append(sym)
+        for c in _load_shadow().get("open", [])[-20:]:
+            sym = str(c.get("symbol") or "").upper()
+            if sym:
+                symbols.append(sym)
+    except Exception:  # noqa: BLE001
+        pass
+    if store is not None:
+        try:
+            from bot import live_validation
+            from bot.brain import Brain
+            brain = Brain.for_store(store)
+            for uid in live_validation._user_ids(store)[:4]:
+                opts = brain.settings(int(uid)).get("allout") or {}
+                symbols.extend(str(s).upper() for s in (opts.get("symbols") or [])[:12] if s)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        from bot.brain import DEFAULT_ALLOUT_SYMBOLS
+        symbols.extend(str(s).upper() for s in DEFAULT_ALLOUT_SYMBOLS)
+    except Exception:  # noqa: BLE001
+        pass
+    out: list[str] = []
+    for s in symbols:
+        if s and s not in out:
+            out.append(s)
+    return out[:12] or ["BTCUSD", "NAS100", "EURUSD"]
+
+
+def pair_rotation(store: Any = None, reg: dict[str, Any] | None = None) -> list[tuple[str, int]]:
+    symbols = _discovery_symbols(store)
+    pairs = [(s, tf) for s in symbols for tf in _DISCOVERY_TFS]
+    idx = int((reg or registry()).get("rotation") or 0) % max(1, len(pairs))
+    return pairs[idx:] + pairs[:idx]
+
+
+def _entry_score(e: dict[str, Any]) -> float:
+    m = e.get("metrics") or {}
+    t = e.get("test") or {}
+    return (0.20 * float(m.get("exp_r") or 0.0) + 0.35 * float(m.get("recent_exp_r") or 0.0)
+            + 0.45 * float(t.get("exp_r") or 0.0)) if int(t.get("n") or 0) >= 4 else float(m.get("exp_r") or 0.0)
+
+
+def _new_entry(template: str, params: dict[str, Any], symbol: str, tf: int,
+               rep: dict[str, Any], now: float) -> dict[str, Any]:
+    mode = mode_name(template, symbol, tf)
+    label = _tf_label(tf)
+    m = rep["metrics"]
+    test = rep["test"]
+    status = "library" if (int(m.get("n") or 0) >= 20 and int(test.get("n") or 0) >= 6) else "learning"
+    return {
+        "mode": mode, "title": f"Market Memory: {symbol} {label} {TEMPLATE_TITLES.get(template, template)}",
+        "template": template, "symbol": symbol, "tf": int(tf), "timeframe": label,
+        "params": dict(params), "status": status,
+        "metrics": dict(m), "train": dict(rep["train"]), "test": dict(test),
+        "created_at": now, "updated_at": now, "card_id": "",
+        "history": [{"ts": now, "event": "discovered",
+                     "n": int(m.get("n") or 0), "avg_r": round(float(m.get("exp_r") or 0.0), 4)}],
+        "warnings": [],
+    }
+
+
+def _default_tfs_for(store: Any = None) -> list[tuple[str, int]]:
+    return pair_rotation(store)[:1]
+
+
+def learn_cycle(store: Any = None, fetch_fn: Callable[..., Any] | None = None,
+                now: float | None = None, max_pairs: int = 1,
+                cost_overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Test every price-action template on a rotating market and update learned cards."""
+    now_ts = float(now if now is not None else time.time())
+    refresh_registries()
+    reg = registry()
+    pairs = pair_rotation(store, reg)[:max(1, int(max_pairs))]
+    results: dict[str, Any] = {"pairs": [], "new": [], "updated": [], "retired": [], "errors": []}
+    changed = False
+    for sym, tf in pairs:
+        results["pairs"].append(f"{sym} {tf}")
+        try:
+            raw = (fetch_fn or _default_fetch)(sym, tf, DEFAULT_BARS_LIMIT)
+        except Exception as exc:  # noqa: BLE001
+            results["errors"].append(f"{sym} {tf}: {type(exc).__name__}")
+            continue
+        bars = _norm_bars(raw)
+        if len(bars) < 120:
+            results["errors"].append(f"{sym} {tf}: short history")
+            continue
+        try:
+            resolve_with_bars(sym, tf, bars)
+        except Exception:  # noqa: BLE001
+            pass
+        ind = indicators(bars)
+        existing = [e for e in reg["strategies"].values()
+                    if e.get("symbol") == sym and int(e.get("tf") or 0) == int(tf)]
+        for e in existing:
+            rep = evaluate_template(e.get("template"), e.get("params"), sym, int(tf), bars,
+                                    cost_overrides=cost_overrides, ind=ind)
+            m, test = rep["metrics"], rep["test"]
+            if int(m.get("n") or 0) >= 6:
+                old_status = e.get("status") or "learning"
+                new_status = old_status
+                if _qualifies(m, rep["train"], test):
+                    new_status = "library" if (int(m.get("n") or 0) >= 20 and int(test.get("n") or 0) >= 6) else "learning"
+                elif int(m.get("n") or 0) >= 20 and (
+                        float(test.get("exp_r") or 0.0) <= -0.08
+                        or (float(m.get("exp_r") or 0.0) <= -0.05 and float(m.get("recent_exp_r") or 0.0) <= -0.05)):
+                    new_status = "retired"
+                elif old_status == "library":
+                    new_status = "watch"
+                e["metrics"], e["train"], e["test"] = m, rep["train"], rep["test"]
+                e["updated_at"] = now_ts
+                if new_status != old_status:
+                    e["status"] = new_status
+                    e.setdefault("history", []).append({
+                        "ts": now_ts, "event": f"status:{old_status}->{new_status}",
+                        "avg_r": round(float(m.get("exp_r") or 0.0), 4)})
+                    (results["retired"] if new_status == "retired" else results["updated"]).append(e["mode"])
+                else:
+                    results["updated"].append(e["mode"])
+                changed = True
+        best_by_template: dict[str, tuple[float, dict[str, Any], dict[str, Any]]] = {}
+        for template in TEMPLATES:
+            for params in PARAM_GRID[template]:
+                rep = evaluate_template(template, params, sym, int(tf), bars,
+                                        cost_overrides=cost_overrides, ind=ind)
+                if not _qualifies(rep["metrics"], rep["train"], rep["test"]):
+                    continue
+                sc = _objective(rep)
+                if template not in best_by_template or sc > best_by_template[template][0]:
+                    best_by_template[template] = (sc, params, rep)
+        candidates = sorted(best_by_template.items(), key=lambda kv: -kv[1][0])
+        for template, (sc, params, rep) in candidates[:2]:
+            mode = mode_name(template, sym, tf)
+            e = reg["strategies"].get(mode)
+            if isinstance(e, dict):
+                if e.get("status") in ("retired", "watch"):
+                    e.update({
+                        "status": "learning", "params": dict(params), "metrics": rep["metrics"],
+                        "train": rep["train"], "test": rep["test"], "updated_at": now_ts,
+                    })
+                    e.pop("retired_at", None)
+                    e.setdefault("history", []).append({
+                        "ts": now_ts, "event": "reactivated",
+                        "avg_r": round(float(rep["metrics"].get("exp_r") or 0.0), 4)})
+                    changed = True
+                    results["new"].append(mode)
+                elif sc > _entry_score(e) + 0.03:
+                    e["params"] = dict(params)
+                    e["metrics"], e["train"], e["test"] = rep["metrics"], rep["train"], rep["test"]
+                    e["updated_at"] = now_ts
+                    e.setdefault("history", []).append({
+                        "ts": now_ts, "event": "params_adjusted",
+                        "avg_r": round(float(rep["metrics"].get("exp_r") or 0.0), 4)})
+                    changed = True
+                    results["updated"].append(mode)
+                continue
+            active = [x for x in reg["strategies"].values() if x.get("status") in ("library", "learning")]
+            if len(active) >= MAX_ACTIVE_LEARNED:
+                worst = min(active, key=_entry_score)
+                if sc <= _entry_score(worst):
+                    continue
+                worst["status"] = "retired"
+                worst["updated_at"] = now_ts
+                worst.setdefault("history", []).append({
+                    "ts": now_ts, "event": "retired:replaced",
+                    "avg_r": round(float((worst.get("metrics") or {}).get("exp_r") or 0.0), 4)})
+                changed = True
+                results["retired"].append(worst["mode"])
+            reg["strategies"][mode] = _new_entry(template, params, sym, int(tf), rep, now_ts)
+            changed = True
+            results["new"].append(mode)
+    reg["rotation"] = int(reg.get("rotation") or 0) + max(1, len(pairs))
+    if changed or pairs:
+        _save_registry(reg)
+    refresh_registries()
+    try:
+        from bot import desk
+        desk.sync_learned_cards()
+    except Exception:  # noqa: BLE001
+        pass
+    if store is not None and (results["new"] or results["retired"]):
+        try:
+            from bot import live_validation
+            from bot.brain import Brain
+            brain = Brain.for_store(store)
+            text = []
+            if results["new"]:
+                text.append("learned setup(s): " + ", ".join(results["new"][:4]))
+            if results["retired"]:
+                text.append("retired setup(s): " + ", ".join(results["retired"][:4]))
+            for uid in live_validation._user_ids(store):
+                brain.log_decision(int(uid), "market_study", " | ".join(text))
+        except Exception:  # noqa: BLE001
+            pass
+    return results
+
+
+def apply_validation_cells() -> None:
+    """Copy background-backtest averages onto the learned strategy entries."""
+    try:
+        from bot import live_validation
+        summary = live_validation.mode_summary(None) or {}
+    except Exception:  # noqa: BLE001
+        return
+    reg = registry()
+    changed = False
+    for mode, e in (reg.get("strategies") or {}).items():
+        if not isinstance(e, dict):
+            continue
+        lm = summary.get(mode)
+        if not lm:
+            continue
+        live = {
+            "n": int(lm.get("n") or 0),
+            "avg_r": round(float(lm.get("avg_r") or 0.0), 4),
+            "avg_rr": round(float(lm.get("avg_rr") or 0.0), 3),
+            "recent_r": round(float(lm.get("recent_exp_r") or 0.0), 4),
+            "win_rate": round(float(lm.get("win_rate") or 0.0), 4),
+            "profit_factor": round(float(lm.get("profit_factor") or 0.0), 3),
+            "updated_at": lm.get("updated_at") or time.time(),
+        }
+        if live != e.get("live"):
+            e["live"] = live
+            changed = True
+    if changed:
+        _save_registry(reg)
+        try:
+            from bot import desk
+            desk.sync_learned_cards()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def background_cycle(store: Any = None, fetch_fn: Callable[..., Any] | None = None,
+                     now: float | None = None) -> dict[str, Any]:
+    """One full study step: review wins, learn new price-action setups."""
+    out: dict[str, Any] = {}
+    try:
+        out["reflect"] = reflect_cycle(store=store, fetch_fn=fetch_fn, now=now)
+    except Exception as exc:  # noqa: BLE001
+        out["reflect_error"] = type(exc).__name__
+    try:
+        out["learn"] = learn_cycle(store=store, fetch_fn=fetch_fn, now=now, max_pairs=2)
+    except Exception as exc:  # noqa: BLE001
+        out["learn_error"] = type(exc).__name__
+    return out
+
+
+# -------------------------------------------------------------------- report ---
+def learned_summary() -> list[dict[str, Any]]:
+    entries = learned_entries()
+    entries.sort(key=lambda e: (
+        0 if e.get("status") in ("library", "learning") else 1,
+        -float((e.get("metrics") or {}).get("recent_exp_r") or 0.0),
+        -float((e.get("metrics") or {}).get("avg_r") or 0.0),
+    ))
+    out = []
+    for e in entries[:16]:
+        m = e.get("metrics") or {}
+        live = e.get("live") or {}
+        out.append({
+            "mode": e.get("mode"), "title": e.get("title"), "status": e.get("status"),
+            "symbol": e.get("symbol"), "tf": e.get("tf"), "timeframe": e.get("timeframe"),
+            "n": int(m.get("n") or 0), "avg_r": float(m.get("avg_r") or 0.0),
+            "avg_rr": float(m.get("avg_rr") or 0.0), "win_rate": float(m.get("win_rate") or 0.0),
+            "profit_factor": float(m.get("profit_factor") or 0.0),
+            "recent_r": float(m.get("recent_exp_r") or 0.0),
+            "live": live, "params": e.get("params") or {},
+        })
+    return out
+
+
+def summary_text(user_id: Any = None) -> str:
+    rows = learned_summary()
+    lines: list[str] = []
+    if rows:
+        lines.append("Learned from price action (desk cards update every background cycle):")
+        for r in rows[:10]:
+            icon = {"library": "🟢", "learning": "🔬", "watch": "👀", "retired": "⏹"}.get(str(r["status"]), "•")
+            live = r.get("live") or {}
+            live_txt = (f" · live n={live.get('n', 0)} avg {_sfx(live.get('avg_r'))} "
+                        f"recent {_sfx(live.get('recent_r'))}") if live else ""
+            lines.append(
+                f"{icon} {r['title']} — {r['mode']} · {r['status']} · n={r['n']} "
+                f"avg {_sfx(r['avg_r'])} · avg RR {r['avg_rr']:.2f} · "
+                f"recent {_sfx(r['recent_r'])}{live_txt}")
+    else:
+        lines.append("No learned setups yet. The background study adds one when a price-action pattern passes its tests.")
+    st = shadow_totals(user_id)
+    if st["n"] or st["open"]:
+        lines.append(f"Missed-move shadows: {st['n']} resolved, {st['wins']} would have won "
+                     f"(avg {_sfx(st['avg_r'])}), {st['open']} tracking.")
+    if user_id is not None:
+        line = reflection_text(user_id)
+        if line:
+            lines.append(line)
+        s = reflection_summary(user_id)
+        if s.get("n"):
+            lines.append(f"Trade reviews: {s['n']} closed trades studied · wins left "
+                         f"{float(s.get('avg_left_r') or 0.0):+.2f}R after exit · "
+                         f"better entry pullback {float(s.get('avg_pullback_atr') or 0.0):.2f} ATR · "
+                         f"limit would fill {float(s.get('limit_fill_share') or 0.0) * 100:.0f}% · "
+                         f"entry chase {float(s.get('avg_entry_chase_atr') or 0.0):.2f} ATR.")
+    lines.append("Self-improvement: price-action setups, skipped-move shadows and win reviews update automatically.")
+    return "\n".join(lines)

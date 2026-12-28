@@ -395,13 +395,17 @@ def _simulate_mode(bars: list[dict[str, float]], signals: list[dict[str, Any]], 
 
 def _metrics(trades: list[dict[str, Any]]) -> dict[str, Any]:
     if not trades:
-        return {"n": 0, "exp_r": 0.0, "win_rate": 0.0, "profit_factor": 0.0,
+        return {"n": 0, "exp_r": 0.0, "avg_r": 0.0, "avg_rr": 0.0, "avg_win_r": 0.0,
+                "avg_loss_r": 0.0, "win_rate": 0.0, "profit_factor": 0.0,
                 "total_r": 0.0, "max_dd": 0.0, "recent_exp_r": 0.0, "recent_n": 0}
     ordered = sorted(trades, key=lambda t: (t["exit_t"], t["exit_i"]))
     rs = [float(t["net_r"]) for t in ordered]
     wins = [r for r in rs if r > 0]
     losses = [r for r in rs if r <= 0]
     gross_win, gross_loss = sum(wins), abs(sum(losses))
+    avg_win = (sum(wins) / len(wins)) if wins else 0.0
+    avg_loss = (sum(losses) / len(losses)) if losses else 0.0
+    avg_rr = (avg_win / abs(avg_loss)) if avg_loss < -1e-12 else (99.0 if wins else 0.0)
     cum = peak = dd = 0.0
     for r in rs:
         cum += r
@@ -409,9 +413,14 @@ def _metrics(trades: list[dict[str, Any]]) -> dict[str, Any]:
         dd = max(dd, peak - cum)
     tail = ordered[-max(5, len(ordered) // 3):]
     recent = [float(t["net_r"]) for t in tail]
+    exp_r = sum(rs) / len(rs)
     return {
         "n": len(rs),
-        "exp_r": sum(rs) / len(rs),
+        "exp_r": exp_r,
+        "avg_r": exp_r,
+        "avg_rr": avg_rr,
+        "avg_win_r": avg_win,
+        "avg_loss_r": avg_loss,
         "win_rate": len(wins) / len(rs),
         "profit_factor": (gross_win / gross_loss) if gross_loss > 1e-12 else (99.0 if gross_win > 0 else 0.0),
         "total_r": sum(rs),
@@ -535,8 +544,20 @@ def _user_plan(uid: int, store: Any) -> dict[str, Any] | None:
         picks = [str(m) for m in (allout.get("setups") or []) if m]
         if picks:
             modes.extend(picks)
-        else:
-            modes.extend(_CORE_MODES)
+        modes.extend(_CORE_MODES)
+        # Every learned setup and every supported setup gets background replay
+        # time on the current bars (the group rotates through the full list).
+        try:
+            from bot import discovery
+            discovery.refresh_registries()
+            modes.extend(discovery.active_modes())
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from bot.models import SUPPORTED_STRATEGY_MODES
+            modes.extend(sorted(str(m) for m in SUPPORTED_STRATEGY_MODES))
+        except Exception:  # noqa: BLE001
+            pass
         # recently/most traded arms get validated first
         try:
             for row in brain.leaderboard(int(uid), limit=8):
@@ -569,11 +590,15 @@ def _user_plan(uid: int, store: Any) -> dict[str, Any] | None:
             return None
         return {
             "base": base, "settings": settings, "groups": groups,
-            "active": (active_symbol, active_tf), "uid": int(uid),
+            "active": (active_symbol, active_tf), "active_mode": active_mode,
+            "uid": int(uid),
         }
     except Exception as exc:  # noqa: BLE001
         log.info("live validation plan failed uid=%s: %s", uid, type(exc).__name__)
         return None
+
+
+MODES_PER_GROUP = 12
 
 
 def _pick_group(uid: int, data: dict[str, Any], plan: dict[str, Any]) -> tuple[str, int, list[str]] | None:
@@ -581,6 +606,7 @@ def _pick_group(uid: int, data: dict[str, Any], plan: dict[str, Any]) -> tuple[s
     cells = (users.get(str(uid)) or {}).setdefault("cells", {})
     groups = plan["groups"]
     active = plan.get("active") or ("", 0)
+    active_mode = str(plan.get("active_mode") or "")
     ranked: list[tuple[tuple, tuple[str, int], list[str]]] = []
     for (sym, tf), modes in groups.items():
         checked = [float((cells.get(cell_key(sym, m, tf)) or {}).get("checked_at") or 0.0) for m in modes]
@@ -589,7 +615,17 @@ def _pick_group(uid: int, data: dict[str, Any], plan: dict[str, Any]) -> tuple[s
         # The active setup goes first while it has no validation yet. After
         # that, rotate: never-checked groups first, then the oldest check.
         rank = (0 if (is_active and last <= 0) else 1, 0 if last <= 0 else 1, last, len(ranked))
-        ranked.append((rank, (sym, tf), list(modes)[:12]))
+        # Inside a group, rotate the modes too so all strategies get tested.
+        ordered = sorted(
+            range(len(modes)),
+            key=lambda i: (
+                0 if (is_active and modes[i] == active_mode) else 1,
+                float((cells.get(cell_key(sym, modes[i], tf)) or {}).get("checked_at") or 0.0),
+                i,
+            ),
+        )
+        picked = [modes[i] for i in ordered[:MODES_PER_GROUP]]
+        ranked.append((rank, (sym, tf), picked))
     if not ranked:
         return None
     ranked.sort(key=lambda x: x[0])
@@ -602,6 +638,11 @@ def run_once(user_id: int | None = None, *, store: Any = None, fetch_fn: Callabl
              max_groups: int = 1, save: bool = True, now: float | None = None) -> dict[str, Any]:
     """Run up to max_groups background validations for one user (or all users)."""
     now_ts = float(now if now is not None else time.time())
+    try:
+        from bot import discovery
+        discovery.refresh_registries()
+    except Exception:  # noqa: BLE001
+        pass
     uids = [int(user_id)] if user_id is not None else _user_ids(store)
     data = _load()
     ran: list[dict[str, Any]] = []
@@ -647,6 +688,8 @@ def run_once(user_id: int | None = None, *, store: Any = None, fetch_fn: Callabl
                         "symbol": sym, "mode": m, "tf": int(tf), "checked_at": now_ts,
                         "bars": int(rep.get("bars") or 0), "signals": int(met.get("signals") or 0),
                         "n": int(met.get("n") or 0), "exp_r": round(float(met.get("exp_r") or 0.0), 4),
+                        "avg_r": round(float(met.get("avg_r") or met.get("exp_r") or 0.0), 4),
+                        "avg_rr": round(float(met.get("avg_rr") or 0.0), 3),
                         "recent_exp_r": round(float(met.get("recent_exp_r") or 0.0), 4),
                         "recent_n": int(met.get("recent_n") or 0),
                         "win_rate": round(float(met.get("win_rate") or 0.0), 4),
@@ -680,12 +723,72 @@ def run_once(user_id: int | None = None, *, store: Any = None, fetch_fn: Callabl
                         brain.reconcile_validation_approvals(uid)
                 except Exception:  # noqa: BLE001 - approval requests must never stop validation
                     pass
+                try:  # update learned strategy cards with the fresh averages
+                    from bot import discovery
+                    discovery.apply_validation_cells()
+                except Exception:  # noqa: BLE001
+                    pass
         _last_cycle.update({"ts": now_ts, "ran": [{k: v for k, v in r.items() if k != "results"} for r in ran]})
     return {"ok": bool(ran), "ran": ran, "errors": errors, "ts": now_ts}
 
 
 def last_cycle() -> dict[str, Any]:
     return dict(_last_cycle)
+
+
+def mode_summary(user_id: Any = None) -> dict[str, dict[str, Any]]:
+    """Aggregate stored validation cells per mode (all markets): avg R, avg RR, recent R."""
+    data = _load()
+    cells: list[dict[str, Any]] = []
+    users = data.get("users") or {}
+    if user_id is not None:
+        cells = [c for c in ((users.get(str(user_id)) or {}).get("cells") or {}).values()
+                 if isinstance(c, dict)]
+    else:
+        for u in users.values():
+            if isinstance(u, dict):
+                cells.extend(c for c in (u.get("cells") or {}).values() if isinstance(c, dict))
+    agg: dict[str, dict[str, Any]] = {}
+    for c in cells:
+        mode = str(c.get("mode") or "")
+        n = int(c.get("n") or 0)
+        if not mode or n <= 0:
+            continue
+        a = agg.setdefault(mode, {"n": 0, "r_sum": 0.0, "recent_n": 0, "recent_sum": 0.0,
+                                  "win_sum": 0.0, "pf_sum": 0.0, "pf_n": 0, "rr_sum": 0.0,
+                                  "rr_n": 0, "markets": 0, "updated_at": 0.0})
+        a["n"] += n
+        a["r_sum"] += float(c.get("exp_r") or 0.0) * n
+        rn = int(c.get("recent_n") or 0)
+        if rn > 0:
+            a["recent_n"] += rn
+            a["recent_sum"] += float(c.get("recent_exp_r") or 0.0) * rn
+        a["win_sum"] += float(c.get("win_rate") or 0.0) * n
+        pf = c.get("profit_factor")
+        if pf is not None:
+            a["pf_sum"] += float(pf) * n
+            a["pf_n"] += n
+        rr = c.get("avg_rr")
+        if rr is not None:
+            a["rr_sum"] += float(rr) * n
+            a["rr_n"] += n
+        a["markets"] += 1
+        a["updated_at"] = max(a["updated_at"], float(c.get("checked_at") or 0.0))
+    out: dict[str, dict[str, Any]] = {}
+    for mode, a in agg.items():
+        n = max(1, a["n"])
+        avg_r = a["r_sum"] / n
+        recent = (a["recent_sum"] / a["recent_n"]) if a["recent_n"] else 0.0
+        out[mode] = {
+            "mode": mode, "n": a["n"], "avg_r": avg_r, "exp_r": avg_r,
+            "avg_rr": (a["rr_sum"] / a["rr_n"]) if a["rr_n"] else 0.0,
+            "win_rate": a["win_sum"] / n,
+            "profit_factor": (a["pf_sum"] / a["pf_n"]) if a["pf_n"] else 0.0,
+            "recent_exp_r": recent, "recent_r": recent, "recent_n": a["recent_n"],
+            "markets": a["markets"], "updated_at": a["updated_at"],
+            "score": 0.5 * avg_r + 0.5 * recent,
+        }
+    return out
 
 
 def interval_seconds() -> float:
@@ -704,15 +807,30 @@ def initial_delay() -> float:
     return max(1.0, min(raw, 600.0))
 
 
+def groups_per_cycle() -> int:
+    try:
+        raw = int(float(os.getenv("LIVE_BACKTEST_GROUPS", "3") or "3"))
+    except ValueError:
+        raw = 3
+    return max(1, min(raw, 8))
+
+
 def _loop(store_getter: Callable[[], Any]) -> None:
     time.sleep(initial_delay())
     while True:
         try:
             store = store_getter()
-            res = run_once(store=store)
+            res = run_once(store=store, max_groups=groups_per_cycle())
             if res.get("ran"):
                 log.info("live validation cycle: %s group(s), %s error(s)",
                          len(res["ran"]), len(res.get("errors") or []))
+            try:  # market study: review closed wins and learn price-action setups
+                from bot import discovery
+                study = discovery.background_cycle(store=store)
+                if (study.get("learn") or {}).get("new"):
+                    log.info("market study added: %s", study["learn"]["new"])
+            except Exception as exc:  # noqa: BLE001
+                log.info("market study skipped: %s", type(exc).__name__)
         except Exception as exc:  # noqa: BLE001 - background loop must survive anything
             log.info("live validation cycle skipped: %s", type(exc).__name__)
         time.sleep(interval_seconds())

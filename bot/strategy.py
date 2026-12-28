@@ -1061,6 +1061,8 @@ class ScalpStrategy:
             return MODE_MIN_BARS[mode]
         if mode in RAPID_MIN_BARS:
             return RAPID_MIN_BARS[mode]
+        if str(mode).startswith("pa_"):
+            return 60
         if mode in DESK_STRATEGIES:
             return 220
         coh = COH_MODE_PARAMS.get(mode)
@@ -2066,6 +2068,27 @@ class ScalpStrategy:
             target: float | None = None
             exp_extra: dict[str, Any] | None = None
 
+            if str(mode).startswith("pa_"):
+                # Learned price-action setup (bot/discovery.py): judge the last
+                # completed bar on the first tick of a new bar, enter at this price.
+                learned = None
+                try:
+                    from bot import discovery
+                    learned = discovery.mode_params(mode)
+                except Exception:  # noqa: BLE001 - learned modes must never break other modes
+                    learned = None
+                if learned and new_bucket and len(self._bar_history) >= 40:
+                    bars_d = [{"t": b[0], "o": b[1], "h": b[2], "l": b[3], "c": b[4]}
+                              for b in self._bar_history]
+                    lsig = discovery.template_signal(
+                        str(learned.get("template") or ""), learned.get("params") or {},
+                        bars_d, len(bars_d) - 1)
+                    if lsig is not None:
+                        entry_signal = int(lsig["side"])
+                        stop_reference = float(lsig["stop"])
+                        target = float(lsig["target"])
+                        quality_override = float(lsig.get("quality") or 0.6)
+                        note = f"Market Memory: {learned.get('title') or mode} ({lsig.get('note') or ''})".strip()
 
             if mode in COH_MODE_PARAMS:
                 # Code of Honor winners from the 11,139-variant research:

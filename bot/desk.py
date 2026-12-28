@@ -220,6 +220,10 @@ def ensure_layout() -> Path:
             seed_strategies()
         except Exception:  # noqa: BLE001
             log.warning("desk seeding failed", exc_info=True)
+        try:
+            _sync_learned_cards_locked(root)
+        except Exception:  # noqa: BLE001
+            log.debug("learned card sync skipped", exc_info=True)
         return root
 
 
@@ -283,7 +287,9 @@ def _warnings_from_text(text: str) -> list[str]:
 def _metrics_from_text(meta: dict[str, Any], text: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key in ("trades", "win_rate", "expectancy", "profit_factor", "total_r", "max_dd",
-                "positive_datasets_pct", "profitable_datasets_pct", "timeframe", "expected_trades_per_year"):
+                "positive_datasets_pct", "profitable_datasets_pct", "timeframe", "expected_trades_per_year",
+                "avg_r", "avg_rr", "recent_r", "live_n", "live_avg_r", "live_avg_rr",
+                "live_recent_r", "status", "learned"):
         if key in meta and meta[key] not in ("", None):
             out[key] = meta[key]
     for key in ("trades", "win_rate", "expectancy", "profit_factor", "total_r", "max_dd",
@@ -448,6 +454,22 @@ def get_card(card_id: str) -> dict[str, Any] | None:
     out.update({"lead": full["texts"].get("lead", ""), "card": full["texts"].get("card", ""),
                 "log": full["texts"].get("log", ""), "params": full["meta"].get("params") or
                 full["info"]["metrics"].get("params") or {}})
+    try:  # every card shows the latest background-backtest averages
+        mode = str(out.get("mode") or "")
+        if mode:
+            from bot import live_validation
+            lm = (live_validation.mode_summary(None) or {}).get(mode)
+            if lm:
+                out["live"] = lm
+                out["card"] = (out.get("card") or "") + (
+                    "\n\n## Live update (background backtest)\n\n"
+                    f"{int(lm.get('n') or 0)} trades · avg {float(lm.get('avg_r') or 0.0):+.3f}R · "
+                    f"avg RR {float(lm.get('avg_rr') or 0.0):.2f} · "
+                    f"recent {float(lm.get('recent_exp_r') or 0.0):+.3f}R · "
+                    f"win rate {float(lm.get('win_rate') or 0.0) * 100:.0f}% · "
+                    f"PF {float(lm.get('profit_factor') or 0.0):.2f}.\n")
+    except Exception:  # noqa: BLE001
+        pass
     return out
 
 
@@ -535,7 +557,8 @@ def _research_winners() -> dict[str, dict[str, Any]]:
 def _active_modes() -> tuple[list[str], dict[str, dict[str, Any]]]:
     try:
         from bot.models import SUPPORTED_STRATEGY_MODES
-        modes = sorted(str(m) for m in SUPPORTED_STRATEGY_MODES)
+        # Learned modes get their own cards from bot.discovery (never seeded here).
+        modes = sorted(str(m) for m in SUPPORTED_STRATEGY_MODES if not str(m).startswith("pa_"))
     except Exception:  # noqa: BLE001
         modes = []
     try:
@@ -877,6 +900,155 @@ def _role_for_stage(stage: str) -> str:
             "holdout": "quant", "incubation": "portfolio-manager"}.get(stage, "")
 
 
+def _learned_card_md(card_id: str, e: dict[str, Any]) -> str:
+    m = e.get("metrics") or {}
+    live = e.get("live") or {}
+    status = str(e.get("status") or "learning")
+    params = e.get("params") or {}
+    title = e.get("title") or e.get("mode")
+    label = e.get("timeframe") or ""
+    train = e.get("train") or {}
+    test = e.get("test") or {}
+    lines = [
+        "---",
+        f"id: {card_id}",
+        f"title: {title}",
+        f"mode: {e.get('mode')}",
+        "source: tlbot market study (learned from price bars only)",
+        "source_type: bot learned",
+        f"published: {datetime.now(timezone.utc).strftime('%Y-%m-%d')}",
+        f"instrument: {e.get('symbol')}",
+        f"timeframe: {label}",
+        "seeded: false",
+        "learned: true",
+        f"status: {status}",
+        f"params: {json.dumps(params, sort_keys=True)}",
+        f"trades: {int(m.get('n') or 0)}",
+        f"win_rate: {round(float(m.get('win_rate') or 0.0), 4)}",
+        f"expectancy: {round(float(m.get('avg_r') or 0.0), 4)}",
+        f"avg_r: {round(float(m.get('avg_r') or 0.0), 4)}",
+        f"avg_rr: {round(float(m.get('avg_rr') or 0.0), 3)}",
+        f"profit_factor: {round(float(m.get('profit_factor') or 0.0), 3)}",
+        f"total_r: {round(float(m.get('total_r') or 0.0), 3)}",
+        f"max_dd: {round(float(m.get('max_dd') or 0.0), 3)}",
+        f"recent_r: {round(float(m.get('recent_exp_r') or 0.0), 4)}",
+        f"live_n: {int(live.get('n') or 0)}",
+        f"live_avg_r: {round(float(live.get('avg_r') or 0.0), 4)}",
+        f"live_avg_rr: {round(float(live.get('avg_rr') or 0.0), 3)}",
+        f"live_recent_r: {round(float(live.get('recent_r') or 0.0), 4)}",
+        "---",
+        "",
+        f"# {card_id} {title}",
+        "",
+        "## Warnings",
+        "",
+    ]
+    if status == "retired":
+        lines.append("Retired automatically: recent results turned negative. Not auto-traded.")
+    elif status == "watch":
+        lines.append("On watch: recent results are no longer positive. Re-tested every cycle.")
+    else:
+        lines.append("None. Learned from price bars only; tested net of fees with a train/test split.")
+        lines.append("Past bars do not guarantee future fills. The background backtest re-tests it each cycle.")
+    lines += [
+        "",
+        "## Rules",
+        "",
+        f"- **Mode:** `{e.get('mode')}` in `bot/strategy.py` (evaluated by `bot/discovery.py`).",
+        f"- **Pattern:** {e.get('template')} on {e.get('symbol')} {label}.",
+        f"- **Parameters:** {json.dumps(params, sort_keys=True)}.",
+        "- **Stop / target:** structural stop from the pattern; fixed R target, net of costs.",
+        "",
+        "## Evidence",
+        "",
+        "```yaml",
+        f"trades: {int(m.get('n') or 0)}",
+        f"avg_r: {round(float(m.get('avg_r') or 0.0), 4)}",
+        f"avg_rr: {round(float(m.get('avg_rr') or 0.0), 3)}",
+        f"win_rate: {round(float(m.get('win_rate') or 0.0), 4)}",
+        f"profit_factor: {round(float(m.get('profit_factor') or 0.0), 3)}",
+        f"recent_r: {round(float(m.get('recent_exp_r') or 0.0), 4)}",
+        f"train_n: {int(train.get('n') or 0)}",
+        f"train_avg_r: {round(float(train.get('exp_r') or 0.0), 4)}",
+        f"test_n: {int(test.get('n') or 0)}",
+        f"test_avg_r: {round(float(test.get('exp_r') or 0.0), 4)}",
+        "```",
+        "",
+        "## Live update",
+        "",
+        (f"Background replay: {int(live.get('n') or 0)} trades, avg {float(live.get('avg_r') or 0.0):+.3f}R, "
+         f"avg RR {float(live.get('avg_rr') or 0.0):.2f}, recent {float(live.get('recent_r') or 0.0):+.3f}R.")
+        if live else "Waiting for the background backtest to replay it on current bars.",
+        "The card is rewritten every background cycle; retired setups stop auto-trading.",
+        "",
+        "## Stage record",
+        "",
+        "- **R. Idea:** found by tlbot market study from price action (no preset setup).",
+        "- **B. Build:** evaluator in `bot/discovery.py`; mode registered at runtime.",
+        "- **C. Verify:** train/test split, net of fees, tested by `tests/test_discovery.py`.",
+        f"- **V1. Baseline:** {status} (see evidence above).",
+        "- **P. Incubation:** background backtest + live brain weights; auto-retired when negative.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _sync_learned_cards_locked(root: Path | None = None) -> list[str]:
+    """Create or refresh a desk library card for every learned strategy."""
+    try:
+        from bot import discovery
+        entries = discovery.learned_entries()
+    except Exception:  # noqa: BLE001
+        return []
+    if not entries:
+        return []
+    existing: dict[str, dict[str, Any]] = {}
+    for entry in _card_dirs():
+        try:
+            full = _card_info(entry)
+            mode = str(full["meta"].get("mode") or "").strip()
+            if mode.startswith("pa_"):
+                existing[mode] = entry
+        except Exception:  # noqa: BLE001
+            continue
+    out: list[str] = []
+    for e in entries:
+        if not isinstance(e, dict) or not str(e.get("mode") or "").startswith("pa_"):
+            continue
+        mode = str(e["mode"])
+        ent = existing.get(mode)
+        card_id = str(ent.get("id")) if ent else ""
+        if not ent:
+            card_id = _next_id("Q")
+            folder = pipeline_dir() / "7-library" / f"{card_id}-{_slug(e.get('title') or mode)}"
+            folder.mkdir(parents=True, exist_ok=True)
+            ent = {"id": card_id, "dir": folder, "stage": "library", "sub": "",
+                   "location": "7-library", "folder": "7-library", "info": None}
+            existing[mode] = ent
+            stamp = _stamp()
+            _write(folder / "log.md",
+                   f"{stamp} · market study · learned `{mode}` from price action → 7-library\n"
+                   f"{stamp} · head of desk · auto-added; background backtest and card refresh run every cycle")
+            try:
+                discovery.set_card_id(mode, card_id)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            _write(ent["dir"] / "card.md", _learned_card_md(card_id, e))
+        except Exception:  # noqa: BLE001
+            log.debug("learned card write skipped: %s", mode, exc_info=True)
+            continue
+        out.append(card_id)
+    return out
+
+
+def sync_learned_cards() -> list[str]:
+    """Public sync: ensure layout then refresh learned strategy cards."""
+    ensure_layout()
+    with _LOCK:
+        return _sync_learned_cards_locked()
+
+
 def library_cards() -> list[dict[str, Any]]:
     """Desk-approved strategies in 7-library, shaped like the mainframe strategy deck rows."""
     try:
@@ -902,15 +1074,19 @@ def library_cards() -> list[dict[str, Any]]:
             if 0 < pos <= 1.0:
                 pos *= 100.0
             name = info["mode"] or info["id"].lower()
+            learned = name.startswith("pa_") or str(m.get("learned") or "").strip().lower() in ("true", "yes", "1")
             rows.append({
                 "name": name,
                 "title": info["title"],
-                "family": "quant desk · library",
-                "source": "desk",
+                "family": "market memory · learned" if learned else "quant desk · library",
+                "source": "desk" if not learned else "market study",
                 "rank": len(rows) + 1,
                 "trades": int(_num(m.get("trades"))),
                 "win_rate": round(wr, 2),
                 "expectancy": round(_num(m.get("expectancy")), 4),
+                "avg_r": round(_num(m.get("avg_r", m.get("expectancy"))), 4),
+                "avg_rr": round(_num(m.get("avg_rr")), 3),
+                "recent_r": round(_num(m.get("recent_r")), 4),
                 "profit_factor": round(_num(m.get("profit_factor")), 2),
                 "total_r": round(_num(m.get("total_r")), 1),
                 "max_dd": round(_num(m.get("max_dd")), 1),
@@ -919,6 +1095,8 @@ def library_cards() -> list[dict[str, Any]]:
                 "params": m.get("params") or {},
                 "code_of_honor": name in _COH,
                 "verdict": "library",
+                "learned": learned,
+                "status": str(m.get("status") or ("learned" if learned else "library")),
                 "card_id": info["id"],
                 "warnings": info["warnings"],
                 "seeded": info["seeded"],
@@ -926,9 +1104,41 @@ def library_cards() -> list[dict[str, Any]]:
         except Exception:  # noqa: BLE001 - one bad card folder must not break the library
             log.debug("desk library card skipped: %s", entry.get("dir"), exc_info=True)
             continue
-    rows.sort(key=lambda r: (r["card_id"], r["name"]))
+    # Always show the setups that are winning right now first.
+    try:
+        from bot import live_validation
+        live = live_validation.mode_summary(None) or {}
+    except Exception:  # noqa: BLE001
+        live = {}
+    for r in rows:
+        lm = live.get(r["name"]) or {}
+        if lm:
+            r["live_n"] = int(lm.get("n") or 0)
+            r["live_avg_r"] = round(float(lm.get("avg_r") or 0.0), 4)
+            r["live_avg_rr"] = round(float(lm.get("avg_rr") or 0.0), 3)
+            r["live_recent_r"] = round(float(lm.get("recent_exp_r") or 0.0), 4)
+            r["live_score"] = round(float(lm.get("score") or 0.0), 4) if r["live_n"] >= 12 else None
+            if r["live_n"] >= 8:  # card numbers follow the latest background replay
+                r["avg_r"] = r["live_avg_r"]
+                r["avg_rr"] = r["live_avg_rr"]
+                r["recent_r"] = r["live_recent_r"]
+                r["profit_factor"] = round(float(lm.get("profit_factor") or 0.0), 2)
+                r["win_rate"] = round(float(lm.get("win_rate") or 0.0) * 100.0, 2)
+        else:
+            r["live_n"] = 0
+            r["live_score"] = None
+        if r["live_score"] is None and r.get("learned"):
+            r["live_score"] = round(0.5 * float(r.get("avg_r") or 0.0)
+                                     + 0.5 * float(r.get("recent_r") or 0.0), 4)
+        r["rank_score"] = r.get("live_score")
+    rows.sort(key=lambda r: (
+        0 if r.get("rank_score") is not None else 1,
+        -float(r.get("rank_score") or 0.0) if r.get("rank_score") is not None else 0.0,
+        r["card_id"], r["name"],
+    ))
     for i, r in enumerate(rows):
         r["rank"] = i + 1
+        r["hot"] = bool(i < 3 and r.get("rank_score") is not None and float(r["rank_score"]) > 0.0)
     return rows
 
 

@@ -442,18 +442,25 @@ class AllOutScanner:
         if self.style not in STYLES:
             self.style = 'all'
         self.min_pf = float(settings.get('min_pf', 0.0) or 0.0)
+        try:                        # learned setups live on the desk and in the basket
+            from bot import discovery as _disc
+            _disc.refresh_registries()
+            _supported_all = tuple(sorted(SUPPORTED_STRATEGY_MODES))
+        except Exception:  # noqa: BLE001
+            _supported_all = MODES
         picks = tuple(dict.fromkeys(
             LEGACY_MODE_ALIASES.get(m, m) for m in (settings.get('setups') or [])
             if LEGACY_MODE_ALIASES.get(m, m) in SUPPORTED_STRATEGY_MODES))
+        self._picks = bool(picks)
         if picks:                   # the user chose setups: scan exactly those, on whichever markets are selected
             self.modes = picks
         elif self.scope in {'all', 'strategies'}:
             if self.style == 'rapid':
                 self.modes = RAPID_MODES
             elif self.style == 'classic':
-                self.modes = MODES
+                self.modes = _supported_all
             else:       # 'all': every setup including always-in
-                self.modes = MODES
+                self.modes = _supported_all
         else:
             self.modes = (config.strategy.strategy_mode,)
         # Min profit-factor filter: when a min PF is set, only setups with a known
@@ -1082,7 +1089,32 @@ class AllOutScanner:
     def _modes_for_tf(self, tf: int) -> tuple[str, ...]:
         """Modes to run on a bar size. Every setup runs only on its tested bar size,
         also when the user picks custom timeframes (no 15m setup on 1m bars)."""
-        return tuple(m for m in self.modes if MODE_TIMEFRAMES.get(m, tf) == tf)
+        retired: set[str] = set()
+        try:
+            from bot import discovery
+            retired = {m for m in self.modes if discovery.is_retired(m)}
+        except Exception:  # noqa: BLE001
+            retired = set()
+        return tuple(m for m in self.modes
+                     if MODE_TIMEFRAMES.get(m, tf) == tf and m not in retired)
+
+    def _refresh_learned_modes(self) -> None:
+        """Pick up setups the market study added or retired while the scanner runs."""
+        try:
+            from bot import discovery
+            added, removed = discovery.refresh_registries()
+            if removed:
+                drop = set(removed)
+                self.modes = tuple(m for m in self.modes if m not in drop)
+            if added and not self._picks and self.scope in {'all', 'strategies'} and self.style in ('all', 'classic'):
+                for m in added:
+                    if m not in self.modes:
+                        self.modes = self.modes + (m,)
+                    tf = MODE_TIMEFRAMES.get(m)
+                    if tf and not self.custom_tfs and tf not in self.tfs:
+                        self.tfs = sorted(set(self.tfs) | {tf})
+        except Exception:  # noqa: BLE001
+            pass
 
     def _strategy_settings(self, symbol: str, tf: int, now: float):
         base = self.config.strategy
@@ -2132,6 +2164,11 @@ class AllOutScanner:
         self._refresh_config(now)
         base = self.config.strategy
         self._reset_day(now)
+        try:                      # resolve skipped-setup shadows against this tick
+            from bot import discovery
+            discovery.note_price(symbol, price, now)
+        except Exception:  # noqa: BLE001
+            pass
         self._quote_ts[symbol] = now
         self.last_symbol, self.last_price = symbol, price
         p = self.positions.get(symbol)
@@ -2336,6 +2373,14 @@ class AllOutScanner:
                     trail = float(s.trail_distance)
                     act = max(0.0, float(getattr(s, 'trail_activation', 0.0) or 0.0))
                     lock = max(0.0, float(getattr(s, 'trail_lock_in', 0.0) or 0.0))
+            if target is not None and not always_in and not getattr(s, 'trail_only', False) and stop is not None:
+                try:          # win maximizer: widen target only with strong continuation evidence
+                    from bot import discovery
+                    _tscale, _twhy = discovery.target_scale(self.uid, symbol, mode, tf)
+                    if _tscale > 1.0 and price > 0 and abs(price - stop) > 0:
+                        target = price + s.entry_signal * abs(target - price) * _tscale
+                except Exception:  # noqa: BLE001
+                    pass
             score, mult, reason = self.brain.paper_rank(
                 self.uid, symbol, mode, tf, time.gmtime(now).tm_hour,
                 'real' if self.plan.real else True,
@@ -2345,6 +2390,14 @@ class AllOutScanner:
             if score is None and str(reason or '').startswith(('live backtest:', 'daily plan skips')):
                 # Current-price replay failed, or the approved daily plan cut this
                 # market/session/setup: skip it instead of taking a known-losing edge.
+                # Watch what it would have done; missed winners revive it later.
+                try:
+                    from bot import discovery
+                    discovery.record_skip(self.uid, symbol, mode, tf, int(s.entry_signal or 0),
+                                          price, stop, target, getattr(s, 'atr', 0.0), now,
+                                          str(reason or ''))
+                except Exception:  # noqa: BLE001
+                    pass
                 blocked += 1
                 self.skip = reason
                 continue
@@ -2724,7 +2777,8 @@ class AllOutScanner:
                     ohlc_rows.append((ts, o, h, l, value))
             except (TypeError, ValueError):
                 continue
-        needs_ohlc = any(m in self.modes for m in ('orb_retest_5m', 'orb_retest_momentum_5m', 'expansion_thrust_15m'))
+        needs_ohlc = (any(m in self.modes for m in ('orb_retest_5m', 'orb_retest_momentum_5m', 'expansion_thrust_15m'))
+                      or any(str(m).startswith('pa_') for m in self.modes))
         if len(ohlc_rows) >= 220:
             ohlc_rows.sort(key=lambda x: x[0])
             for tf in self.tfs:
@@ -2756,7 +2810,8 @@ class AllOutScanner:
         """Warm every scanned timeframe from real public candles (1m/5m/15m/30m/1h)."""
         intervals = {60: '1', 300: '5', 900: '15', 1800: '30', 3600: '60'}
         seed_tfs = sorted(tf for tf in self.tfs if tf in intervals)
-        needs_ohlc = any(m in self.modes for m in ('orb_retest_5m', 'orb_retest_momentum_5m', 'expansion_thrust_15m'))
+        needs_ohlc = (any(m in self.modes for m in ('orb_retest_5m', 'orb_retest_momentum_5m', 'expansion_thrust_15m'))
+                      or any(str(m).startswith('pa_') for m in self.modes))
         for tf in seed_tfs:
             engine = self._engines.get((symbol, tf))
             if engine is not None and engine.bars_ready() >= 220:
@@ -3142,6 +3197,7 @@ class AllOutScanner:
         if self._rate_limited(now):
             self.skip = self._rate_limit_text(self._rate_limited_until - now)
             return
+        self._refresh_learned_modes()
         await self._drain_chart_queue(client)
         if self._rate_limited():
             return

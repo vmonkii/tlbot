@@ -2823,7 +2823,8 @@ class TelegramTradingBot:
             "<code>/desk card &lt;id&gt;</code> — card, warnings and last log lines\n"
             "<code>/desk idea &lt;title&gt; | &lt;thesis&gt;</code> — put a new lead on the board\n"
             "<code>/desk doc &lt;role|charter|design|pipeline&gt;</code> — read a playbook or document\n"
-            "<code>/desk library</code> — desk-approved strategies\n"
+            "<code>/desk library</code> — desk-approved strategies (winning recently first)\n"
+            "<code>/desk learn</code> — learned setups, missed-move shadows and win study\n"
             "Roles: scout, designer, analyst, builder, verifier, quant, portfolio-manager, "
             "prop-strategist, head-of-desk.\n"
             "Visual desk: Mainframe → <b>Quant Desk</b>."
@@ -2943,15 +2944,39 @@ class TelegramTradingBot:
             if sub == "library":
                 rows = await asyncio.to_thread(desk.library_cards)
                 lines = ["🗂 <b>Quant Desk library</b>",
+                         "Sorted by what is winning recently. Live numbers come from the background backtest.",
                          "Code of Honor: <code>ronin_fvg_reclaim</code>, <code>ronin_range_choch</code>, "
                          "<code>ronin_range_choch_fast</code>, <code>ronin_range_choch_slow</code>, "
                          "<code>ronin_range_choch_tight</code>"]
                 for r in (rows or [])[:20]:
-                    lines.append(f"• <code>{_esc(r.get('card_id', ''))}</code> <b>{_esc(r.get('title', ''))}</b> — "
-                                 f"<code>{_esc(r.get('name', ''))}</code> · trades {r.get('trades', 0)} · PF {r.get('profit_factor', 0)}")
+                    hot = "🔥 " if r.get("hot") else ""
+                    extra = ""
+                    if r.get("avg_r") is not None:
+                        extra += f" · avg {float(r.get('avg_r') or 0.0):+.2f}R"
+                    if r.get("avg_rr"):
+                        extra += f" · RR {float(r.get('avg_rr') or 0.0):.2f}"
+                    if r.get("recent_r") is not None:
+                        extra += f" · recent {float(r.get('recent_r') or 0.0):+.2f}R"
+                    if r.get("live_avg_r") is not None and int(r.get("live_n") or 0) >= 12:
+                        extra += f" · live {float(r.get('live_avg_r') or 0.0):+.2f}R n={int(r.get('live_n') or 0)}"
+                    if r.get("learned"):
+                        extra += f" · learned/{_esc(r.get('status', 'learning'))}"
+                    lines.append(f"• {hot}<code>{_esc(r.get('card_id', ''))}</code> <b>{_esc(r.get('title', ''))}</b> — "
+                                 f"<code>{_esc(r.get('name', ''))}</code> · trades {r.get('trades', 0)} · "
+                                 f"PF {r.get('profit_factor', 0)}{extra}")
                 if not rows:
                     lines.append("No strategies in the library yet.")
                 await update.message.reply_text("\n".join(lines)[:3900], parse_mode="HTML")
+                return
+            if sub in ("learn", "learned", "market"):
+                from bot import discovery
+                uid = None
+                try:
+                    uid = update.effective_user.id if update.effective_user else None
+                except Exception:  # noqa: BLE001
+                    uid = None
+                text = await asyncio.to_thread(discovery.summary_text, uid)
+                await update.message.reply_text(_esc(text)[:3900], parse_mode="HTML")
                 return
             await update.message.reply_text("Unknown /desk subcommand.\n" + self._desk_usage(), parse_mode="HTML")
         except Exception as exc:  # noqa: BLE001 - never let the desk crash a handler
