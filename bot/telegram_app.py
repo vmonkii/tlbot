@@ -1422,6 +1422,8 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("dashboard", self._dashboard))
         self._app.add_handler(CommandHandler("status", self._status))
         self._app.add_handler(CommandHandler("desk", self._cmd_desk))
+        self._app.add_handler(CommandHandler("losses", self._losses_command))
+        self._app.add_handler(CommandHandler("review", self._review_command))
         self._app.add_handler(CommandHandler("ask", self._cmd_ask))
         self._app.add_handler(CommandHandler("freebuff", self._cmd_freebuff))
         self._app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_ronin_chat), group=10)
@@ -4452,6 +4454,9 @@ class TelegramTradingBot:
             "<code>/desk</code> board  ·  <code>/desk run &lt;role|all&gt; [topic]</code>  ·  <code>/desk card &lt;id&gt;</code>\n"
             "<code>/desk idea &lt;title&gt; | &lt;thesis&gt;</code>  ·  <code>/desk doc &lt;role|charter|design|pipeline&gt;</code>  ·  <code>/desk library</code>\n"
             "Roles: scout, designer, analyst, builder, verifier, quant, portfolio-manager, prop-strategist, head-of-desk. Visual desk: Mainframe → Quant Desk.\n\n"
+            "🔎 <b>Loss study</b>\n"
+            "<code>/losses</code> - loss review for every market and account type\n"
+            "<code>/review [symbol]</code> - loss review for one market (for example <code>/review XAUUSD</code>)\n\n"
             "🪙 <b>Symbols</b>\n"
             "<code>/listsymbols [prefix...]</code> - what your broker offers\n"
             "<code>/fix</code> - upload mode: drop .py/.zip/.pdf/.txt/.patch → pushes to GitHub (<code>/fix error</code> = AI error fixer)\n"
@@ -4509,6 +4514,28 @@ class TelegramTradingBot:
         if cur:
             chunks.append(cur)
         return chunks
+
+    @staticmethod
+    def _loss_filter(args: Any) -> tuple[str | None, str | None]:
+        symbol = ""
+        account = ""
+        for raw in (args or []):
+            value = str(raw or "").strip()
+            low = value.lower()
+            if low in ("sim", "paper", "demo", "live"):
+                account = "sim" if low == "paper" else low
+            elif value and not symbol:
+                symbol = value.upper()
+        return symbol or None, account or None
+
+    async def _losses_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        from bot import discovery
+        symbol, account = self._loss_filter(getattr(context, "args", None))
+        text = discovery.loss_review_text(update.effective_user.id, symbol=symbol, account=account)
+        await update.message.reply_text(text)
+
+    async def _review_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self._losses_command(update, context)
 
     async def _help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         for part in self._help_parts():

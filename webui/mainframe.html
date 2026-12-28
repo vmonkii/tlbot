@@ -123,6 +123,12 @@ section{margin-bottom:34px;scroll-margin-top:136px;animation:rise .5s both}
 
 /* equity */
 #equity-canvas{width:100%;height:230px;display:block}
+.eq-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 8px}
+.eq-group{display:inline-flex;border:1px solid var(--line);border-radius:9px;background:rgba(255,255,255,.02);padding:2px;gap:2px}
+.eq-toggle{appearance:none;border:0;background:transparent;color:var(--muted);font:inherit;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;padding:5px 10px;border-radius:7px;cursor:pointer;transition:.15s}
+.eq-toggle:hover{color:#fff}
+.eq-toggle.active{color:#fff;background:rgba(46,230,168,.14);box-shadow:inset 0 0 0 1px rgba(46,230,168,.32)}
+.eq-toggle:disabled{opacity:.45;cursor:not-allowed}
 .eq-meta{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin-top:8px}
 .pos-card .side{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border-radius:999px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;font-weight:700;border:1px solid var(--line)}
 .pos-card .side.long{color:var(--green);border-color:rgba(46,230,168,.35);background:rgba(46,230,168,.08)}
@@ -601,7 +607,17 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
     </div>
     <div class="cols">
       <div class="card lift">
-        <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M21 7v6h-6"/></svg>Equity Curve <span class="right" id="equity-meta">closed trades, net</span></h3>
+        <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M21 7v6h-6"/></svg>Equity Curve &amp; Profit Over Time <span class="right" id="equity-meta">over time</span></h3>
+        <div class="eq-controls" role="group" aria-label="Equity curve options">
+          <span class="eq-group" role="group" aria-label="Curve source">
+            <button class="eq-toggle active" type="button" id="eq-account-btn" data-equity-source="account" aria-pressed="true">Account</button>
+            <button class="eq-toggle" type="button" id="eq-bot-btn" data-equity-source="bot" aria-pressed="false">Bot</button>
+          </span>
+          <span class="eq-group" role="group" aria-label="Curve metric">
+            <button class="eq-toggle active" type="button" id="eq-equity-btn" data-equity-metric="equity" aria-pressed="true">Equity</button>
+            <button class="eq-toggle" type="button" id="eq-profit-btn" data-equity-metric="profit" aria-pressed="false">Profit</button>
+          </span>
+        </div>
         <canvas id="equity-canvas" height="230"></canvas>
         <div class="eq-meta" id="equity-foot"><span>—</span><span>—</span><span>—</span></div>
       </div>
@@ -921,6 +937,7 @@ const HONOR_RULES = [
 ];
 
 let S = null, M = null, B = null, BT = null, MK = null, FB = null, RK = null, DK = null, NV = null;
+let eqSource = 'auto', eqMetric = 'equity';
 let chatHistory = [];
 let novaHistoryLoaded = false;
 let novaBusy = false;
@@ -1101,12 +1118,14 @@ function popNeuralSummary(){
   const n = (B && B.neural) || {};
   const ev = n.eval || {};
   openPopout('Learning engine', 'Neural Net · real MLP',
-    '<p>Every closed trade trains this online network. The canvas above draws the real last trace: hashed setup inputs, 16 hidden-neuron activations and the output win probability.</p>' +
+    '<p>Every closed trade trains this online network. The canvas above draws the real last trace: strategy + setup + market + account inputs, 16 hidden-neuron activations and the output win probability.</p>' +
     '<div class="pop-grid">' + popStat('Samples', num(n.samples || 0, 0) + ' / ' + num(n.min_samples || 30, 0)) +
-    popStat('State', n.active ? 'ACTIVE' : 'WARMING UP', n.active ? 'pos' : 'muted') + popStat('Accuracy', n.samples ? pct((Number(n.accuracy) || 0) * 100) : '—') +
-    popStat('Recent skill', (ev.skill !== undefined ? (Number(ev.skill) >= 0 ? '+' : '') + num(ev.skill, 2) : '—')) + popStat('Brier', ev.brier !== undefined ? num(ev.brier, 3) : '—') +
-    popStat('Confidence', num((Number(n.confidence) || 0) * 100, 0) + '%') + '</div>' +
-    '<p>The brain ignores the neural output until there are 30+ samples and the recent online predictions beat the base-rate guess. Only then does it tilt rank and risk by a small amount.</p>');
+    popStat('State', n.active ? 'ACTIVE' : 'WARMING UP', n.active ? 'pos' : 'muted') +
+    popStat('Eval accuracy', num(n.eval_samples || 0, 0) ? pct((Number(n.accuracy) || 0) * 100) : '—') +
+    popStat('Recent skill', (ev.skill !== undefined ? (Number(ev.skill) >= 0 ? '+' : '') + num(ev.skill, 2) : '—')) +
+    popStat('Brier', ev.brier !== undefined ? num(ev.brier, 3) : '—') +
+    popStat('Score ramp', num((Number(n.score_weight || n.confidence) || 0) * 100, 0) + '%') + '</div>' +
+    '<p>Eval accuracy is scored BEFORE each update on that trade. Score ramp only says how strongly the output counts (it is not a win confidence). The brain ignores the output until there are 30+ samples and the recent online predictions beat the base-rate guess; then it tilts rank and risk slightly.</p>');
 }
 
 async function api(url, opts){
@@ -1230,8 +1249,6 @@ function renderKpis(){
   }
   const streakRaw = (s.loss_streak !== undefined && s.loss_streak !== null) ? s.loss_streak : (RK && RK.loss_streak);
   const brokerView = !!(S && S.broker_view);
-  const em = $('#equity-meta');
-  if (em) em.textContent = brokerView ? 'broker cumulative P&L, before fees' : 'closed trades, net';
   const kpis = [
     {label:'Equity', val: money(s.account_balance), cls: signCls((s.total_pnl || 0)), icon:'wallet', badge:'gd', sub: s.symbol ? ((brokerView ? 'Broker balance · ' : 'Account · ') + esc(s.symbol)) : 'Account balance'},
     {label:'Daily P&L', val: signedMoney(s.daily_realized_pnl), cls: signCls(s.daily_realized_pnl), icon:'trend', badge:'', sub: brokerView ? 'Broker today (net, after fees)' : 'Realized today (net)'},
@@ -1288,9 +1305,56 @@ function renderPosition(){
   if (pt) pt.textContent = priceFmt(s.take_profit_price);
 }
 
+function equityCurveSource(){
+  if (eqSource === 'account' || eqSource === 'bot') return eqSource;
+  if (S && (S.equity_source_default === 'account' || S.equity_source_default === 'bot')) return S.equity_source_default;
+  const cs = S && S.equity_curves;
+  if (cs && cs.account && cs.account.points && cs.account.points.length) return 'account';
+  if (cs && cs.bot && cs.bot.points && cs.bot.points.length) return 'bot';
+  return (S && S.broker_view) ? 'account' : 'bot';
+}
+
+function equityCurveData(source){
+  const cs = S && S.equity_curves;
+  if (cs && cs[source] && Array.isArray(cs[source].points)) return cs[source];
+  if (source === 'account' && S && S.account_curve && Array.isArray(S.account_curve.points)) return S.account_curve;
+  if (source === 'bot' && S && S.bot_curve && Array.isArray(S.bot_curve.points)) return S.bot_curve;
+  // Older payload fallback: one cumulative list, no timestamps.
+  if (source === ((S && S.broker_view) ? 'account' : 'bot') && S && Array.isArray(S.equity)) {
+    const pts = S.equity.map(Number).filter(v => isFinite(v)).map((v, i) => ({
+      ts: i, t: i, equity: v, profit: v, value: v, label: '#' + (i + 1)
+    }));
+    return {source, points: pts, equity: pts.map(p => p.equity), profit: pts.map(p => p.profit)};
+  }
+  return {source, points: [], equity: [], profit: []};
+}
+
+function updateEquityControls(source, metric){
+  $$('.eq-toggle').forEach(b => {
+    const ds = b.getAttribute('data-equity-source');
+    const dm = b.getAttribute('data-equity-metric');
+    const on = (ds && ds === source) || (dm && dm === metric);
+    b.classList.toggle('active', !!on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
 function drawEquity(){
   const c = $('#equity-canvas');
   if (!c) return;
+  const source = equityCurveSource();
+  const metric = eqMetric === 'profit' ? 'profit' : 'equity';
+  const curve = equityCurveData(source);
+  const pts = (curve.points || []).map(p => ({
+    t: Number(p.t !== undefined ? p.t : p.ts) || 0,
+    equity: Number(p.equity), profit: Number(p.profit !== undefined ? p.profit : p.equity),
+    label: String(p.label || '')
+  })).filter(p => isFinite(p.equity) && isFinite(p.profit));
+  const vals = pts.map(p => metric === 'profit' ? p.profit : p.equity);
+  const foot = $('#equity-foot');
+  const em = $('#equity-meta');
+  updateEquityControls(source, metric);
+  if (em) em.textContent = (source === 'account' ? 'Account' : 'Bot') + ' · ' + (metric === 'profit' ? 'profit' : 'equity') + ' over time';
   const dpr = window.devicePixelRatio || 1;
   const w = c.clientWidth || 640, h = 230;
   c.width = Math.round(w * dpr);
@@ -1299,25 +1363,25 @@ function drawEquity(){
   if (!x) return;
   x.setTransform(dpr, 0, 0, dpr, 0, 0);
   x.clearRect(0, 0, w, h);
-  const eq = (S && Array.isArray(S.equity)) ? S.equity.map(Number).filter(v => isFinite(v)) : [];
-  const foot = $('#equity-foot');
-  if (eq.length < 2) {
+  if (!vals.length) {
     x.fillStyle = 'rgba(138,151,184,.55)';
     x.font = '12px ' + getComputedStyle(document.body).fontFamily;
     x.textAlign = 'center';
-    x.fillText('No closed trades yet — the equity curve appears here.', w / 2, h / 2);
-    if (foot) foot.innerHTML = '<span>0 points</span><span>Net R / $ cumulative</span><span>Waiting for trades</span>';
+    x.fillText(source === 'account' ? 'No account history yet — the account curve appears here.' : 'No bot trades yet — the bot curve appears here.', w / 2, h / 2);
+    if (foot) foot.innerHTML = '<span>0 points</span><span>' + (source === 'account' ? 'Account' : 'Bot') + ' · ' + metric + '</span><span>Waiting for data</span>';
     return;
   }
-  const padL = 10, padR = 10, padT = 16, padB = 20;
+  const padL = 10, padR = 10, padT = 16, padB = 28;
   const plotW = w - padL - padR, plotH = h - padT - padB;
-  let mn = Math.min.apply(null, eq), mx = Math.max.apply(null, eq);
+  let mn = Math.min.apply(null, vals), mx = Math.max.apply(null, vals);
   if (mn > 0) mn = 0;
   if (mx < 0) mx = 0;
   if (mn === mx) { mn -= 1; mx += 1; }
   const pad = (mx - mn) * 0.08;
   mn -= pad; mx += pad;
-  const X = i => padL + (eq.length === 1 ? plotW / 2 : i / (eq.length - 1) * plotW);
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const useTime = pts.length > 1 && isFinite(t0) && isFinite(t1) && t1 > t0;
+  const X = i => padL + (pts.length === 1 ? plotW / 2 : (useTime ? (pts[i].t - t0) / (t1 - t0) : i / (pts.length - 1)) * plotW);
   const Y = v => padT + (1 - (v - mn) / (mx - mn)) * plotH;
   // grid
   x.strokeStyle = 'rgba(255,255,255,.06)';
@@ -1334,25 +1398,27 @@ function drawEquity(){
     x.beginPath(); x.moveTo(padL, zy); x.lineTo(w - padR, zy); x.stroke();
     x.setLineDash([]);
   }
-  const last = eq[eq.length - 1];
+  const last = vals[vals.length - 1];
   const up = last >= 0;
   // area fill
   const grad = x.createLinearGradient(0, padT, 0, h - padB);
   grad.addColorStop(0, up ? 'rgba(46,230,168,.32)' : 'rgba(255,46,77,.30)');
-  grad.addColorStop(1, 'rgba(46,230,168,0)');
+  grad.addColorStop(1, up ? 'rgba(46,230,168,0)' : 'rgba(255,46,77,0)');
   x.beginPath();
-  x.moveTo(X(0), h - padB);
-  eq.forEach((v, i) => x.lineTo(X(i), Y(v)));
-  x.lineTo(X(eq.length - 1), h - padB);
-  x.closePath();
-  x.fillStyle = grad;
-  x.fill();
+  if (pts.length > 1) {
+    x.moveTo(X(0), h - padB);
+    vals.forEach((v, i) => x.lineTo(X(i), Y(v)));
+    x.lineTo(X(vals.length - 1), h - padB);
+    x.closePath();
+    x.fillStyle = grad;
+    x.fill();
+  }
   // line
   const line = x.createLinearGradient(padL, 0, w - padR, 0);
   line.addColorStop(0, '#f5c26b');
   line.addColorStop(1, up ? '#2ee6a8' : '#ff2e4d');
   x.beginPath();
-  eq.forEach((v, i) => { if (i === 0) x.moveTo(X(i), Y(v)); else x.lineTo(X(i), Y(v)); });
+  vals.forEach((v, i) => { if (i === 0) x.moveTo(X(i), Y(v)); else x.lineTo(X(i), Y(v)); });
   x.strokeStyle = line;
   x.lineWidth = 2.2;
   x.lineJoin = 'round';
@@ -1362,21 +1428,34 @@ function drawEquity(){
   x.shadowBlur = 0;
   // last point
   x.beginPath();
-  x.arc(X(eq.length - 1), Y(last), 4, 0, Math.PI * 2);
+  x.arc(X(vals.length - 1), Y(last), 4, 0, Math.PI * 2);
   x.fillStyle = up ? '#2ee6a8' : '#ff2e4d';
   x.fill();
   x.strokeStyle = 'rgba(5,6,11,.9)';
   x.lineWidth = 1.5;
   x.stroke();
-  // labels
+  // value labels
   x.fillStyle = 'rgba(138,151,184,.8)';
   x.font = '10px ' + getComputedStyle(document.body).fontFamily;
   x.textAlign = 'left';
-  x.fillText(money(mx, 0), padL, 10);
+  x.fillText(signedMoney(mx), padL, 10);
   x.textAlign = 'right';
-  x.fillText(money(mn, 0), w - padR, h - 6);
-  const peak = Math.max.apply(null, eq), trough = Math.min.apply(null, eq);
-  if (foot) foot.innerHTML = '<span>' + eq.length + ' points</span><span>Peak ' + signedMoney(peak) + '</span><span>Max DD ' + signedMoney(trough) + '</span>';
+  x.fillText(signedMoney(mn), w - padR, padT + plotH + 12);
+  // time-axis labels (first, middle, last)
+  x.textAlign = 'left';
+  x.fillStyle = 'rgba(138,151,184,.65)';
+  const tLabel = i => pts[i].label || (pts[i].t ? new Date((Math.abs(pts[i].t) > 1e11 ? pts[i].t : pts[i].t * 1000)).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'}) : '');
+  const marks = vals.length === 1 ? [0] : [0, Math.floor((vals.length - 1) / 2), vals.length - 1];
+  marks.forEach((idx, k) => {
+    const txt = tLabel(idx);
+    if (!txt) return;
+    x.textAlign = k === 0 ? 'left' : (k === marks.length - 1 ? 'right' : 'center');
+    x.fillText(txt, X(idx), h - 8);
+  });
+  let peak = vals[0], dd = 0;
+  vals.forEach(v => { peak = Math.max(peak, v); dd = Math.min(dd, v - peak); });
+  const hi = Math.max.apply(null, vals);
+  if (foot) foot.innerHTML = '<span>' + vals.length + ' points</span><span>' + (metric === 'profit' ? 'Net profit ' : 'Peak ') + signedMoney(hi) + '</span><span>Max DD ' + signedMoney(dd) + '</span>';
 }
 
 function renderToday(){
@@ -1885,8 +1964,10 @@ function renderBrain(){
   const nm = $('#neural-meta');
   const n = (B && B.neural) || (S && S.neural) || null;
   const smp = Number(n && n.samples) || 0;
-  const acc = Number(n && n.accuracy) || 0;
-  const loss = Number(n && n.loss) || 0;
+        const acc = Number(n && n.accuracy) || 0;
+      const evalN = Number(n && n.eval_samples) || 0;
+      const scoreWeight = Number(n && (n.score_weight !== undefined ? n.score_weight : n.confidence)) || 0;
+      const loss = Number(n && n.loss) || 0;
   const norm = Number(n && n.weights_norm) || 0;
   const minN = Number(n && n.min_samples) || 30;
   const active = !!(n && n.active);
@@ -1905,17 +1986,17 @@ function renderBrain(){
       nb.innerHTML =
         '<div class="neural-top">' +
           '<div class="nstat"><small>Samples</small><b>' + num(smp, 0) + ' <span class="muted" style="font-size:11px">/ ' + num(minN, 0) + '</span></b></div>' +
-          '<div class="nstat"><small>Accuracy</small><b class="' + (acc >= 0.55 ? 'pos' : acc > 0 ? '' : 'muted') + '">' + (smp ? pct(acc * 100) : '—') + '</b></div>' +
+          '<div class="nstat"><small>Eval accuracy</small><b class="' + (acc >= 0.55 ? 'pos' : acc > 0 ? '' : 'muted') + '">' + (evalN ? pct(acc * 100) : '—') + '</b></div>' +
           '<div class="nstat"><small>Recent skill</small><b class="' + (Number(ev.skill) > 0 ? 'pos' : (Number(ev.skill) < 0 ? 'neg' : 'muted')) + '">' + (ev.skill !== undefined ? ((Number(ev.skill) >= 0 ? '+' : '') + num(ev.skill, 2)) : '—') + '</b></div>' +
-          '<div class="nstat"><small>Confidence</small><b>' + num((Number(n.confidence) || 0) * 100, 0) + '%</b></div>' +
+          '<div class="nstat"><small>Score ramp</small><b>' + num(scoreWeight * 100, 0) + '%</b></div>' +
         '</div>' +
         '<div class="bar-row"><span>Learning gate ' + stateBadge + '</span><span>' + num(n.input_dim || 0, 0) + '×' + num(n.hidden_dim || 0, 0) + ' MLP</span></div>' +
         '<div class="bar ' + (smp >= minN ? 'gr' : 'cy') + '"><i style="width:' + Math.max(0, Math.min(100, smp / minN * 100)).toFixed(1) + '%"></i></div>' +
         '<div class="bar-row"><span>Samples before the net is allowed to score</span><b>' + num(smp, 0) + ' / ' + num(minN, 0) + '</b></div>' +
-        '<div class="bar-row"><span>Recent out-of-sample skill vs base rate (n=' + num(ev.n || 0, 0) + ', accuracy ' + (ev.accuracy !== undefined ? pct((Number(ev.accuracy) || 0) * 100) : '—') + ')</span><b>' + (ev.skill !== undefined ? ((Number(ev.skill) >= 0 ? '+' : '') + num(ev.skill, 2)) : '—') + '</b></div>' +
+        '<div class="bar-row"><span>Recent out-of-sample skill vs base rate (n=' + num(ev.n || 0, 0) + ', accuracy ' + (ev.accuracy !== undefined ? pct((Number(ev.accuracy) || 0) * 100) : '—') + ', scored before update n=' + num(evalN, 0) + ')</span><b>' + (ev.skill !== undefined ? ((Number(ev.skill) >= 0 ? '+' : '') + num(ev.skill, 2)) : '—') + '</b></div>' +
         '<div class="bar ' + (skillPct > 0 ? 'gr' : '') + '"><i style="width:' + skillPct.toFixed(1) + '%"></i></div>' +
-        '<div class="sub" style="font-size:11px;margin-top:9px">Loss ' + num(loss, 3) + ' · weights ' + num(norm, 2) + '. The brain stays neutral until ' + minN + '+ samples and positive recent skill. Then it tilts rank and risk slightly, never enough to override risk rails.</div>' +
-        (recent.length ? '<div style="margin-top:10px"><div class="bar-row"><span>Recent predictions (online score before each update)</span></div><div class="chips">' +
+        '<div class="sub" style="font-size:11px;margin-top:9px">Loss ' + num(loss, 3) + ' · weights ' + num(norm, 2) + '. Score ramp is how much the net counts (not win confidence). The brain stays neutral until ' + minN + '+ samples and positive recent skill. Then it tilts rank and risk slightly, never enough to override risk rails.</div>' +
+        (recent.length ? '<div style="margin-top:10px"><div class="bar-row"><span>Recent predictions (honest: scored before each update)</span></div><div class="chips">' +
           recent.map(r => '<span class="pchip">' + (typeof r === 'string' ? esc(r) : ('p=' + num((Number(r.p) || 0) * 100, 0) + '% · ' + (Number(r.y) > 0 ? 'WIN' : 'LOSS'))) + '</span>').join('') + '</div></div>' : '') +
         (n.last_trace && n.last_trace.inputs ? '<div class="sub" style="font-size:11px;margin-top:8px">Last real trace: ' + esc(n.last_trace.inputs.map(x => x.name + '=' + x.value).join(' · ')) + ' → p ' + pct((Number(n.last_trace.p) || 0) * 100) + '</div>' : '');
     }
@@ -2726,6 +2807,15 @@ function bind(){
     const t = e.target;
     const closer = t && t.closest ? t.closest('[data-pop-close], #pop-close') : null;
     if (closer) { closePopout(); return; }
+    const eqBtn = t && t.closest ? t.closest('[data-equity-source], [data-equity-metric]') : null;
+    if (eqBtn) {
+      const ds = eqBtn.getAttribute('data-equity-source');
+      const dm = eqBtn.getAttribute('data-equity-metric');
+      if (ds === 'account' || ds === 'bot') eqSource = ds;
+      if (dm === 'equity' || dm === 'profit') eqMetric = dm;
+      drawEquity();
+      return;
+    }
     const pop = t && t.closest ? t.closest('[data-pop]') : null;
     if (pop) {
       const kind = pop.getAttribute('data-pop');

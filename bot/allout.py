@@ -18,7 +18,7 @@ import logging
 import math
 import random
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -285,6 +285,10 @@ class PaperTrade:
     scale_in_done: bool = False
     realized_gross: float = 0.0   # gross P&L banked from partial exits, booked at final close
     realized_fees: float = 0.0    # fees from partial exits and adds, booked at final close
+    setup_label: str = ''         # chart setup label, used to keep review evidence separate
+    flip_from_side: int = 0       # original signal side when this trade is an opposite-side flip
+    used_close_ids: list[int] = field(default_factory=list)  # broker close rows already booked
+    context: dict[str, Any] = field(default_factory=dict)  # strategy + market + edge snapshot
 
 
 def flip_levels(price: float, side: int, signal: StrategySignal, tick: float,
@@ -1310,6 +1314,15 @@ class AllOutScanner:
             overrides = {}
         cost_price = round_trip_cost_price(symbol, price, overrides)
         per_unit_risk = (abs(entry - stop) + max(0.0, cost_price)) * value
+        market = self._market_ctx(None, symbol, price)
+        if stop > 0:
+            market['stop_distance'] = round(abs(entry - stop), 8)
+        context = self._entry_context(
+            symbol=symbol, mode='adopted', tf=0, side=side, quality=0.0,
+            setup_label='', market=market, risk_mult=1.0,
+            risk_why='adopted open position', planned_rr=None,
+            note='adopted open position', source='adopted', now=now, plan={},
+            entry=entry, stop=stop, target=target, qty=qty, risk_pct=risk_pct)
         trade = PaperTrade(
             symbol, 'adopted', 0, side, entry, stop, target, qty,
             cost_price * value * qty, value, qty * per_unit_risk, risk_pct, 1.0,
@@ -1318,7 +1331,7 @@ class AllOutScanner:
             trail=trail, flip=False, best=entry,
             sent_stop=stop if (valid_stop or trail <= 0) else 0.0,
             activate=activate, lock=lock,
-            initial_stop=stop, base_qty=qty,
+            initial_stop=stop, base_qty=qty, context=context,
         )
         log.info('Adopted open %s position on account %s: side=%s qty=%g entry=%g stop=%g trail=%g',
                  symbol, self.plan.account_label, 'long' if side > 0 else 'short', qty, entry, stop, trail)
@@ -1713,6 +1726,75 @@ class AllOutScanner:
     def _r_multiple(self, p: PaperTrade, price: float) -> float:
         return p.side * (price - p.entry) / self._risk_unit(p)
 
+    def _market_ctx(self, signal: Any, symbol: str, price: float, spread: float = 0.0) -> dict[str, Any]:
+        """Market snapshot (trend, volatility, indicators) saved on every entry."""
+        try:
+            from bot import neural
+            from bot.engine import _asset_class_for
+            atr = float(getattr(signal, 'atr', 0.0) or 0.0) if signal is not None else 0.0
+            st = int(getattr(signal, 'supertrend_direction', 0) or 0) if signal is not None else 0
+            sma = getattr(signal, 'sma_value', None) if signal is not None else None
+            ema_fast = getattr(signal, 'ema_fast_value', None) if signal is not None else None
+            ema_slow = getattr(signal, 'ema_slow_value', None) if signal is not None else None
+            market = neural.market_tags(
+                price, atr, asset_class=_asset_class_for(symbol), supertrend_direction=st,
+                sma_value=sma, ema_fast=ema_fast, ema_slow=ema_slow,
+                spread=spread if spread and spread > 0 else None)
+            if signal is not None:
+                if getattr(signal, 'supertrend_line', None):
+                    market['supertrend'] = round(float(signal.supertrend_line), 8)
+                if sma:
+                    market['sma'] = round(float(sma), 8)
+                if ema_fast:
+                    market['ema_fast'] = round(float(ema_fast), 8)
+                if ema_slow:
+                    market['ema_slow'] = round(float(ema_slow), 8)
+                if getattr(signal, 'target_price', None):
+                    market['signal_target'] = round(float(signal.target_price), 8)
+            return market
+        except Exception:  # noqa: BLE001 - context is best effort
+            return {'asset_class': 'unknown', 'price': price, 'trend': 'unknown', 'volatility': 'unknown'}
+
+    def _entry_context(self, *, symbol: str, mode: str, tf: int, side: int, quality: float,
+                       setup_label: str, market: dict[str, Any], risk_mult: float,
+                       risk_why: str, planned_rr: float | None, note: str, source: str,
+                       now: float, plan: dict[str, Any] | None = None,
+                       entry: float = 0.0, stop: float = 0.0, target: float | None = None,
+                       qty: float = 0.0, risk_pct: float = 0.0,
+                       rank: Any = None, total: Any = None, score: Any = None,
+                       alternatives: Any = None) -> dict[str, Any]:
+        ctx: dict[str, Any] = {}
+        try:
+            ctx = self.brain.entry_context(
+                self.uid, symbol, mode, int(tf or 0), time.gmtime(now).tm_hour,
+                side=side, quality=quality, account=self.plan.mode,
+                setup_label=setup_label, market=market, risk_mult=risk_mult,
+                risk_why=risk_why, scan='real' if self.plan.real else True,
+                now=now, planned_rr=planned_rr, note=note, source=source)
+        except Exception:  # noqa: BLE001 - context must never block an entry
+            ctx = {
+                'version': 1, 'source': source,
+                'strategy': {'mode': mode, 'setup_label': setup_label, 'tf': int(tf or 0),
+                             'side': side, 'quality': quality, 'note': note},
+                'market': dict(market or {}),
+                'edge': {'account': self.plan.mode, 'risk_mult': risk_mult,
+                         'reason': risk_why, 'source': 'prior'},
+            }
+        if isinstance(plan, dict) and plan:
+            ctx['plan'] = {k: plan.get(k) for k in (
+                'n', 'target_scale', 'protect', 'trail_scale', 'risk_scale',
+                'risk_action', 'reason', 'scope')}
+        try:
+            from bot import narrative
+            narrative.attach(
+                ctx, symbol=symbol, side=side, entry=entry, stop=stop, target=target,
+                qty=qty, account=self.plan.mode, risk_pct=risk_pct, rank=rank,
+                total=total, score=score, alternatives=alternatives,
+                source=source, note=note)
+        except Exception:  # noqa: BLE001 - narrative must never block an entry
+            pass
+        return ctx
+
     async def _close_partial(self, p: PaperTrade, price: float, now: float) -> None:
         """Bank a fraction of the position at the partial-profit R multiple."""
         if p.partial_done or p.partial_fraction <= 0 or p.qty <= 0:
@@ -1733,6 +1815,7 @@ class AllOutScanner:
             qty = math.floor((p.qty - keep) * (1.0 if whole else 100.0) + 1e-9) / (1.0 if whole else 100.0)
         if qty <= 0:
             return
+        broker_row: dict[str, Any] | None = None
         if self.plan.real:
             closer = getattr(self._client, 'close_partial_position', None)
             if not callable(closer):
@@ -1750,11 +1833,39 @@ class AllOutScanner:
                 else:
                     self.last_error = f'{p.symbol}: partial exit failed ({self._why(exc)}).'
                 return
-        gross = (price - p.entry) * p.side * qty * p.point_value
-        fee = p.cost * min(1.0, qty / max(p.qty, 1e-12))
+            broker_row = await self._broker_close_row(p, now, qty=qty)
+        if broker_row is not None:
+            try:
+                row_exit = float(broker_row.get('exit') or 0.0)
+                if math.isfinite(row_exit) and row_exit > 0:
+                    price = row_exit
+            except (TypeError, ValueError):
+                pass
+            row_pnl: float | None = None
+            try:
+                if broker_row.get('pnl') is not None:
+                    parsed = float(broker_row['pnl'])
+                    if math.isfinite(parsed):
+                        row_pnl = parsed
+            except (TypeError, ValueError):
+                row_pnl = None
+            gross = (row_pnl if row_pnl is not None
+                     else (price - p.entry) * p.side * qty * p.point_value)
+            fee_val, swap_val = self._broker_row_charges(broker_row)
+            fee = fee_val + swap_val
+            try:
+                row_id = int(broker_row.get('id') or 0)
+            except (TypeError, ValueError):
+                row_id = 0
+            if row_id and row_id not in p.used_close_ids:
+                p.used_close_ids.append(row_id)
+        else:
+            gross = (price - p.entry) * p.side * qty * p.point_value
+            fee = p.cost * min(1.0, qty / max(p.qty, 1e-12))
         p.realized_gross += gross
         p.realized_fees += fee
-        p.cost = max(0.0, p.cost - fee)
+        estimated_share = p.cost * min(1.0, qty / max(p.qty, 1e-12))
+        p.cost = max(0.0, p.cost - estimated_share)
         p.qty -= qty
         try:
             await asyncio.to_thread(self.brain.record_trade, user_id=self.uid, allout=True,
@@ -1762,7 +1873,9 @@ class AllOutScanner:
                 opened_at=p.opened_at, closed_at=now, symbol=p.symbol, mode=p.mode, tf=p.tf,
                 side=p.side, qty=qty, entry=p.entry, exit=price, gross=gross, fees=fee,
                 risk_money=p.risk_money * (qty / max(base, 1e-12)), exit_reason='partial_target',
-                quality=p.quality, risk_mult=p.multiplier, note=p.note, levels_set=p.levels_set)
+                quality=p.quality, risk_mult=p.multiplier, note=p.note, levels_set=p.levels_set,
+                setup_label=p.setup_label, flip_from_side=p.flip_from_side, stop_price=float(p.stop),
+                context=p.context)
         except Exception:
             self.last_error = 'Partial trade could not be saved.'
         self.risk_note = (f'{p.symbol}: took {qty:g} off near {self._r_multiple(p, price):.2f}R; '
@@ -1797,6 +1910,26 @@ class AllOutScanner:
         p.risk_money += qty * (abs(price - p.stop) + cost_price) * p.point_value
         self.risk_note = f'{p.symbol}: added {qty:g} on the +1R scale-in; now {p.qty:g}.'
 
+    @staticmethod
+    def _broker_row_charges(row: dict[str, Any]) -> tuple[float, float]:
+        """(commission, swap) from one broker closed-position row. Missing = 0."""
+        out: list[float] = []
+        for keys in (('fee', 'commission', 'fees'),
+                     ('swap', 'swapFee', 'swap_fee', 'rollover', 'financing',
+                      'funding', 'fundingFee')):
+            val = 0.0
+            for key in keys:
+                try:
+                    if row.get(key) is not None:
+                        parsed = float(row[key])
+                        if math.isfinite(parsed):
+                            val = parsed
+                            break
+                except (TypeError, ValueError):
+                    continue
+            out.append(val)
+        return out[0], out[1]
+
     async def _book(self, p: PaperTrade, price: float, now: float, reason: str, *,
                     exit_price: float | None = None, gross_override: float | None = None,
                     fee_override: float | None = None) -> None:
@@ -1823,8 +1956,8 @@ class AllOutScanner:
         if fee_override is not None:
             try:
                 real_fee = float(fee_override)
-                if math.isfinite(real_fee) and real_fee >= 0:
-                    # Broker closed-position fee is the truth; never add the
+                if math.isfinite(real_fee):
+                    # Broker commission + swap are the truth; never add the
                     # bot's own cost estimate on top of a real broker fill.
                     fees = p.realized_fees + real_fee
             except (TypeError, ValueError):
@@ -1849,7 +1982,8 @@ class AllOutScanner:
                 symbol=p.symbol, mode=p.mode, tf=p.tf, side=p.side, qty=p.qty, entry=p.entry,
                 exit=price, gross=gross, fees=fees, net=net, risk_money=p.risk_money,
                 exit_reason=reason, quality=p.quality, risk_mult=p.multiplier, note=p.note,
-                levels_set=p.levels_set)
+                levels_set=p.levels_set, setup_label=p.setup_label,
+                flip_from_side=p.flip_from_side, stop_price=float(p.stop), context=p.context)
         except Exception:
             self.last_error = 'Trade could not be saved; new entries paused.'
             self._stop.set()
@@ -1861,14 +1995,24 @@ class AllOutScanner:
             elif net < 0:
                 try:
                     from bot import discovery
-                    _opp = discovery.opposite_side_plan(self.uid, p.symbol, p.mode, p.side, p.tf)
+                    _opp = discovery.opposite_side_plan(
+                        self.uid, p.symbol, p.mode, p.side, p.tf, now=now,
+                        account=self.plan.mode, setup_label=p.setup_label or None)
                     if int(_opp.get('n') or 0) >= 2:
                         lesson = (f"Opposite-side study: {int(_opp.get('hits') or 0)}/"
                                   f"{int(_opp.get('n') or 0)} big losses reversed")
                 except Exception:  # noqa: BLE001
                     pass
+            try:
+                from bot import narrative
+                story = narrative.why_of(p.context or {}, p.note)
+                if story:
+                    lesson = (lesson + ' · ' if lesson else '') + f'Why: {story}'
+            except Exception:  # noqa: BLE001
+                pass
             spawn_result_card(chat_id=self.uid, net=net, risk_money=p.risk_money,
-                              symbol=p.symbol, side=p.side, tf=p.tf, setup=p.mode,
+                              symbol=p.symbol, side=p.side, tf=p.tf,
+                              setup=p.setup_label or p.mode,
                               account_mode=self.plan.mode, exit_reason=reason,
                               entry=p.entry, exit=price, lesson=lesson)
         except Exception:
@@ -1889,11 +2033,24 @@ class AllOutScanner:
                 return size
         return CHART_TIMEFRAMES[-1]
 
-    def _match_close_row(self, p: PaperTrade, rows: list[dict[str, Any]], now: float) -> dict[str, Any] | None:
-        """Pick the broker closed-position row for this trade (symbol/side/entry/qty)."""
+    def _match_close_row(self, p: PaperTrade, rows: list[dict[str, Any]], now: float,
+                         *, qty: float | None = None) -> dict[str, Any] | None:
+        """Pick the broker closed-position row for this trade.
+
+        A partial exit consumes its own close row. The final close can fall
+        back to a broker row whose quantity differs from the remaining size.
+        """
         want_side = 'buy' if p.side > 0 else 'sell'
         want_sym = self._squash(p.symbol)
-        best: tuple[tuple[float, float, float], dict[str, Any]] | None = None
+        want_qty = float(qty if qty is not None else p.qty)
+        base_qty = max(float(p.base_qty or p.qty or want_qty or 0.0), want_qty, 1e-12)
+        is_partial_request = qty is not None and abs(want_qty - p.qty) > 1e-9
+        after_partial = bool(getattr(p, 'partial_done', False)
+                             or (p.base_qty and want_qty < p.base_qty * 0.999))
+        allow_loose = after_partial and not is_partial_request
+        used = {int(x) for x in getattr(p, 'used_close_ids', []) if str(x).lstrip('-').isdigit()}
+        strict: tuple[tuple[float, float, float], dict[str, Any]] | None = None
+        loose: tuple[tuple[float, float, float], dict[str, Any]] | None = None
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -1902,28 +2059,42 @@ class AllOutScanner:
             if self._squash(row.get('symbol') or '') != want_sym:
                 continue
             try:
+                row_id = int(row.get('id') or 0)
+            except (TypeError, ValueError):
+                row_id = 0
+            if row_id and row_id in used:
+                continue
+            try:
                 ts = float(row.get('ts') or 0.0) / 1000.0
                 entry = float(row.get('entry') or 0.0)
-                qty = float(row.get('qty') or 0.0)
+                row_qty = float(row.get('qty') or 0.0)
                 exit_px = float(row.get('exit') or 0.0)
             except (TypeError, ValueError):
                 continue
-            if not all(math.isfinite(v) for v in (ts, entry, qty, exit_px)):
+            if not all(math.isfinite(v) for v in (ts, entry, row_qty, exit_px)):
                 continue
-            if exit_px <= 0 or entry <= 0 or qty <= 0:
+            if exit_px <= 0 or entry <= 0 or row_qty <= 0:
                 continue
             if ts < p.opened_at - 120.0 or ts > now + 120.0:
                 continue
-            if abs(entry - p.entry) > max(abs(p.entry) * 0.005, 1e-9):
-                continue
-            if abs(qty - p.qty) > max(p.qty * 0.05, 1e-6):
-                continue
-            score = (abs(ts - now), abs(entry - p.entry), abs(qty - p.qty))
-            if best is None or score < best[0]:
-                best = (score, row)
+            entry_tol = max(abs(p.entry) * 0.005, 1e-9)
+            if abs(entry - p.entry) > entry_tol:
+                if not (allow_loose and abs(entry - p.entry) <= max(abs(p.entry) * 0.02, 1e-9)):
+                    continue
+            qty_tol = max(want_qty * 0.05, 1e-6)
+            qty_close = abs(row_qty - want_qty) <= qty_tol
+            score = (abs(ts - now), abs(entry - p.entry), abs(row_qty - want_qty))
+            if qty_close:
+                if strict is None or score < strict[0]:
+                    strict = (score, row)
+            elif allow_loose and row_qty <= base_qty * 1.05 + 1e-9:
+                if loose is None or score < loose[0]:
+                    loose = (score, row)
+        best = strict or loose
         return best[1] if best else None
 
-    async def _broker_close_row(self, p: PaperTrade, now: float) -> dict[str, Any] | None:
+    async def _broker_close_row(self, p: PaperTrade, now: float, *,
+                                qty: float | None = None) -> dict[str, Any] | None:
         """Read the real broker exit fill for a position that is gone."""
         reader = getattr(self._client, 'recent_closed_positions', None)
         if not callable(reader):
@@ -1935,7 +2106,7 @@ class AllOutScanner:
                 self._note_rate_limit(now)
             return None
         self._note_broker_ok()
-        return self._match_close_row(p, rows if isinstance(rows, list) else [], now)
+        return self._match_close_row(p, rows if isinstance(rows, list) else [], now, qty=qty)
 
     async def _book_broker_row(self, p: PaperTrade, row: dict[str, Any], now: float,
                                reason: str = 'broker_exit') -> bool:
@@ -1954,18 +2125,16 @@ class AllOutScanner:
                     gross = None
         except (TypeError, ValueError):
             gross = None
-        # Trust the broker fee from the same closed row. If the row has no fee
-        # field, the broker charged none we can see: do not subtract the bot's
-        # own round-trip estimate from a real broker P&L (that made a $41.37
-        # loss show as -$46.44 on the result card).
-        broker_fee = 0.0
+        # Broker commission + swap from the same closed row are the truth.
+        # Missing fields mean zero: never add the bot's own estimate on a real fill.
+        fee_val, swap_val = self._broker_row_charges(row)
+        broker_fee = fee_val + swap_val
         try:
-            if row.get('fee') is not None:
-                fee_val = float(row['fee'])
-                if math.isfinite(fee_val) and fee_val >= 0:
-                    broker_fee = fee_val
+            row_id = int(row.get('id') or 0)
         except (TypeError, ValueError):
-            broker_fee = 0.0
+            row_id = 0
+        if row_id and row_id not in p.used_close_ids:
+            p.used_close_ids.append(row_id)
         if reason.startswith('broker'):
             tol = max(abs(exit_px) * 0.0005, 1e-9)
             if p.stop > 0 and abs(exit_px - p.stop) <= max(abs(p.stop) * 0.002, tol) and p.side * (exit_px - p.stop) <= tol:
@@ -2174,11 +2343,21 @@ class AllOutScanner:
             return
         self._setup_photo_keys[key] = now
         try:
+            from bot import narrative
+            story = narrative.why_of(trade.context or {}, trade.note)
+        except Exception:  # noqa: BLE001
+            story = ''
+        extra = ' '.join(str(note or '').split())
+        if extra and story and extra.lower() not in story.lower():
+            why = f'{extra} · {story}'
+        else:
+            why = story or extra
+        try:
             from bot.setup_cards import spawn_setup_photo
             spawn_setup_photo(chat_id=self.uid, symbol=symbol, side=trade.side, tf=trade.tf,
                               setup_mode=trade.mode, entry=trade.entry, stop=trade.stop,
                               target=trade.target, qty=trade.qty, label=label, caught=True,
-                              note=note, account_mode=self.plan.mode)
+                              note=why[:320], account_mode=self.plan.mode)
         except Exception:
             pass
 
@@ -2361,15 +2540,36 @@ class AllOutScanner:
         )
         if legacy_targets:
             sl_points = tp_points = 0.0
+        slip: dict[str, Any] = {}
+        try:
+            from bot import discovery
+            brain_rows = self.brain.trades(self.uid)
+        except Exception:  # noqa: BLE001
+            brain_rows = []
+        try:
+            from bot import discovery
+            slip = discovery.slippage_plan(self.uid, symbol, self.plan.mode, now=now,
+                                           hour=time.gmtime(now).tm_hour,
+                                           rows=brain_rows or None)
+        except Exception:  # noqa: BLE001
+            slip = {}
+        if slip.get('action') == 'pause':
+            self.skip = f"{symbol}: {slip.get('reason')}; no new entry."
+            return
+        block_reason = ''
         for tf, mode, s, has_levels in found:
             always_in = mode in ALWAYS_IN_MODES
             side = int(getattr(s, 'entry_signal', 0) or 0)
             reverse_flip = False
             reverse_why = ""
+            flip_from_side = 0
+            slip_note = ""
             if not always_in and side in (-1, 1):
                 try:
                     from bot import discovery
-                    _opp = discovery.opposite_side_plan(self.uid, symbol, mode, side, tf)
+                    _opp = discovery.opposite_side_plan(
+                        self.uid, symbol, mode, side, tf, now=now,
+                        account=self.plan.mode)
                 except Exception:  # noqa: BLE001
                     _opp = {}
                 if str(_opp.get('action') or '') == 'flip':
@@ -2377,6 +2577,7 @@ class AllOutScanner:
                     # with the same risk distance and reward-to-risk.
                     reverse_why = (f"opposite-side flip ({int(_opp.get('hits') or 0)}/"
                                    f"{int(_opp.get('n') or 0)} big losses reversed)")
+                    flip_from_side = side
                     s = copy.copy(s)
                     try:
                         _risk = side * (price - float(getattr(s, 'estimated_stop_price')))
@@ -2437,19 +2638,58 @@ class AllOutScanner:
                     trail = float(s.trail_distance)
                     act = max(0.0, float(getattr(s, 'trail_activation', 0.0) or 0.0))
                     lock = max(0.0, float(getattr(s, 'trail_lock_in', 0.0) or 0.0))
-            if target is not None and not always_in and not getattr(s, 'trail_only', False) and stop is not None:
-                try:          # win maximizer: widen target only with strong continuation evidence
-                    from bot import discovery
-                    _tscale, _twhy = discovery.target_scale(self.uid, symbol, mode, tf)
-                    if _tscale > 1.0 and price > 0 and abs(price - stop) > 0:
-                        target = price + side * abs(target - price) * _tscale
-                except Exception:  # noqa: BLE001
-                    pass
+            if slip.get('action') == 'buffer' and stop is not None:
+                _buf = float(slip.get('buffer_r') or 0.0)
+                _risk_dist = abs(price - stop)
+                if _buf > 0 and _risk_dist > 0:
+                    stop = price - side * _risk_dist * (1.0 + _buf)
+                    stop = (math.floor if side > 0 else math.ceil)(stop / tick) * tick
+                    if target is not None:
+                        _reward = side * (target - price)
+                        if _reward > 0:
+                            target = price + side * _reward * (1.0 + _buf)
+                            target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
+                    if trail > 0:
+                        trail *= (1.0 + _buf)
+                    slip_note = f"slippage buffer +{_buf:.2f}R"
+            try:
+                from bot import discovery
+                _cd = discovery.same_day_big_loss_plan(
+                    self.uid, symbol, mode, side, tf, account=self.plan.mode, now=now,
+                    rows=brain_rows or None)
+            except Exception:  # noqa: BLE001
+                _cd = {}
+            if _cd.get('active'):
+                blocked += 1
+                block_reason = str(_cd.get('reason') or 'same-day cooldown')
+                self.skip = block_reason
+                continue
+            setup_label = str(getattr(s, 'setup_label', '') or '')[:64]
+            market_ctx = self._market_ctx(s, symbol, price, spread=spread)
+            plan: dict[str, Any] = {}
+            try:          # learned exit/risk plan: hold winners, protect giveback, fit size
+                from bot import discovery
+                plan = discovery.exit_plan(
+                    self.uid, symbol, mode, tf, account=self.plan.mode,
+                    setup_label=setup_label or None, hour=time.gmtime(now).tm_hour)
+                if int(plan.get('n') or 0) >= 8:
+                    adj = discovery.apply_exit_plan(
+                        plan, side=side, entry=price, stop=stop, target=target,
+                        trail=trail, activate=act, lock=lock)
+                    target = adj.get('target')
+                    trail = float(adj.get('trail') or 0.0)
+                    act = float(adj.get('activate') or 0.0)
+                    lock = float(adj.get('lock') or 0.0)
+                    if target is not None:
+                        target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
+            except Exception:  # noqa: BLE001
+                plan = {}
             score, mult, reason = self.brain.paper_rank(
                 self.uid, symbol, mode, tf, time.gmtime(now).tm_hour,
                 'real' if self.plan.real else True,
                 quality=float(getattr(s, 'quality_score', 0.0) or 0.0),
-                side=side,
+                side=side, account=self.plan.mode, now=now,
+                setup_label=setup_label or None, market=market_ctx,
             )
             if score is None and str(reason or '').startswith(('live backtest:', 'daily plan skips')):
                 # Current-price replay failed, or the approved daily plan cut this
@@ -2484,15 +2724,28 @@ class AllOutScanner:
             note_txt = str(getattr(s, 'note', '') or '')
             if reverse_flip:
                 note_txt = (f"{note_txt} | {reverse_why}" if note_txt else reverse_why)
+            if slip_note:
+                note_txt = (f"{note_txt} | {slip_note}" if note_txt else slip_note)
+            planned_rr = None
+            if target is not None and price > 0 and abs(price - stop) > 0:
+                planned_rr = abs(float(target) - price) / abs(price - stop)
+            ctx = self._entry_context(
+                symbol=symbol, mode=mode, tf=tf, side=side,
+                quality=float(getattr(s, 'quality_score', 0.0) or 0.0),
+                setup_label=setup_label, market=market_ctx, risk_mult=mult,
+                risk_why=reason, planned_rr=planned_rr, note=note_txt,
+                source='scan', now=now, plan=plan, entry=price, stop=stop,
+                target=target, qty=qty, risk_pct=risk_pct)
             trade = PaperTrade(symbol, mode, tf, side, price, stop, target, qty,
                                cost * value * qty, value, qty * per_unit_risk, risk_pct, mult,
                                now, s.quality_score, note_txt, has_levels,
                                trail=trail, flip=always_in, best=price, activate=act, lock=lock,
-                               initial_stop=stop, base_qty=qty,
+                               initial_stop=stop, base_qty=qty, flip_from_side=flip_from_side,
                                partial_at_r=float(getattr(s, 'partial_at_r', 0.0) or 0.0),
                                partial_fraction=float(getattr(s, 'partial_fraction', 0.0) or 0.0),
                                scale_in_at_r=float(getattr(s, 'scale_in_at_r', 0.0) or 0.0),
-                               scale_in_fraction=float(getattr(s, 'scale_in_fraction', 0.0) or 0.0))
+                               scale_in_fraction=float(getattr(s, 'scale_in_fraction', 0.0) or 0.0),
+                               setup_label=setup_label, context=ctx)
             eligible.append((score + 0.2 * s.quality_score, trade))
         self.setups += len(eligible)
         if not eligible:
@@ -2501,13 +2754,31 @@ class AllOutScanner:
                 if now - self._fee_blocked_at.get(symbol, 0.0) >= 60:
                     self._fee_blocked_at[symbol] = now
                     self.fee_blocked += 1
-                if spread_blocked:
+                if block_reason:
+                    self.skip = block_reason
+                elif spread_blocked:
                     self.skip = (f'{symbol}: spread too wide ({_spread_text(symbol, price, spread)}) '
                                  f'for {spread_blocked} setup(s) (stop too tight); skipped.')
                 else:
                     self.skip = f'{symbol}: {blocked} setup(s) blocked (stop/target, R:R or fees).'
             return
-        best = max(eligible, key=lambda item: item[0])[1]
+        ranked = sorted(eligible, key=lambda item: item[0], reverse=True)
+        best_score, best = ranked[0]
+        try:      # record why this setup beat the other setups seen on this market
+            from bot import narrative
+            alternatives = [
+                {'mode': t.mode, 'tf': t.tf, 'setup_label': t.setup_label,
+                 'score': round(float(sc), 3)}
+                for sc, t in ranked[1:4]
+            ]
+            narrative.attach(
+                best.context, symbol=best.symbol, side=best.side, entry=best.entry,
+                stop=best.initial_stop or best.stop, target=best.target, qty=best.qty,
+                account=self.plan.mode, risk_pct=best.risk_percent, rank=1,
+                total=len(ranked), score=float(best_score), alternatives=alternatives,
+                source='scan')
+        except Exception:  # noqa: BLE001 - narrative must never block an entry
+            pass
         async with self._entry_lock:      # several markets finish a pass at once
             existing = self.positions.get(symbol)
             flipped = False
@@ -2647,7 +2918,14 @@ class AllOutScanner:
             trail=trail if self.trail_enabled else 0.0, flip=True, best=price,
             activate=closed.activate if self.trail_enabled else 0.0,
             lock=closed.lock if self.trail_enabled else 0.0,
-            initial_stop=stop, base_qty=qty)
+            initial_stop=stop, base_qty=qty, setup_label=closed.setup_label,
+            context=self._entry_context(
+                symbol=closed.symbol, mode=closed.mode, tf=closed.tf, side=side,
+                quality=closed.quality, setup_label=closed.setup_label,
+                market=self._market_ctx(None, closed.symbol, price), risk_mult=closed.multiplier,
+                risk_why='stop-and-reverse', planned_rr=None,
+                note=f'reverse of {closed.note}'.strip(), source='reverse', now=now, plan={},
+                entry=price, stop=stop, target=None, qty=qty, risk_pct=closed.risk_percent))
         async with self._entry_lock:
             if len(self.positions) >= self.max_open:
                 return
@@ -3152,8 +3430,14 @@ class AllOutScanner:
                 if p is not None:
                     tgt = f'{p.target:.6g}' if p.target is not None else 'trail'
                     word_taken = 'LONG' if p.side > 0 else 'SHORT'
+                    try:
+                        from bot import narrative
+                        why_line = narrative.why_of(p.context or {}, p.note)
+                    except Exception:  # noqa: BLE001
+                        why_line = ''
                     self._say(f'🤖 AllOut took {label} {word_taken} as {symbol} on {self.plan.account_label}\n'
-                              f'Entry {p.entry:.6g} | Stop {p.stop:.6g} | Target {tgt} | Qty {p.qty:g}')
+                              f'Entry {p.entry:.6g} | Stop {p.stop:.6g} | Target {tgt} | Qty {p.qty:g}'
+                              + (f'\n{why_line}' if why_line else ''))
                     self._send_trade_photo(symbol, p, label=label)
 
     async def _take_chart(self, client: Any, symbol: str, side: int, risk: float, rr: float, label: str,
@@ -3162,6 +3446,7 @@ class AllOutScanner:
         from bot.margin import resolve_daily_limit, resolve_daily_target
         now = time.time()
         base = self.config.strategy
+        bar_tf = self._normalize_chart_tf(tf)
         if symbol not in self.markets:
             return 'that market is no longer on the AllOut list.'
         if symbol in self.positions:
@@ -3193,11 +3478,20 @@ class AllOutScanner:
             return 'session trade limit reached.'
         flip_note = ""
         trim_mult = 1.0
+        flip_from_side = 0
+        slip_note = ""
+        try:
+            brain_rows = self.brain.trades(self.uid)
+        except Exception:  # noqa: BLE001
+            brain_rows = []
         try:
             from bot import discovery
-            _opp = discovery.opposite_side_plan(self.uid, symbol, 'chart_setup', side, int(tf or 0))
+            _opp = discovery.opposite_side_plan(
+                self.uid, symbol, 'chart_setup', side, bar_tf, now=now,
+                account=self.plan.mode, setup_label=label)
             _action = str(_opp.get('action') or '')
             if _action == 'flip':
+                flip_from_side = side
                 side = -side
                 flip_note = (f"opposite-side flip ({int(_opp.get('hits') or 0)}/"
                              f"{int(_opp.get('n') or 0)} big losses reversed)")
@@ -3207,6 +3501,15 @@ class AllOutScanner:
                              f"{int(_opp.get('n') or 0)} big losses: risk cut")
         except Exception:  # noqa: BLE001
             pass
+        try:
+            from bot import discovery
+            _cd = discovery.same_day_big_loss_plan(
+                self.uid, symbol, 'chart_setup', side, bar_tf, account=self.plan.mode,
+                setup_label=label, now=now, rows=brain_rows or None)
+        except Exception:  # noqa: BLE001
+            _cd = {}
+        if _cd.get('active'):
+            return str(_cd.get('reason') or 'same-day cooldown after a big loss on this setup.')
         price = await self._quote(client, symbol)
         tick, tick_value = _symbol_meta(symbol)
         if not all(math.isfinite(x) and x > 0 for x in (tick, tick_value)):
@@ -3221,6 +3524,25 @@ class AllOutScanner:
         target = rnd_tgt((price + side * abs(price - stop) * max(1.0, rr)) / tick) * tick
         if stop <= 0 or target <= 0 or abs(price - stop) < tick * 0.5:
             return 'stop distance is smaller than one tick.'
+        try:
+            from bot import discovery
+            _slip = discovery.slippage_plan(self.uid, symbol, self.plan.mode, now=now,
+                                            hour=time.gmtime(now).tm_hour, rows=brain_rows or None)
+        except Exception:  # noqa: BLE001
+            _slip = {}
+        if _slip.get('action') == 'pause':
+            return f"{_slip.get('reason')}; no order sent."
+        if _slip.get('action') == 'buffer':
+            _buf = float(_slip.get('buffer_r') or 0.0)
+            _risk_dist = abs(price - stop)
+            if _buf > 0 and _risk_dist > 0:
+                stop = price - side * _risk_dist * (1.0 + _buf)
+                stop = rnd_stop(stop / tick) * tick
+                _reward = side * (target - price)
+                if _reward > 0:
+                    target = price + side * _reward * (1.0 + _buf)
+                    target = rnd_tgt(target / tick) * tick
+                slip_note = f"slippage buffer +{_buf:.2f}R"
         spread = 0.0
         if self.plan.real:
             supported, spread_val = await self._spread_for(client, symbol, price)
@@ -3238,10 +3560,14 @@ class AllOutScanner:
         cost = round_trip_cost_price(symbol, price, overrides)
         if spread > cost:
             cost = spread
+        market_ctx = self._market_ctx(None, symbol, price, spread=spread)
+        rank_why = ''
         try:
-            rank_score, rank_mult, _rank_why = self.brain.paper_rank(
-                self.uid, symbol, 'chart_setup', int(tf), time.gmtime(now).tm_hour,
-                'real' if self.plan.real else True, side=side)
+            rank_score, rank_mult, rank_why = self.brain.paper_rank(
+                self.uid, symbol, 'chart_setup', bar_tf, time.gmtime(now).tm_hour,
+                'real' if self.plan.real else True, side=side,
+                account=self.plan.mode, apply_opposite=False, setup_label=label, now=now,
+                market=market_ctx)
             mult = float(rank_mult) if rank_score is not None else 0.25
         except Exception:  # noqa: BLE001 - keep the chart setup alive if learning fails
             mult = 1.0
@@ -3254,15 +3580,43 @@ class AllOutScanner:
         rules = self._trail_rules(symbol, price) if self.trail_enabled else None
         if rules:
             trail, act, lock = rules
+        plan: dict[str, Any] = {}
+        try:
+            from bot import discovery
+            plan = discovery.exit_plan(
+                self.uid, symbol, 'chart_setup', bar_tf, account=self.plan.mode,
+                setup_label=label, hour=time.gmtime(now).tm_hour)
+            if int(plan.get('n') or 0) >= 8:
+                adj = discovery.apply_exit_plan(
+                    plan, side=side, entry=price, stop=stop, target=target,
+                    trail=trail, activate=act, lock=lock)
+                target = adj.get('target')
+                trail = float(adj.get('trail') or 0.0)
+                act = float(adj.get('activate') or 0.0)
+                lock = float(adj.get('lock') or 0.0)
+                if target is not None:
+                    target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
+        except Exception:  # noqa: BLE001
+            plan = {}
         per_unit_risk = (abs(price - stop) + cost) * value
-        bar_tf = self._normalize_chart_tf(tf)
         note_txt = f'chart setup {label}'
         if flip_note:
             note_txt = f'{note_txt} | {flip_note}'
+        if slip_note:
+            note_txt = f'{note_txt} | {slip_note}'
+        planned_rr = None
+        if target is not None and abs(price - stop) > 0:
+            planned_rr = abs(float(target) - price) / abs(price - stop)
+        ctx = self._entry_context(
+            symbol=symbol, mode='chart_setup', tf=bar_tf, side=side, quality=0.0,
+            setup_label=label, market=market_ctx, risk_mult=mult, risk_why=rank_why,
+            planned_rr=planned_rr, note=note_txt, source='chart', now=now, plan=plan,
+            entry=price, stop=stop, target=target, qty=qty, risk_pct=risk_pct)
         trade = PaperTrade(symbol, 'chart_setup', bar_tf, side, price, stop, target, qty, cost * value * qty, value,
-                           qty * per_unit_risk, risk_pct, 1.0, now, 0.0, note_txt, False,
+                           qty * per_unit_risk, risk_pct, mult, now, 0.0, note_txt, False,
                            trail=trail, flip=False, best=price, activate=act, lock=lock,
-                           initial_stop=stop, base_qty=qty)
+                           initial_stop=stop, base_qty=qty, setup_label=label,
+                           flip_from_side=flip_from_side, context=ctx)
         async with self._entry_lock:
             if symbol in self.positions or len(self.positions) >= self.max_open:
                 return 'a slot was taken first.'

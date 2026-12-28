@@ -41,27 +41,39 @@ def test_neural_waits_for_30_samples_then_acts_only_with_skill(tmp_path):
     from bot.brain import Brain
 
     brain = Brain(tmp_path / "brain.db")
-    feat = neural.features_for_setup(mode="alpha", symbol="AAA", tf=60, hour=8, dow=1, side=1, quality=0.8)
+    good = neural.features_for_setup(
+        mode="alpha", symbol="AAA", tf=60, hour=8, dow=1, side=1, quality=0.8,
+        setup_label="trend_pullback", trend="up", volatility="normal", account="sim")
+    bad = neural.features_for_setup(
+        mode="alpha", symbol="BBB", tf=60, hour=8, dow=1, side=-1, quality=0.2,
+        setup_label="range_fade", trend="down", volatility="high", account="sim")
     for i in range(29):
-        brain.neural_learn(7, feat, i % 2 == 0)
+        brain.neural_learn(7, good if i % 2 == 0 else bad, i % 2 == 0)
     st = brain.neural_state(7)
     assert st["samples"] == 29 and st["samples_until_active"] == 1
-    assert brain.neural_score(7, feat) == 0.5
+    assert brain.neural_score(7, good) == 0.5
     assert st["active"] is False and st["confidence"] == 0.0
     assert brain.neural_adjustment(7, "AAA", "alpha", 60, 8, quality=0.8, side=1)["active"] is False
 
+    # Real pattern: trend-pullback longs win, range-fade shorts lose. A single
+    # feature with alternating labels must NOT look active anymore.
     for i in range(31):
-        brain.neural_learn(7, feat, i % 2 == 0)
+        brain.neural_learn(7, good if i % 2 == 0 else bad, i % 2 == 0)
     st = brain.neural_state(7)
     assert st["samples"] == 60 and st["active"] is True
     assert st["eval"]["enough"] is True and st["eval"]["skill"] > 0
+    assert st["eval_samples"] == st["samples"] and st["eval"]["n"] == 40
     assert st["confidence"] > 0.35
     trace = st["last_trace"]
     assert trace and trace["inputs"] and trace["inputs"][0]["weights"]
     names = {x["name"] for x in trace["inputs"]}
-    assert {"mode", "symbol", "hour", "side", "quality"} <= names
-    adj = brain.neural_adjustment(7, "AAA", "alpha", 60, 8, quality=0.8, side=1)
+    assert {"mode", "symbol", "hour", "side", "quality", "setup", "trend", "volatility", "account"} <= names
+    adj = brain.neural_adjustment(
+        7, "AAA", "alpha", 60, 8, quality=0.8, side=1,
+        market={"trend": "up", "volatility": "normal"},
+        setup_label="trend_pullback", account="sim")
     assert adj["active"] is True and adj["samples"] == 60 and adj["trace"]
+    assert adj["p"] > 0.5
 
 
 def test_live_validation_replays_real_modes_and_brain_uses_it(tmp_path, monkeypatch):

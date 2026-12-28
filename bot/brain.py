@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from bot import neural, trading_day
+from bot import narrative, neural, trading_day
 
 log = logging.getLogger("brain")
 
@@ -43,6 +43,87 @@ def _cloud_touch() -> None:
         cloud_store.request_sync()
     except Exception:  # noqa: BLE001 - backup must never break trading
         pass
+
+
+def _num(value: Any, default: float = 0.0) -> float:
+    try:
+        out = float(value)
+        return out if math.isfinite(out) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _account_scope(t: dict[str, Any]) -> str:
+    raw = str(t.get("account") or t.get("account_scope") or "").strip().lower()
+    if raw in ("paper", "simulation", "simulated"):
+        raw = "sim"
+    if raw in ("sim", "demo", "live"):
+        return raw
+    broker = str(t.get("broker") or "").strip().lower()
+    is_paper = bool(int(t.get("is_paper") or 0)) if t.get("is_paper") is not None else False
+    executed = bool(int(t.get("executed") or 0))
+    if executed:
+        return "demo" if is_paper else "live"
+    if is_paper or broker in ("crypto_paper", "paper", "sim", "simulation"):
+        return "sim"
+    if broker:
+        return "live"
+    return "unknown"
+
+
+def _trade_asset_class(symbol: Any) -> str:
+    try:
+        from bot.engine import _asset_class_for
+        return str(_asset_class_for(str(symbol or "")) or "unknown")
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def _fallback_trade_context(t: dict[str, Any]) -> dict[str, Any]:
+    """Minimal but complete context for old rows and direct callers."""
+    ts = _num(t.get("opened_at") or t.get("closed_at") or time.time(), time.time())
+    tm = time.gmtime(ts)
+    hour = int(tm.tm_hour)
+    block = hour // SESSION_HOURS
+    session = f"{block * SESSION_HOURS:02d}-{block * SESSION_HOURS + SESSION_HOURS:02d} UTC"
+    setup = str(t.get("setup_label") or t.get("setup") or "")[:64]
+    return {
+        "version": 1,
+        "source": "trade_row",
+        "strategy": {
+            "mode": str(t.get("mode") or ""), "setup_label": setup,
+            "tf": int(t.get("tf") or 0), "side": int(t.get("side") or 0),
+            "quality": round(_num(t.get("quality"), 0.0), 4),
+            "note": str(t.get("note") or "")[:200],
+        },
+        "market": {
+            "session": session, "hour_utc": hour, "dow": int(tm.tm_wday),
+            "asset_class": _trade_asset_class(t.get("symbol")),
+            "trend": "unknown", "volatility": "unknown",
+        },
+        "edge": {
+            "account": _account_scope(t), "risk_mult": round(_num(t.get("risk_mult"), 1.0), 3),
+            "source": "history",
+        },
+    }
+
+
+def _merge_trade_context(raw: Any, t: dict[str, Any]) -> dict[str, Any]:
+    """Keep full entry context; fill missing sections for legacy trade rows."""
+    base = _fallback_trade_context(t)
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            raw = {}
+    if isinstance(raw, dict):
+        for section in ("strategy", "market", "edge"):
+            if isinstance(raw.get(section), dict):
+                base[section].update(raw[section])
+        for key in ("plan", "narrative", "version", "source"):
+            if raw.get(key) not in (None, ""):
+                base[key] = raw[key]
+    return base
 
 SCHEMA_VERSION = 2
 SESSION_HOURS = 4                      # session block length (UTC)
@@ -277,6 +358,35 @@ class Brain:
         self._cache: dict[Any, tuple[float, Any]] = {}
         self._neural = neural.NeuralStore(self._path.parent / "neural_weights.json")
         self._init_db()
+        self._replay_neural_models()
+
+    def _replay_neural_models(self) -> None:
+        """Replay saved trades into the new feature layout after an upgrade.
+
+        Old models scored after training on the same trade and used hashed
+        inputs. Rebuilding from closed-trade history keeps the sample count and
+        gives honest out-of-sample scores from the first new trade onward.
+        """
+        try:
+            with self._conn() as c:
+                trade_uids = {int(r[0]) for r in c.execute("SELECT DISTINCT user_id FROM trades").fetchall()}
+            model_uids = set()
+            for key in self._neural.model_uids():
+                try:
+                    model_uids.add(int(key))
+                except (TypeError, ValueError):
+                    continue
+            for uid in sorted(trade_uids | model_uids):
+                if not self._neural.needs_rebuild(uid):
+                    continue
+                rows = self.trades(uid) if uid in trade_uids else []
+                samples = [
+                    (neural.features_from_trade(r), 1.0 if _num(r.get("net"), 0.0) > 0 else 0.0)
+                    for r in rows
+                ]
+                self._neural.rebuild(uid, samples)
+        except Exception:  # noqa: BLE001 - learning migration must never stop the brain
+            log.debug("neural replay skipped", exc_info=True)
 
     # ----- storage ---------------------------------------------------------
     def _conn(self) -> sqlite3.Connection:
@@ -293,12 +403,23 @@ class Brain:
                     is_paper INTEGER, mode TEXT, tf INTEGER, side INTEGER, qty REAL,
                     entry REAL, exit REAL, gross REAL, fees REAL, net REAL, risk_money REAL,
                     r REAL, exit_reason TEXT, quality REAL, risk_mult REAL, hour INTEGER,
-                    block INTEGER, levels_set INTEGER, allout INTEGER, note TEXT)"""
+                    block INTEGER, levels_set INTEGER, allout INTEGER, note TEXT,
+                    executed INTEGER DEFAULT 0, setup_label TEXT DEFAULT '',
+                    flip_from_side INTEGER DEFAULT 0, stop_price REAL DEFAULT 0,
+                    context_json TEXT DEFAULT '')"""
             )
             # executed = 1 when orders were really sent to a broker account (demo or live);
             # 0 = simulated fill. Old rows predate real AllOut execution, so 0 is correct.
-            if "executed" not in {row[1] for row in c.execute("PRAGMA table_info(trades)")}:
-                c.execute("ALTER TABLE trades ADD COLUMN executed INTEGER DEFAULT 0")
+            columns = {row[1] for row in c.execute("PRAGMA table_info(trades)")}
+            for col, decl in (
+                ("executed", "INTEGER DEFAULT 0"),
+                ("setup_label", "TEXT DEFAULT ''"),
+                ("flip_from_side", "INTEGER DEFAULT 0"),
+                ("stop_price", "REAL DEFAULT 0"),
+                ("context_json", "TEXT DEFAULT ''"),
+            ):
+                if col not in columns:
+                    c.execute(f"ALTER TABLE trades ADD COLUMN {col} {decl}")
             c.execute("CREATE INDEX IF NOT EXISTS ix_trades_user ON trades(user_id, closed_at)")
             c.execute("CREATE TABLE IF NOT EXISTS settings(user_id INTEGER PRIMARY KEY, json TEXT NOT NULL)")
             c.execute(
@@ -866,12 +987,25 @@ class Brain:
         net = float(t.get("net", float(t.get("gross", 0.0)) - float(t.get("fees", 0.0))))
         risk = float(t.get("risk_money") or 0.0)
         r = float(t["r"]) if t.get("r") is not None else (net / risk if risk > 0 else 0.0)
+        trade_for_ctx = {**t, "closed_at": closed, "net": net, "r": r, "hour": hour}
+        context = _merge_trade_context(t.get("context"), trade_for_ctx)
+        try:
+            narrative.ensure(
+                context, symbol=str(t.get("symbol") or ""), side=int(t.get("side") or 0),
+                entry=t.get("entry"), stop=t.get("stop_price"), qty=t.get("qty"),
+                account=_account_scope(t), note=str(t.get("note") or ""),
+                source=str(context.get("source") or "entry"),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        context_json = json.dumps(context, separators=(",", ":"), default=str)
         with self._lock, self._conn() as c:
             cur = c.execute(
                 """INSERT INTO trades(user_id, opened_at, closed_at, symbol, broker, is_paper, mode, tf,
                     side, qty, entry, exit, gross, fees, net, risk_money, r, exit_reason, quality,
-                    risk_mult, hour, block, levels_set, allout, note, executed)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    risk_mult, hour, block, levels_set, allout, note, executed, setup_label,
+                    flip_from_side, stop_price, context_json)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     int(t["user_id"]), t.get("opened_at"), closed, t.get("symbol"), t.get("broker"),
                     1 if t.get("is_paper") else 0, t.get("mode"), int(t.get("tf") or 0),
@@ -880,16 +1014,17 @@ class Brain:
                     net, risk, r, t.get("exit_reason") or "", float(t.get("quality") or 0.0),
                     float(t.get("risk_mult") or 1.0), hour, hour // SESSION_HOURS,
                     1 if t.get("levels_set") else 0, 1 if t.get("allout") else 0, (t.get("note") or "")[:200],
-                    1 if t.get("executed") else 0,
+                    1 if t.get("executed") else 0, (t.get("setup_label") or "")[:64],
+                    int(t.get("flip_from_side") or 0), float(t.get("stop_price") or 0.0), context_json,
                 ),
             )
             self._cache = {k: v for k, v in self._cache.items() if k[0] == "settings"}
             trade_id = int(cur.lastrowid)
         try:  # online neural learning: never allowed to break trade recording
             self._neural.learn(int(t["user_id"]), neural.features_from_trade({
+                **trade_for_ctx, "id": trade_id,
                 "opened_at": t.get("opened_at") or closed, "closed_at": closed,
-                "mode": t.get("mode"), "symbol": t.get("symbol"), "tf": t.get("tf"),
-                "side": t.get("side"), "quality": t.get("quality"),
+                "context": context, "setup_label": (t.get("setup_label") or ""),
             }), 1.0 if net > 0 else 0.0)
         except Exception:  # noqa: BLE001
             log.debug("neural learn failed", exc_info=True)
@@ -920,6 +1055,7 @@ class Brain:
                     "input_dim": 0, "hidden_dim": 0, "weights_norm": 0.0, "updated": 0.0,
                     "ready": False, "active": False, "trusted": False, "min_samples": neural.MIN_SAMPLES_FOR_SCORE,
                     "samples_until_active": neural.MIN_SAMPLES_FOR_SCORE, "confidence": 0.0,
+                    "score_weight": 0.0, "eval_samples": 0, "eval_correct": 0, "wins": 0, "losses": 0,
                     "eval": {"n": 0, "skill": 0.0, "accuracy": 0.0, "brier": 0.0, "enough": False},
                     "recent": [], "last_trace": {}}
 
@@ -932,7 +1068,9 @@ class Brain:
 
     def neural_adjustment(self, user_id: int, symbol: str, mode: str, tf: int, hour: int, *,
                           quality: float | None = None, side: int | None = None,
-                          opened_at: float | None = None) -> dict[str, Any]:
+                          opened_at: float | None = None, market: dict[str, Any] | None = None,
+                          setup_label: str | None = None,
+                          account: str | None = None) -> dict[str, Any]:
         """Real neural output for one setup, gated by samples + recent skill.
 
         Returns a small score tilt (-0.25..0.25) and risk multiplier (0.85..1.15).
@@ -952,9 +1090,12 @@ class Brain:
                        else "recent predictions have no skill yet")
                 return {**neutral, "samples": samples, "skill": skill, "reason": why}
             ts = float(opened_at or time.time())
+            mkt = market if isinstance(market, dict) else {}
             feat = neural.features_for_setup(
                 mode=mode, symbol=symbol, tf=int(tf or 0), hour=int(hour or 0),
                 dow=time.gmtime(ts).tm_wday, side=side, quality=quality,
+                setup_label=setup_label, trend=mkt.get("trend"),
+                volatility=mkt.get("volatility"), account=account,
             )
             ex = self._neural.explain(user_id, feat)
             if not ex.get("active"):
@@ -971,6 +1112,73 @@ class Brain:
             }
         except Exception:  # noqa: BLE001 - learning must never break a trade
             return neutral
+
+    def entry_context(self, user_id: int, symbol: str, mode: str, tf: int, hour: int, *,
+                      side: int = 0, quality: float = 0.0, account: str = "",
+                      setup_label: str = "", market: dict[str, Any] | None = None,
+                      risk_mult: float = 1.0, risk_why: str = "", scan: Any = True,
+                      now: float | None = None, planned_rr: float | None = None,
+                      note: str = "", source: str = "entry") -> dict[str, Any]:
+        """Full context saved with every trade: strategy, market data and edge snapshot."""
+        now_ts = float(now if now is not None else time.time())
+        h = int(hour) if hour is not None else int(time.gmtime(now_ts).tm_hour)
+        block = h // SESSION_HOURS
+        session = f"{block * SESSION_HOURS:02d}-{block * SESSION_HOURS + SESSION_HOURS:02d} UTC"
+        mkt = dict(market) if isinstance(market, dict) else {}
+        mkt.setdefault("session", session)
+        mkt.setdefault("hour_utc", h)
+        mkt.setdefault("dow", int(time.gmtime(now_ts).tm_wday))
+        mkt.setdefault("asset_class", _trade_asset_class(symbol))
+        mkt.setdefault("trend", "unknown")
+        mkt.setdefault("volatility", "unknown")
+        edge: dict[str, Any] = {"account": str(account or "unknown"),
+                                "risk_mult": round(_num(risk_mult, 1.0), 3),
+                                "reason": str(risk_why or "")[:180], "source": "prior"}
+        try:
+            g = self._grouped(user_id, paper_scan=scan)
+            arm = g["arm"].get((mode, symbol, int(tf or 0)))
+            mode_sym = g["mode_sym"].get((mode, symbol))
+            st = arm if arm and int(arm.get("n") or 0) > 0 else mode_sym
+            if st and int(st.get("n") or 0) > 0:
+                edge.update({
+                    "n": int(st.get("n") or 0),
+                    "exp_r": round(_num(st.get("exp_r")), 3),
+                    "win_rate": round(_num(st.get("wr")), 3),
+                    "score": round(edge_score(st), 3),
+                    "source": "arm" if st is arm else "mode_sym",
+                })
+        except Exception:  # noqa: BLE001 - context must never block an entry
+            pass
+        ctx: dict[str, Any] = {
+            "version": 1,
+            "source": str(source or "entry"),
+            "strategy": {
+                "mode": str(mode or ""), "setup_label": str(setup_label or "")[:64],
+                "tf": int(tf or 0), "side": int(side or 0),
+                "quality": round(_num(quality), 4),
+                "planned_rr": round(_num(planned_rr), 3) if planned_rr not in (None, "") else None,
+                "note": str(note or "")[:200],
+            },
+            "market": mkt,
+            "edge": edge,
+        }
+        try:
+            feat = neural.features_from_trade({
+                "mode": mode, "symbol": symbol, "tf": tf, "opened_at": now_ts,
+                "side": side, "quality": quality, "setup_label": setup_label,
+                "context": ctx,
+            })
+            ex = self._neural.explain(user_id, feat)
+            edge["neural"] = {"p": round(float(ex.get("p") or 0.5), 4),
+                              "active": bool(ex.get("active"))}
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            narrative.attach(ctx, symbol=symbol, side=side, entry=mkt.get("price"),
+                             qty=0.0, account=account, source=source, note=note)
+        except Exception:  # noqa: BLE001 - narrative must never block an entry
+            pass
+        return ctx
 
     def _validation_cell(self, user_id: int, symbol: str, mode: str, tf: int) -> dict[str, Any] | None:
         """Latest background backtest cell for this setup+market, if any."""
@@ -1067,8 +1275,23 @@ class Brain:
             sql += " AND symbol=?"
             args.append(symbol)
         sql += " ORDER BY closed_at ASC, id ASC"
+        out: list[dict[str, Any]] = []
         with self._conn() as c:
-            return [dict(r) for r in c.execute(sql, args).fetchall()]
+            for r in c.execute(sql, args).fetchall():
+                row = dict(r)
+                row["context"] = _merge_trade_context(row.get("context_json"), row)
+                try:
+                    narrative.ensure(
+                        row["context"], symbol=str(row.get("symbol") or ""),
+                        side=int(row.get("side") or 0), entry=row.get("entry"),
+                        stop=row.get("stop_price"), qty=row.get("qty"),
+                        account=_account_scope(row), note=str(row.get("note") or ""),
+                        source=str(row["context"].get("source") or "history"),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                out.append(row)
+        return out
 
     def count_trades(self, user_id: int) -> int:
         with self._conn() as c:
@@ -1139,7 +1362,9 @@ class Brain:
 
     def paper_rank(self, user_id: int, symbol: str, mode: str, tf: int,
                    hour: int, scan: bool | str = True, quality: float | None = None,
-                   side: int | None = None) -> tuple[float | None, float, str]:
+                   side: int | None = None, account: str | None = None,
+                   apply_opposite: bool = True, setup_label: str | None = None,
+                   now: float | None = None, market: dict[str, Any] | None = None) -> tuple[float | None, float, str]:
         """Rank only this scanner's net fills (simulated, or "real" account fills), using neutral priors."""
         if not self._settings_cached(user_id).get("adapt", True):
             return 0.0, 1.0, "adapt off"
@@ -1212,17 +1437,33 @@ class Brain:
                 reasons.append(vwhy)
         # Big-loss opposite-side study: cut risk on the side that keeps losing
         # while the other side keeps winning. Strong evidence flips in AllOut.
+        if apply_opposite:
+            try:
+                from bot import discovery
+                _opp = discovery.opposite_side_plan(
+                    user_id, symbol, mode, int(side or 0), tf, now=now,
+                    account=account, setup_label=setup_label, hour=hour)
+            except Exception:  # noqa: BLE001
+                _opp = {}
+            if isinstance(_opp, dict) and _opp.get("action") == "trim" and not revive:
+                mult *= 0.6
+                reasons.append(f"opposite side won {int(_opp.get('hits') or 0)}/"
+                               f"{int(_opp.get('n') or 0)} big losses: risk cut")
+        # Path review: bigger size only where winners had spare room, smaller
+        # size where losses gave back gains or overran the planned risk.
         try:
             from bot import discovery
-            _opp = discovery.opposite_side_plan(user_id, symbol, mode, int(side or 0), tf)
+            _ep = discovery.exit_plan(user_id, symbol, mode, tf, account=account,
+                                      setup_label=setup_label, hour=hour)
+            _rs = float(_ep.get("risk_scale") or 1.0)
+            if abs(_rs - 1.0) > 0.005:
+                mult *= _rs
+                reasons.append(f"risk fit {_rs:.2f}x")
         except Exception:  # noqa: BLE001
-            _opp = {}
-        if isinstance(_opp, dict) and _opp.get("action") == "trim" and not revive:
-            mult *= 0.6
-            reasons.append(f"opposite side won {int(_opp.get('hits') or 0)}/"
-                           f"{int(_opp.get('n') or 0)} big losses: risk cut")
+            pass
         # The neural net only acts after 30+ trades and recent real skill.
-        n_adj = self.neural_adjustment(user_id, symbol, mode, tf, hour, quality=quality, side=side)
+        n_adj = self.neural_adjustment(user_id, symbol, mode, tf, hour, quality=quality, side=side,
+                                       market=market, setup_label=setup_label, account=account)
         score = mean + explore + 0.15 * (dmult - 1.0) + float(n_adj.get("score") or 0.0)
         if n_adj.get("active") and abs(float(n_adj.get("mult") or 1.0) - 1.0) > 0.005:
             mult *= float(n_adj.get("mult") or 1.0)
@@ -1256,7 +1497,9 @@ class Brain:
 
     def risk_multiplier(self, user_id: int, symbol: str, mode: str, tf: int, hour: int, *,
                         quality: float | None = None, side: int | None = None,
-                        opened_at: float | None = None) -> tuple[float, str]:
+                        opened_at: float | None = None, market: dict[str, Any] | None = None,
+                        setup_label: str | None = None,
+                        account: str | None = None) -> tuple[float, str]:
         """(multiplier, reason). 1.0 until there is enough data."""
         s = self._settings_cached(user_id)
         if not s.get("adapt", True):
@@ -1285,12 +1528,23 @@ class Brain:
             why.append(vwhy)
             if vmult <= 0:
                 vmult = 0.5
+        m_fit = 1.0
+        try:
+            from bot import discovery
+            _ep = discovery.exit_plan(user_id, symbol, mode, tf, account=account,
+                                      setup_label=setup_label, hour=hour, opened_at=opened_at)
+            m_fit = float(_ep.get("risk_scale") or 1.0)
+            if abs(m_fit - 1.0) > 0.005:
+                why.append(f"risk fit {m_fit:.2f}x")
+        except Exception:  # noqa: BLE001
+            pass
         n_adj = self.neural_adjustment(user_id, symbol, mode, tf, hour, quality=quality,
-                                        side=side, opened_at=opened_at)
+                                        side=side, opened_at=opened_at, market=market,
+                                        setup_label=setup_label, account=account)
         nmult = float(n_adj.get("mult") or 1.0)
         if n_adj.get("active") and nmult != 1.0:
             why.append(f"neural {float(n_adj.get('p', 0.5)) * 100:.0f}%")
-        return _clamp(m_arm * m_sess * m_hour * max(0.5, vmult) * nmult,
+        return _clamp(m_arm * m_sess * m_hour * m_fit * max(0.5, vmult) * nmult,
                       RISK_MIN_MULT, RISK_MAX_MULT), ", ".join(why) or "learning"
 
     def entry_allowed(self, user_id: int, symbol: str, mode: str, hour: int) -> tuple[bool, str]:
@@ -1964,6 +2218,13 @@ class Brain:
                     f"{int(maximizer.get('opposite_hits') or 0)}/"
                     f"{int(maximizer.get('big_losses_reviewed') or 0)} big losses "
                     f"(avg {float(maximizer.get('opposite_avg_r') or 0.0):+.2f}R).")
+            _ep = maximizer.get("exit_plan") if isinstance(maximizer, dict) else None
+            if isinstance(_ep, dict) and int(_ep.get("n") or 0) >= 8:
+                thinking.append(
+                    f"Risk/exit study: risk {float(_ep.get('risk_scale') or 1.0):.2f}x, "
+                    f"target {float(_ep.get('target_scale') or 1.0):.2f}x, "
+                    f"{'lock gains' if _ep.get('protect') else 'hold winners'}; "
+                    f"{str(_ep.get('reason') or '').strip()}")
             if learned:
                 thinking.append(f"Market study: {len(learned)} learned setup(s) tracked from price action.")
             return {
@@ -1981,6 +2242,9 @@ class Brain:
                 "neural": {"active": bool(ns.get("active")), "samples": int(ns.get("samples") or 0),
                             "min_samples": int(ns.get("min_samples") or neural.MIN_SAMPLES_FOR_SCORE),
                             "samples_until_active": int(ns.get("samples_until_active") or 0),
+                            "eval_samples": int(ns.get("eval_samples") or 0),
+                            "accuracy": float(ns.get("accuracy") or 0.0),
+                            "score_weight": float(ns.get("score_weight") or 0.0),
                             "skill": float((ns.get("eval") or {}).get("skill") or 0.0)},
                 "validation": val,
                 "maximizer": maximizer,

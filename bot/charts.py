@@ -327,11 +327,13 @@ def auto_enter(name: str, s: dict) -> str:
     risk = abs(s["entry"] - s["stop"])
     rr = abs(s["target"] - s["entry"]) / risk if risk else 2.0
     tf = int(s.get("tf") or 0)
+    setup_label = str(s.get("kind") or name or "")
     try:
         sc = bot._manager.allout_scanner(int(chat))
         if sc is not None:
             sc.notify = _notify
-        return bot._manager.request_entry(int(chat), name, int(s["side"]), risk, rr, tf=tf)
+        return bot._manager.request_entry(int(chat), name, int(s["side"]), risk, rr, tf=tf,
+                                           label=setup_label)
     except Exception as exc:  # noqa: BLE001
         return f"Auto-trade failed ({type(exc).__name__})."
 
@@ -409,7 +411,7 @@ def register(app, bot) -> None:
                 problem = bot._manager.request_entry(
                     user_id, name, int(side), risk,
                     abs(s["target"] - s["entry"]) / risk if risk else 2.0,
-                    tf=int(s.get("tf") or bar))
+                    tf=int(s.get("tf") or bar), label=str(s.get("kind") or name or ""))
             if problem:
                 await q.message.reply_text(f"❌ {problem}")
             else:

@@ -764,6 +764,135 @@ def freebuff_payload() -> dict[str, Any]:
     return out
 
 
+def _curve_ts(value: Any) -> float:
+    try:
+        raw = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if raw > 1e11:
+        raw /= 1000.0
+    return raw if raw > 0 else 0.0
+
+
+def _curve_label(ts: float) -> str:
+    try:
+        return time.strftime('%m-%d %H:%M', time.gmtime(float(ts))) if ts else ''
+    except (TypeError, ValueError, OSError, OverflowError):
+        return ''
+
+
+def _curve_payload(source: str, label: str, points: list[dict[str, Any]],
+                   now: float | None = None) -> dict[str, Any]:
+    """Normalize a time-based equity/profit curve for the Mainframe chart."""
+    clean: list[dict[str, Any]] = []
+    for raw in points or []:
+        if not isinstance(raw, dict):
+            continue
+        t = _curve_ts(raw.get('t') if raw.get('t') is not None else raw.get('ts'))
+        if not t:
+            continue
+        equity = _safe_float(raw.get('equity'), _safe_float(raw.get('value'), 0.0))
+        profit = _safe_float(raw.get('profit'), equity)
+        clean.append({
+            'ts': int(round(t)), 't': t,
+            'equity': round(equity, 2), 'profit': round(profit, 2),
+            'value': round(profit if source == 'profit' else equity, 2),
+            'pnl': round(_safe_float(raw.get('pnl'), 0.0), 2),
+            'symbol': str(raw.get('symbol') or ''), 'label': str(raw.get('label') or _curve_label(t)),
+            **({'current': True} if raw.get('current') else {}),
+        })
+    clean.sort(key=lambda p: (p['t'], p['ts']))
+    profit_pts = [{'ts': p['ts'], 't': p['t'], 'profit': p['profit'], 'value': p['profit'],
+                   'label': p['label'], 'current': p.get('current', False)} for p in clean]
+    return {
+        'source': source, 'label': label, 'points': clean,
+        'equity_points': clean, 'profit_points': profit_pts,
+        'equity': [p['equity'] for p in clean], 'profit': [p['profit'] for p in clean],
+        'timestamps': [p['ts'] for p in clean], 'times': [p['t'] for p in clean],
+        'equity_curve': [p['equity'] for p in clean],
+        'profit_curve': [p['profit'] for p in clean],
+        'n': len(clean), 'count': len(clean),
+        'start': clean[0]['t'] if clean else 0.0,
+        'end': clean[-1]['t'] if clean else 0.0,
+        'last_equity': clean[-1]['equity'] if clean else None,
+        'last_profit': clean[-1]['profit'] if clean else None,
+        'total_profit': clean[-1]['profit'] if clean else 0.0,
+        'updated': float(now if now is not None else time.time()),
+    }
+
+
+def bot_equity_curve(rows: list[dict[str, Any]] | None, now: float | None = None) -> dict[str, Any]:
+    """Bot equity curve over time from its own closed Brain trades (net P&L)."""
+    points: list[dict[str, Any]] = []
+    run = 0.0
+    ordered = sorted((r for r in (rows or []) if isinstance(r, dict)),
+                     key=lambda r: _curve_ts(r.get('closed_at') or r.get('opened_at')))
+    for r in ordered:
+        t = _curve_ts(r.get('closed_at') or r.get('opened_at'))
+        net = _safe_float(r.get('net'), 0.0)
+        run += net
+        if t:
+            points.append({'ts': int(round(t)), 't': t, 'equity': round(run, 2),
+                           'profit': round(run, 2), 'pnl': round(net, 2),
+                           'symbol': str(r.get('symbol') or ''), 'label': _curve_label(t)})
+    return _curve_payload('bot', 'Bot cumulative net P&L', points, now)
+
+
+def account_curve_from_snapshot(snap: dict[str, Any] | None, now: float | None = None) -> dict[str, Any]:
+    """Account equity curve over time from a TradeLocker snapshot."""
+    snap = snap if isinstance(snap, dict) else {}
+    fetched = _curve_ts(snap.get('fetched')) or float(now if now is not None else time.time())
+    points = snap.get('equity_points') or snap.get('equity_timeline') or []
+    if not points and snap.get('equity_curve'):
+        # Older cached snapshots hold only cumulative values. Keep them usable
+        # on a synthetic time axis that ends at the snapshot time.
+        vals = [_safe_float(v, 0.0) for v in snap.get('equity_curve') or []]
+        vals = [v for v in vals if v == v]
+        step = 3600.0
+        start = fetched - max(0, len(vals) - 1) * step
+        points = [{'ts': int(start + i * step), 't': start + i * step,
+                   'equity': v, 'profit': v, 'pnl': 0.0} for i, v in enumerate(vals)]
+    return _curve_payload('account', 'Account equity', list(points), fetched)
+
+
+def account_curve_from_rows(rows: list[dict[str, Any]] | None, balance: Any = None,
+                            now: float | None = None) -> dict[str, Any]:
+    """Paper/local account curve over time from bot rows and the account balance."""
+    ordered = sorted((r for r in (rows or []) if isinstance(r, dict)),
+                     key=lambda r: _curve_ts(r.get('closed_at') or r.get('opened_at')))
+    current_ts = float(now if now is not None else time.time())
+    if not ordered:
+        return _curve_payload('account', 'Account equity', [], current_ts)
+    run = 0.0
+    nets: list[tuple[float, float]] = []
+    for r in ordered:
+        t = _curve_ts(r.get('closed_at') or r.get('opened_at'))
+        net = _safe_float(r.get('net'), 0.0)
+        run += net
+        nets.append((t, net))
+    try:
+        bal = float(balance) if balance is not None else None
+    except (TypeError, ValueError):
+        bal = None
+    base = (bal - run) if bal is not None else 0.0
+    points: list[dict[str, Any]] = []
+    cum = 0.0
+    for r, (t, net) in zip(ordered, nets):
+        cum += net
+        if not t:
+            continue
+        points.append({'ts': int(round(t)), 't': t, 'equity': round(base + cum, 2),
+                       'profit': round(cum, 2), 'pnl': round(net, 2),
+                       'symbol': str(r.get('symbol') or ''), 'label': _curve_label(t)})
+    if points and bal is not None:
+        last_t = points[-1]['t']
+        end_t = current_ts if current_ts > last_t else last_t + 1.0
+        points.append({'ts': int(round(end_t)), 't': end_t, 'equity': round(bal, 2),
+                       'profit': round(run, 2), 'pnl': 0.0, 'symbol': '',
+                       'label': _curve_label(end_t), 'current': True})
+    return _curve_payload('account', 'Account equity', points, current_ts)
+
+
 def state() -> dict:
     out: dict[str, Any] = {"uid": _uid(), "mode": cfg()["mode"], "local": {"relay": relay_online(),
            "url": bool(cfg()["local_url"]), "models": _agent["models"], "model": cfg()["local_model"]},
@@ -791,6 +920,7 @@ def state() -> dict:
     except Exception as exc:  # noqa: BLE001
         out["status_err"] = str(exc)[:120]
     snap: dict[str, Any] = {}
+    brain_rows: list[dict[str, Any]] = []
     ucfg_broker = _user_cfg(uid)
     is_tl = (ucfg_broker is not None and str(getattr(ucfg_broker, "broker", "") or "").lower() == "tradelocker")
     if is_tl:
@@ -813,7 +943,8 @@ def state() -> dict:
             out["broker"] = {k: snap.get(k) for k in (
                 "account", "account_mode", "balance", "equity", "open_net_pnl", "today_gross", "today_fees",
                 "today_net", "today_count", "today_wins", "today_losses", "week_gross", "week_count",
-                "month_gross", "month_count", "all_time_gross", "all_time_count")}
+                "month_gross", "month_count", "all_time_gross", "all_time_count",
+                "equity_points", "profit_points", "fetched")}
         elif status_dict is not None:
             # Never show the bot paper ledger as the broker account view.
             for key in ("daily_realized_pnl", "total_pnl", "unrealized_pnl", "daily_fees"):
@@ -822,7 +953,6 @@ def state() -> dict:
             out["status"] = status_dict
         from bot import nova
         bd = out.get("today_breakdown") or {}
-        out["equity"] = (snap.get("equity_curve") or []) if snap else []
         out["trades"] = int(snap.get("today_count") or 0) if snap else 0
         out["wins"] = int(snap.get("today_wins") or 0) if snap else 0
         if snap and bd.get("available"):
@@ -835,12 +965,8 @@ def state() -> dict:
         from bot.brain import Brain
         b = Brain.for_store(_ctx["store"])
         rows = b.trades(uid)
+        brain_rows = rows
         if not is_tl:
-            eq, run = [], 0.0
-            for r in rows[-160:]:
-                run += float(r.get("net") or 0)
-                eq.append(round(run, 2))
-            out["equity"] = eq
             out["trades"] = len(rows)
             out["wins"] = sum(1 for r in rows if (r.get("net") or 0) > 0)
             out["today"] = b.today_summary(uid)
@@ -865,6 +991,42 @@ def state() -> dict:
         out["validation_cycle"] = live_validation.last_cycle()
     except Exception:
         out["validation"] = None
+    # Time-based curves: one for the broker/account, one for the bot itself.
+    now_curve = time.time()
+    try:
+        if is_tl:
+            account_curve = account_curve_from_snapshot(snap, now_curve) if snap else _curve_payload(
+                "account", "Account equity", [], now_curve)
+        else:
+            bal = None
+            if status_dict is not None and status_dict.get("account_balance") is not None:
+                bal = status_dict.get("account_balance")
+            account_curve = account_curve_from_rows(brain_rows, bal, now_curve)
+        bot_curve = bot_equity_curve(brain_rows, now_curve)
+        out["equity_curves"] = {"account": account_curve, "bot": bot_curve}
+        out["curves"] = out["equity_curves"]
+        out["account_curve"] = account_curve
+        out["bot_curve"] = bot_curve
+        out["account_equity_curve"] = account_curve["points"]
+        out["bot_equity_curve"] = bot_curve["points"]
+        out["account_profit_curve"] = account_curve["profit_points"]
+        out["bot_profit_curve"] = bot_curve["profit_points"]
+        out["account_equity"] = account_curve["equity"]
+        out["bot_equity"] = bot_curve["equity"]
+        out["account_profit"] = account_curve["profit"]
+        out["bot_profit"] = bot_curve["profit"]
+        out["equity_curves_points"] = {"account": account_curve["points"], "bot": bot_curve["points"]}
+        out["equity_profit_curves"] = out["equity_curves"]
+        out["equity_source_default"] = "account" if account_curve["points"] else "bot"
+        if is_tl:
+            out["equity"] = (snap.get("equity_curve") or []) if snap else []
+        else:
+            out["equity"] = bot_curve["equity"][-160:]
+    except Exception as exc:  # noqa: BLE001
+        out["curve_err"] = str(exc)[:120]
+        out.setdefault("equity_curves", {"account": _curve_payload("account", "Account equity", [], now_curve),
+                                         "bot": _curve_payload("bot", "Bot cumulative net P&L", [], now_curve)})
+        out.setdefault("equity", [])
     try:
         out["risk"] = risk_payload(uid, status_dict)
     except Exception as exc:  # noqa: BLE001

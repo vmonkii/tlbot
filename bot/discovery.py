@@ -39,6 +39,7 @@ import copy
 import json
 import math
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -2233,56 +2234,155 @@ def _atr_at(bars: list[dict[str, float]], ind: dict[str, list[float | None]], i:
 
 OPPOSITE_TARGET_R = 1.5
 BIG_LOSS_R = -0.75
+REFLECT_HISTORY_LIMIT = 2000
+FLIP_FAIL_MIN = 2
+FLIP_FAIL_AVG_R = -0.25
+SLIPPAGE_BUFFER_MIN_R = 0.25
+SLIPPAGE_PAUSE_R = 0.50
 
 
-def _opposite_side_measure(trade: dict[str, Any], bars: list[dict[str, float]], entry_i: int,
-                           exit_i: int, side: int, entry: float, exit_px: float,
-                           win: bool, r: float, risk_unit: float) -> dict[str, Any]:
-    """What the other side would have done from the same entry after a loss."""
-    out: dict[str, Any] = {
-        "big_loss": False, "opposite_side": "", "opposite_r": None,
-        "opposite_mfe_r": 0.0, "opposite_hit_1r": False,
-        "opposite_target_hit": False, "opposite_stop_hit": False,
-        "opposite_bars_to_target": 0, "opposite_stop_px": 0.0,
-        "opposite_target_px": 0.0, "opposite_note": "",
-    }
-    if win or side not in (1, -1):
-        return out
-    loss_r = float(r or 0.0)
-    if not loss_r:
-        try:
-            rm = float(trade.get("risk_money") or 0.0)
-            if rm > 0:
-                loss_r = float(trade.get("net") or 0.0) / rm
-        except (TypeError, ValueError):
-            loss_r = 0.0
-    big_loss = loss_r <= BIG_LOSS_R
-    opp_side = -side
-    opp_name = "LONG" if opp_side > 0 else "SHORT"
-    risk_px = 0.0
+def _num(value: Any, default: float = 0.0) -> float:
     try:
-        rm = float(trade.get("risk_money") or 0.0)
-        net_v = float(trade.get("net") or 0.0)
-        move = abs(exit_px - entry)
-        if rm > 0 and move > 0 and net_v < 0:
-            risk_px = rm * move / abs(net_v)
+        out = float(value)
+        return out if math.isfinite(out) else default
     except (TypeError, ValueError):
-        risk_px = 0.0
-    if not (math.isfinite(risk_px) and risk_px > 0):
+        return default
+
+
+def _utc_hour(ts: Any) -> int:
+    try:
+        return int(time.gmtime(float(ts or 0.0)).tm_hour)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 0
+
+
+def _session_label(hour: Any) -> str:
+    try:
+        h = int(hour) % 24
+    except (TypeError, ValueError):
+        h = 0
+    start = (h // 4) * 4
+    return f"{start:02d}-{start + 4:02d} UTC"
+
+
+def _market_type(symbol: Any) -> str:
+    try:
+        from bot.engine import _asset_class_for
+        return str(_asset_class_for(str(symbol or "")) or "unknown")
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def _trade_account(trade: dict[str, Any]) -> str:
+    """Execution scope of a trade: sim, demo, live (unknown for legacy rows)."""
+    ctx = trade.get("context") if isinstance(trade.get("context"), dict) else {}
+    edge = ctx.get("edge") if isinstance(ctx.get("edge"), dict) else {}
+    raw = str(trade.get("account") or trade.get("account_scope") or edge.get("account") or "").strip().lower()
+    if raw in ("paper", "simulation", "simulated"):
+        raw = "sim"
+    if raw in ("sim", "demo", "live"):
+        return raw
+    broker = str(trade.get("broker") or "").strip().lower()
+    is_paper = bool(int(trade.get("is_paper") or 0)) if trade.get("is_paper") is not None else False
+    executed = bool(int(trade.get("executed") or 0))
+    if trade.get("allout"):
+        if executed:
+            return "demo" if is_paper else "live"
+        return "sim"
+    if executed:
+        return "demo" if is_paper else "live"
+    if is_paper or broker in ("crypto_paper", "paper", "sim", "simulation"):
+        if broker in ("crypto_paper", "paper", "sim", "simulation") or not broker:
+            return "sim"
+        return "demo"
+    if broker:
+        return "live"
+    return "unknown"
+
+
+def _setup_label_of(trade: dict[str, Any]) -> str:
+    raw = str(trade.get("setup_label") or trade.get("setup") or "").strip()
+    if raw:
+        return raw[:64]
+    note = str(trade.get("note") or "")
+    if str(trade.get("mode") or "") == "chart_setup" or "chart setup" in note.lower():
+        match = re.search(r"chart setup\s+([^|]+)", note, flags=re.I)
+        if match:
+            return match.group(1).strip()[:64]
+    return ""
+
+
+def _flip_from_of(trade: dict[str, Any], side: int) -> int:
+    for key in ("flip_from_side", "flipped_from_side", "flip_from"):
+        raw = trade.get(key)
         try:
-            move = abs(exit_px - entry)
-            risk_px = move / abs(loss_r) if abs(loss_r) >= 0.05 and move > 0 else 0.0
+            val = int(raw or 0)
         except (TypeError, ValueError):
-            risk_px = 0.0
+            val = 0
+        if val in (-1, 1) and val != side:
+            return val
+    if "opposite-side flip" in str(trade.get("note") or "").lower():
+        return -side if side in (-1, 1) else 0
+    return 0
+
+
+def _trade_stop_price(trade: dict[str, Any]) -> float:
+    for key in ("stop_price", "initial_stop", "stop"):
+        val = _num(trade.get(key), 0.0)
+        if val > 0:
+            return val
+    return 0.0
+
+
+def _risk_price_for(trade: dict[str, Any], entry: float, exit_px: float,
+                    risk_unit: float, loss_r: float | None = None) -> float:
+    stop = _trade_stop_price(trade)
+    if stop > 0 and abs(entry - stop) > 0:
+        return abs(entry - stop)
+    risk_px = 0.0
+    rm = _num(trade.get("risk_money"), 0.0)
+    net_v = _num(trade.get("net"), 0.0)
+    move = abs(exit_px - entry)
+    if rm > 0 and move > 0 and net_v < 0:
+        risk_px = rm * move / abs(net_v)
+    if not (math.isfinite(risk_px) and risk_px > 0):
+        lr = loss_r if loss_r is not None else _num(trade.get("r"), 0.0)
+        risk_px = move / abs(lr) if abs(lr) >= 0.05 and move > 0 else 0.0
     if not (math.isfinite(risk_px) and risk_px > 0):
         risk_px = max(float(risk_unit or 0.0), entry * 0.002, 1e-9)
-    stop_px = entry - opp_side * risk_px
-    target_px = entry + opp_side * OPPOSITE_TARGET_R * risk_px
-    scan = bars[entry_i + 1:min(len(bars), max(exit_i + 13, entry_i + 25))]
+    return risk_px
+
+
+def _measure_scan(bars: list[dict[str, float]], entry_i: int, exit_i: int, *,
+                  opened: float, closed: float, tf_sec: float,
+                  opp_bars: list[dict[str, float]] | None = None) -> tuple[list[dict[str, float]], bool]:
+    """Bars to review after entry. Prefer 1m bars so same-bar reversals count."""
+    if opp_bars:
+        fine = _norm_bars(opp_bars)
+        if fine:
+            oi: int | None = None
+            for j, b in enumerate(fine):
+                if b["t"] <= opened + 1e-6:
+                    oi = j
+                else:
+                    break
+            if oi is not None and (opened - fine[oi]["t"]) <= 120.0:
+                tf_s = max(60.0, float(tf_sec or 300.0))
+                end_ts = max(closed + 13.0 * tf_s, opened + 25.0 * tf_s)
+                scan = [b for b in fine if b["t"] >= fine[oi]["t"] and b["t"] <= end_ts + 1e-6]
+                if scan:
+                    return scan, True
+    end_i = max(exit_i + 13, entry_i + 25)
+    return bars[entry_i + 1:min(len(bars), end_i)], False
+
+
+def _path_measure(scan: list[dict[str, float]], entry: float, path_side: int,
+                  risk_px: float) -> dict[str, Any]:
+    """Conservative stop-first result for one side from entry, target +1.5R."""
+    stop_px = entry - path_side * risk_px
+    target_px = entry + path_side * OPPOSITE_TARGET_R * risk_px
     mfe = 0.0
-    hit_1r = False
-    hit_target = False
-    stopped = False
+    hit_1r = hit_target = stopped = False
     bars_to = 0
     final_move_r = 0.0
     for k, b in enumerate(scan):
@@ -2290,7 +2390,7 @@ def _opposite_side_measure(trade: dict[str, Any], bars: list[dict[str, float]], 
             hi, lo, cl = float(b["h"]), float(b["l"]), float(b["c"])
         except (KeyError, TypeError, ValueError):
             continue
-        if opp_side > 0:
+        if path_side > 0:
             if lo <= stop_px:
                 stopped = True
                 break
@@ -2315,13 +2415,52 @@ def _opposite_side_measure(trade: dict[str, Any], bars: list[dict[str, float]], 
                 break
             final_move_r = (entry - cl) / risk_px
     if hit_target:
-        opp_r = OPPOSITE_TARGET_R
+        out_r = OPPOSITE_TARGET_R
     elif stopped:
-        opp_r = -1.0
+        out_r = -1.0
     elif scan:
-        opp_r = max(-1.0, min(OPPOSITE_TARGET_R, final_move_r))
+        out_r = max(-1.0, min(OPPOSITE_TARGET_R, final_move_r))
     else:
-        opp_r = 0.0
+        out_r = 0.0
+    return {"r": out_r, "mfe": max(0.0, mfe), "hit_1r": hit_1r,
+            "target_hit": hit_target, "stopped": stopped, "bars_to": bars_to,
+            "stop_px": stop_px, "target_px": target_px}
+
+
+def _opposite_side_measure(trade: dict[str, Any], bars: list[dict[str, float]], entry_i: int,
+                           exit_i: int, side: int, entry: float, exit_px: float,
+                           win: bool, r: float, risk_unit: float, *,
+                           opp_bars: list[dict[str, float]] | None = None,
+                           opened: float = 0.0, closed: float = 0.0, tf_sec: float = 300.0) -> dict[str, Any]:
+    """What the other side would have done from the same entry after a loss."""
+    out: dict[str, Any] = {
+        "big_loss": False, "opposite_side": "", "opposite_r": None,
+        "opposite_mfe_r": 0.0, "opposite_hit_1r": False,
+        "opposite_target_hit": False, "opposite_stop_hit": False,
+        "opposite_bars_to_target": 0, "opposite_stop_px": 0.0,
+        "opposite_target_px": 0.0, "opposite_note": "", "opposite_review_tf": 0,
+    }
+    if win or side not in (1, -1):
+        return out
+    loss_r = _num(r, 0.0)
+    if not loss_r:
+        rm = _num(trade.get("risk_money"), 0.0)
+        if rm > 0:
+            loss_r = _num(trade.get("net"), 0.0) / rm
+    big_loss = loss_r <= BIG_LOSS_R
+    opp_side = -side
+    opp_name = "LONG" if opp_side > 0 else "SHORT"
+    risk_px = _risk_price_for(trade, entry, exit_px, risk_unit, loss_r)
+    scan, used_1m = _measure_scan(bars, entry_i, exit_i, opened=opened or entry,
+                                  closed=closed or opened, tf_sec=tf_sec, opp_bars=opp_bars)
+    measured = _path_measure(scan, entry, opp_side, risk_px)
+    mfe = measured["mfe"]
+    hit_1r = measured["hit_1r"]
+    hit_target = measured["target_hit"]
+    stopped = measured["stopped"]
+    bars_to = measured["bars_to"]
+    stop_px = measured["stop_px"]
+    target_px = measured["target_px"]
     if not scan:
         note = f"Opposite {opp_name} not measured yet: no bars after entry."
     elif hit_target:
@@ -2336,17 +2475,21 @@ def _opposite_side_measure(trade: dict[str, Any], bars: list[dict[str, float]], 
     else:
         note = (f"Opposite {opp_name} reached +{max(0.0, mfe):.2f}R in the review window; "
                 f"+{OPPOSITE_TARGET_R:g}R not hit yet.")
+    if used_1m:
+        note += " (1m review)"
     out.update({
-        "big_loss": big_loss, "opposite_side": opp_name, "opposite_r": round(opp_r, 3),
-        "opposite_mfe_r": round(max(0.0, mfe), 3), "opposite_hit_1r": hit_1r,
+        "big_loss": big_loss, "opposite_side": opp_name, "opposite_r": round(measured["r"], 3),
+        "opposite_mfe_r": round(mfe, 3), "opposite_hit_1r": hit_1r,
         "opposite_target_hit": hit_target, "opposite_stop_hit": stopped,
         "opposite_bars_to_target": bars_to, "opposite_stop_px": round(stop_px, 8),
         "opposite_target_px": round(target_px, 8), "opposite_note": note,
+        "opposite_review_tf": 60 if used_1m else int(tf_sec or 0),
     })
     return out
 
 
-def reflect_trade(trade: dict[str, Any], bars: list[dict[str, float]], tf: int, now: float) -> dict[str, Any] | None:
+def reflect_trade(trade: dict[str, Any], bars: list[dict[str, float]], tf: int, now: float, *,
+                  opp_bars: list[dict[str, float]] | None = None) -> dict[str, Any] | None:
     """Measure one closed trade against the bars around it. Never raises."""
     try:
         side = int(trade.get("side") or 0)
@@ -2356,6 +2499,7 @@ def reflect_trade(trade: dict[str, Any], bars: list[dict[str, float]], tf: int, 
         closed = float(trade.get("closed_at") or opened)
         if side not in (1, -1) or entry <= 0 or exit_px <= 0 or not bars:
             return None
+        tf_sec = int(trade.get("tf") or tf or 300)
         ind = indicators(bars)
         # index of the bar that contains the entry
         entry_i = 0
@@ -2372,6 +2516,11 @@ def reflect_trade(trade: dict[str, Any], bars: list[dict[str, float]], tf: int, 
                 break
         risk_unit = _atr_at(bars, ind, entry_i) or abs(entry - exit_px) or entry * 0.002
         risk_unit = max(risk_unit, 1e-9)
+        stop_price = _trade_stop_price(trade)
+        r = _num(trade.get("r"), 0.0)
+        # Path measures use the real planned stop risk, not ATR, so 1R means
+        # the same thing here as on the trade card and in the brain stats.
+        risk_px = _risk_price_for(trade, entry, exit_px, risk_unit, r if r < 0 else None)
         max_fav = entry
         max_adv = entry
         for b in bars[entry_i:exit_i + 1]:
@@ -2381,8 +2530,10 @@ def reflect_trade(trade: dict[str, Any], bars: list[dict[str, float]], tf: int, 
             else:
                 max_fav = min(max_fav, b["l"])
                 max_adv = max(max_adv, b["h"])
-        mfe_r = side * (max_fav - entry) / risk_unit
-        mae_r = max(0.0, side * (entry - max_adv) / risk_unit)
+        mfe_r = max(0.0, side * (max_fav - entry) / risk_px)
+        mae_r = max(0.0, side * (entry - max_adv) / risk_px)
+        mfe_atr = side * (max_fav - entry) / risk_unit
+        mae_atr = max(0.0, side * (entry - max_adv) / risk_unit)
         pullback = max(0.0, side * (entry - max_adv) / risk_unit)
         # How far the entry was from the recent 5-bar pullback: high chase means
         # an earlier signal or a resting limit would have got a better price.
@@ -2398,38 +2549,228 @@ def reflect_trade(trade: dict[str, Any], bars: list[dict[str, float]], tf: int, 
         if post:
             if side > 0:
                 best_after = max(b["h"] for b in post)
-                left_r = max(0.0, (best_after - exit_px) / risk_unit)
+                left_r = max(0.0, (best_after - exit_px) / risk_px)
             else:
                 worst_after = min(b["l"] for b in post)
-                left_r = max(0.0, (exit_px - worst_after) / risk_unit)
-        r = float(trade.get("r") or 0.0)
-        win = bool(trade.get("net", 0.0) > 0 or r > 0)
+                left_r = max(0.0, (exit_px - worst_after) / risk_px)
+        win = bool(_num(trade.get("net"), 0.0) > 0 or r > 0)
         opp = _opposite_side_measure(trade, bars, entry_i, exit_i, side, entry, exit_px,
-                                     win, r, risk_unit)
+                                     win, r, risk_unit, opp_bars=opp_bars, opened=opened,
+                                     closed=closed, tf_sec=tf_sec)
+        hour = _utc_hour(opened or closed)
+        session = _session_label(hour)
+        account = _trade_account(trade)
+        market_type = _market_type(trade.get("symbol"))
+        setup_label = _setup_label_of(trade)
+        raw_context = trade.get("context") if isinstance(trade.get("context"), dict) else {}
+        strategy_ctx = raw_context.get("strategy") if isinstance(raw_context.get("strategy"), dict) else {}
+        market_ctx = raw_context.get("market") if isinstance(raw_context.get("market"), dict) else {}
+        edge_ctx = raw_context.get("edge") if isinstance(raw_context.get("edge"), dict) else {}
+        if not setup_label:
+            setup_label = str(strategy_ctx.get("setup_label") or "")[:64]
+        asset_class = str(market_ctx.get("asset_class") or market_type or "unknown")
+        trend = str(market_ctx.get("trend") or raw_context.get("trend") or "unknown")
+        volatility = str(market_ctx.get("volatility") or raw_context.get("volatility") or "unknown")
+        if account == "unknown" and str(edge_ctx.get("account") or "").lower() in ("sim", "demo", "live"):
+            account = str(edge_ctx.get("account")).lower()
+        context: dict[str, Any] = {
+            **(raw_context or {}),
+            "version": int(raw_context.get("version") or 1),
+            "source": str(raw_context.get("source") or ("entry" if raw_context else "trade_row")),
+            "strategy": {
+                "mode": str(trade.get("mode") or ""), "setup_label": setup_label,
+                "tf": int(tf_sec or 0), "side": int(side or 0),
+                "quality": round(_num(trade.get("quality"), 0.0), 4), **(strategy_ctx or {}),
+            },
+            "market": {
+                **(market_ctx or {}), "session": session, "hour_utc": hour,
+                "asset_class": asset_class, "trend": trend, "volatility": volatility,
+            },
+            "edge": {**(edge_ctx or {}), "account": account},
+        }
+        flip_from = _flip_from_of(trade, side)
+        flip_shadow: dict[str, Any] = {
+            "flip_from_side": 0, "flipped": False, "flip_original_side": "",
+            "flip_original_r": None, "flip_original_mfe_r": 0.0,
+            "flip_original_hit": False, "flip_original_note": "",
+        }
+        if flip_from in (-1, 1):
+            scan, used_1m = _measure_scan(bars, entry_i, exit_i, opened=opened, closed=closed,
+                                          tf_sec=tf_sec, opp_bars=opp_bars)
+            skipped = _path_measure(scan, entry, flip_from, risk_px)
+            skipped_name = "LONG" if flip_from > 0 else "SHORT"
+            if skipped["target_hit"]:
+                skipped_note = (f"Original {skipped_name} (skipped by flip) would have hit "
+                                f"+{OPPOSITE_TARGET_R:g}R in {skipped['bars_to']} bar(s).")
+            elif skipped["stopped"]:
+                skipped_note = f"Original {skipped_name} (skipped by flip) would have stopped first."
+            else:
+                skipped_note = (f"Original {skipped_name} (skipped by flip) reached "
+                                f"+{skipped['mfe']:.2f}R in the review window.")
+            if used_1m:
+                skipped_note += " (1m review)"
+            flip_shadow = {
+                "flip_from_side": flip_from, "flipped": True,
+                "flip_original_side": skipped_name,
+                "flip_original_r": round(skipped["r"], 3),
+                "flip_original_mfe_r": round(skipped["mfe"], 3),
+                "flip_original_hit": skipped["target_hit"],
+                "flip_original_note": skipped_note,
+            }
+        exit_reason = str(trade.get("exit_reason") or "")
+        is_stop_exit = any(word in exit_reason.lower() for word in ("stop", "slippage"))
+        slippage_r = 0.0
+        if is_stop_exit and stop_price > 0 and risk_px > 0:
+            slippage_r = round(max(0.0, side * (stop_price - exit_px) / risk_px), 3)
+        gave_back_win = bool(win and mfe_r >= 1.0 and (mfe_r - max(0.0, r)) >= 0.5)
+        gave_back_loss = bool((not win) and mfe_r >= 0.5)
+        could_risk_more = bool(win and mae_r <= 0.35 and (mfe_r >= 1.0 or r >= 1.0))
+        overrun = bool(r < -1.05)
+        needs_less_risk = bool((not win) and (gave_back_loss or overrun))
         return {
-            **opp,
+            **opp, **flip_shadow,
             "trade_id": trade.get("id"), "symbol": trade.get("symbol"),
-            "mode": trade.get("mode"), "tf": int(trade.get("tf") or tf or 300),
+            "mode": trade.get("mode"), "tf": tf_sec,
             "side": side, "entry": entry, "exit": exit_px,
             "opened_at": opened, "closed_at": closed, "r": r, "win": win,
+            "account": account, "session": session, "hour_utc": hour,
+            "asset_class": asset_class, "setup_label": setup_label,
+            "trend": trend, "volatility": volatility, "context": context,
+            "stop_price": stop_price, "risk_px": round(risk_px, 8), "exit_reason": exit_reason,
+            "is_stop_exit": is_stop_exit, "slippage_r": slippage_r,
+            "measure_v": 2,
             "mfe_r": round(mfe_r, 3), "mae_r": round(mae_r, 3),
+            "mfe_atr": round(mfe_atr, 3), "mae_atr": round(mae_atr, 3),
             "best_exit_r": round(mfe_r, 3),
             "inside_giveback_r": round(max(0.0, mfe_r - max(0.0, r)), 3),
             "left_on_table_r": round(left_r, 3),
             "continued_after_exit": left_r >= 0.25,
+            "gave_back_win": gave_back_win, "gave_back_loss": gave_back_loss,
+            "could_risk_more": could_risk_more, "needs_less_risk": needs_less_risk,
+            "overrun": overrun, "fade": bool(gave_back_win or gave_back_loss),
             "max_pullback_atr": round(pullback, 3),
             "entry_chase_atr": round(chase, 3),
             "limit_atr_better": 0.25,
             "limit_would_fill": pullback >= 0.25,
             "bars_in_trade": max(1, exit_i - entry_i + 1),
-            "exit_reason": trade.get("exit_reason") or "",
             "reflected_at": float(now),
         }
     except Exception:  # noqa: BLE001
         return None
 
 
-def reflection_summary(user_id: Any, symbol: str | None = None, mode: str | None = None) -> dict[str, Any]:
+def _path_basis(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str]:
+    """Rows measured with real stop risk (v2); fall back to old rows for mocks."""
+    valid = [r for r in rows if int(r.get("measure_v") or 0) >= 2]
+    if valid:
+        return valid, "risk"
+    legacy = [r for r in rows if "mfe_atr" in r]
+    if legacy:
+        return legacy, "risk"
+    return list(rows), "legacy"
+
+
+def _risk_fit_flags(r: dict[str, Any]) -> dict[str, Any]:
+    """Per-trade risk-fit flags: spare room, gave back gains, overran risk."""
+    rv = _num(r.get("r"), 0.0)
+    win = bool(r.get("win") or rv > 0)
+    mfe = max(0.0, _num(r.get("mfe_r"), 0.0))
+    mae = max(0.0, _num(r.get("mae_r"), 0.0))
+    gave_back_win = (bool(r.get("gave_back_win")) if "gave_back_win" in r else
+                     bool(win and mfe >= 1.0 and (mfe - max(0.0, rv)) >= 0.5))
+    gave_back_loss = (bool(r.get("gave_back_loss")) if "gave_back_loss" in r else
+                      bool((not win) and mfe >= 0.5))
+    could_more = (bool(r.get("could_risk_more")) if "could_risk_more" in r else
+                  bool(win and mae <= 0.35 and (mfe >= 1.0 or rv >= 1.0)))
+    overrun = bool(r.get("overrun")) if "overrun" in r else bool(rv < -1.05)
+    needs_less = (bool(r.get("needs_less_risk")) if "needs_less_risk" in r else
+                  bool((not win) and (gave_back_loss or overrun)))
+    fade = bool(r.get("fade")) if "fade" in r else bool(gave_back_win or gave_back_loss)
+    return {"win": win, "r": rv, "mfe": mfe, "mae": mae,
+            "gave_back_win": gave_back_win, "gave_back_loss": gave_back_loss,
+            "could_risk_more": could_more, "needs_less_risk": needs_less,
+            "overrun": overrun, "fade": fade}
+
+
+def build_exit_plan(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """Turn reviewed trade paths into one exit + risk plan.
+
+    Holds winners longer only when they keep running after the exit. Protects
+    gains when winners fade or losers give back a real open profit. Risk size
+    goes up only where winners had spare room, and down where trades gave back
+    or overran the planned stop risk.
+    """
+    rows = [r for r in rows if isinstance(r, dict)]
+    n = len(rows)
+    out: dict[str, Any] = {
+        "n": n, "target_scale": 1.0, "protect": False, "breakeven_at_r": 0.0,
+        "trail_scale": 1.0, "risk_scale": 1.0, "risk_action": "same",
+        "risk_more_share": 0.0, "risk_less_share": 0.0, "fade_share": 0.0,
+        "continued_share": 0.0, "avg_left_wins_r": 0.0,
+        "reason": "not enough trade reviews yet",
+    }
+    if not rows:
+        return out
+    flags = [_risk_fit_flags(r) for r in rows]
+    wins = [r for r, f in zip(rows, flags) if f["win"]]
+    nw = len(wins)
+    def _mean(xs: Iterable[float]) -> float:
+        xs = list(xs)
+        return sum(xs) / len(xs) if xs else 0.0
+    left_wins = _mean(_num(r.get("left_on_table_r"), 0.0) for r in wins)
+    continued = (sum(1 for r in wins if r.get("continued_after_exit")) / nw) if nw else 0.0
+    more_share = sum(1 for f in flags if f["could_risk_more"]) / n
+    less_share = sum(1 for f in flags if f["needs_less_risk"]) / n
+    fade_share = sum(1 for f in flags if f["fade"]) / n
+    avg_r = _mean(f["r"] for f in flags)
+    scale = 1.0
+    if n >= 5 and nw >= 5 and continued >= 0.60 and left_wins >= 0.25:
+        scale = 1.15
+    if n >= 8 and nw >= 8 and continued >= 0.70 and left_wins >= 0.60:
+        scale = 1.25
+    protect = bool(n >= 8 and fade_share >= 0.40)
+    trail_scale = 0.80 if protect else (1.15 if scale > 1.0 else 1.0)
+    risk_scale = 1.0
+    risk_action = "same"
+    if n >= 8:
+        if less_share >= 0.40:
+            risk_scale = 0.80 if less_share >= 0.55 else 0.85
+            risk_action = "less"
+        elif more_share >= 0.45 and less_share <= 0.25 and avg_r > 0.05:
+            risk_scale = 1.20 if (more_share >= 0.60 and less_share <= 0.15) else 1.10
+            risk_action = "more"
+    out.update({
+        "target_scale": round(scale, 3), "protect": protect,
+        "breakeven_at_r": 0.5 if protect else 0.0, "trail_scale": round(trail_scale, 3),
+        "risk_scale": round(risk_scale, 3), "risk_action": risk_action,
+        "risk_more_share": round(more_share, 3), "risk_less_share": round(less_share, 3),
+        "fade_share": round(fade_share, 3), "continued_share": round(continued, 3),
+        "avg_left_wins_r": round(left_wins, 3),
+    })
+    if n >= 8:
+        parts: list[str] = []
+        if risk_action == "more":
+            parts.append(f"could risk more: {more_share * 100:.0f}% of trades had spare room "
+                         f"and {less_share * 100:.0f}% gave back (risk {risk_scale:.2f}x)")
+        elif risk_action == "less":
+            parts.append(f"less risk better: {less_share * 100:.0f}% of trades gave back or overran "
+                         f"(risk {risk_scale:.2f}x)")
+        else:
+            parts.append("risk size neutral")
+        if protect:
+            parts.append(f"protect: {fade_share * 100:.0f}% gave back gains "
+                         f"(activate trail at +0.5R, lock +0.15R, trail {trail_scale:.2f}x)")
+        elif scale > 1.0:
+            parts.append(f"hold winners: {continued * 100:.0f}% kept running, {left_wins:+.2f}R left "
+                         f"(target {scale:.2f}x, trail {trail_scale:.2f}x)")
+        else:
+            parts.append("hold winners: no clear extension yet")
+        out["reason"] = "; ".join(parts)
+    return out
+
+
+def reflection_summary(user_id: Any, symbol: str | None = None, mode: str | None = None,
+                       account: str | None = None) -> dict[str, Any]:
     try:
         uid = str(int(user_id))
     except (TypeError, ValueError):
@@ -2440,8 +2781,10 @@ def reflection_summary(user_id: Any, symbol: str | None = None, mode: str | None
         rows = [r for r in rows if str(r.get("symbol") or "").upper() == str(symbol).upper()]
     if mode:
         rows = [r for r in rows if r.get("mode") == mode]
+    if account:
+        rows = [r for r in rows if _trade_account(r) == account]
+    rows = [r for r in rows if isinstance(r, dict)]
     rows.sort(key=lambda r: float(r.get("closed_at") or 0.0))
-    rows = [r for r in rows if isinstance(r, dict)][-100:]
     if not rows:
         return {"n": 0, "wins": 0, "target_scale": 1.0, "limit_fill_share": 0.0,
                 "avg_left_r": 0.0, "avg_left_wins_r": 0.0, "continued_share": 0.0,
@@ -2449,37 +2792,49 @@ def reflection_summary(user_id: Any, symbol: str | None = None, mode: str | None
                 "avg_giveback_r": 0.0, "limit_atr_better": 0.0, "advice": "",
                 "big_losses": 0, "big_losses_reviewed": 0, "opposite_hits": 0,
                 "opposite_rate": 0.0, "opposite_avg_r": 0.0,
-                "opposite_avg_mfe_r": 0.0, "opposite_lessons": []}
+                "opposite_avg_mfe_r": 0.0, "opposite_lessons": [],
+                "flips_reviewed": 0, "flip_wins": 0, "flip_avg_r": 0.0,
+                "path_n": 0, "basis": "none", "exit_plan": build_exit_plan([]),
+                "risk_advice": "", "risk_scale": 1.0}
     wins = [r for r in rows if r.get("win")]
     n = len(rows)
     nw = len(wins)
+    basis, basis_kind = _path_basis(rows)
+    nb = len(basis)
+    basis_wins = [r for r in basis if r.get("win")]
+    nw_basis = len(basis_wins)
     def _mean(xs: Iterable[float]) -> float:
         xs = list(xs)
         return sum(xs) / len(xs) if xs else 0.0
-    left_all = _mean(float(r.get("left_on_table_r") or 0.0) for r in rows)
-    left_wins = _mean(float(r.get("left_on_table_r") or 0.0) for r in wins)
-    continued = (sum(1 for r in wins if r.get("continued_after_exit")) / nw) if nw else 0.0
-    pullback = _mean(float(r.get("max_pullback_atr") or 0.0) for r in rows)
-    limit_fill = sum(1 for r in rows if r.get("limit_would_fill")) / n
-    mfe = _mean(float(r.get("mfe_r") or 0.0) for r in rows)
-    mae = _mean(float(r.get("mae_r") or 0.0) for r in rows)
-    giveback = _mean(float(r.get("inside_giveback_r") or 0.0) for r in wins)
-    chase = _mean(float(r.get("entry_chase_atr") or 0.0) for r in rows)
+    # Path measures only use rows measured in true stop-risk R (v2), so old
+    # ATR-unit rows cannot distort what the plan learns from.
+    left_all = _mean(float(r.get("left_on_table_r") or 0.0) for r in basis)
+    left_wins = _mean(float(r.get("left_on_table_r") or 0.0) for r in basis_wins)
+    continued = (sum(1 for r in basis_wins if r.get("continued_after_exit")) / nw_basis) if nw_basis else 0.0
+    pullback = _mean(float(r.get("max_pullback_atr") or 0.0) for r in basis)
+    limit_fill = (sum(1 for r in basis if r.get("limit_would_fill")) / nb) if nb else 0.0
+    mfe = _mean(float(r.get("mfe_r") or 0.0) for r in basis)
+    mae = _mean(float(r.get("mae_r") or 0.0) for r in basis)
+    giveback = _mean(float(r.get("inside_giveback_r") or 0.0) for r in basis_wins)
+    chase = _mean(float(r.get("entry_chase_atr") or 0.0) for r in basis)
     big_rows = [r for r in rows
-                if r.get("big_loss") or ((not r.get("win")) and float(r.get("r") or 0.0) <= BIG_LOSS_R)]
+                if r.get("big_loss") or ((not r.get("win")) and _num(r.get("r"), 0.0) <= BIG_LOSS_R)]
     opp_rows = [r for r in big_rows if r.get("opposite_side") and r.get("opposite_r") is not None]
     opp_hits = sum(1 for r in opp_rows if r.get("opposite_target_hit"))
     opp_rate = (opp_hits / len(opp_rows)) if opp_rows else 0.0
-    opp_avg_r = _mean(float(r.get("opposite_r") or 0.0) for r in opp_rows)
-    opp_avg_mfe = _mean(float(r.get("opposite_mfe_r") or 0.0) for r in opp_rows)
+    opp_avg_r = _mean(_num(r.get("opposite_r"), 0.0) for r in opp_rows)
+    opp_avg_mfe = _mean(_num(r.get("opposite_mfe_r"), 0.0) for r in opp_rows)
+    flip_rows = [r for r in rows if int(r.get("flip_from_side") or 0) in (-1, 1)]
+    flip_wins = sum(1 for r in flip_rows if r.get("win") or _num(r.get("r"), 0.0) > 0)
+    flip_avg_r = _mean(_num(r.get("r"), 0.0) for r in flip_rows)
     opp_lessons = [str(r.get("opposite_note") or "") for r in opp_rows
                    if str(r.get("opposite_note") or "").strip()][-3:]
     scale = 1.0
-    if nw >= 5 and continued >= 0.60 and left_wins >= 0.25:
+    if nb >= 5 and nw_basis >= 5 and continued >= 0.60 and left_wins >= 0.25:
         scale = 1.15
-    if nw >= 8 and continued >= 0.70 and left_wins >= 0.60:
+    if nb >= 8 and nw_basis >= 8 and continued >= 0.70 and left_wins >= 0.60:
         scale = 1.25
-    limit_atr = 0.25 if (n >= 5 and limit_fill >= 0.60 and pullback >= 0.30) else 0.0
+    limit_atr = 0.25 if (nb >= 5 and limit_fill >= 0.60 and pullback >= 0.30) else 0.0
     advice = ""
     if scale > 1.0:
         advice = (f"winners keep running after the exit ({continued * 100:.0f}% of wins, "
@@ -2487,8 +2842,9 @@ def reflection_summary(user_id: Any, symbol: str | None = None, mode: str | None
     elif limit_atr > 0:
         advice = (f"a limit {limit_atr:.2f} ATR better would have filled on "
                   f"{limit_fill * 100:.0f}% of trades")
-    elif n >= 5:
+    elif nb >= 5:
         advice = "no clear exit or entry improvement yet"
+    plan = build_exit_plan(basis)
     return {
         "n": n, "wins": nw, "target_scale": scale, "limit_fill_share": round(limit_fill, 3),
         "avg_left_r": round(left_all, 3), "avg_left_wins_r": round(left_wins, 3),
@@ -2500,16 +2856,21 @@ def reflection_summary(user_id: Any, symbol: str | None = None, mode: str | None
         "opposite_hits": opp_hits, "opposite_rate": round(opp_rate, 3),
         "opposite_avg_r": round(opp_avg_r, 3), "opposite_avg_mfe_r": round(opp_avg_mfe, 3),
         "opposite_lessons": opp_lessons,
+        "flips_reviewed": len(flip_rows), "flip_wins": flip_wins,
+        "flip_avg_r": round(flip_avg_r, 3),
+        "path_n": nb, "basis": basis_kind, "exit_plan": plan,
+        "risk_advice": str(plan.get("reason") or ""), "risk_scale": float(plan.get("risk_scale") or 1.0),
         "advice": advice, "updated_at": max(float(r.get("reflected_at") or 0.0) for r in rows),
     }
 
 
-def target_scale(user_id: Any, symbol: str, mode: str, tf: Any = None) -> tuple[float, str]:
+def target_scale(user_id: Any, symbol: str, mode: str, tf: Any = None,
+                 *, account: str | None = None) -> tuple[float, str]:
     """Evidence-gated profit-target multiplier from the win maximizer (1.0 = no change)."""
     try:
-        s = reflection_summary(user_id, symbol=symbol, mode=mode)
+        s = reflection_summary(user_id, symbol=symbol, mode=mode, account=account)
         if int(s.get("n") or 0) < 8:
-            s = reflection_summary(user_id, mode=mode)
+            s = reflection_summary(user_id, mode=mode, account=account)
         scale = float(s.get("target_scale") or 1.0)
         if scale > 1.0 and int(s.get("wins") or 0) >= 5:
             return min(1.25, scale), str(s.get("advice") or "")
@@ -2518,17 +2879,180 @@ def target_scale(user_id: Any, symbol: str, mode: str, tf: Any = None) -> tuple[
     return 1.0, ""
 
 
+def exit_plan(user_id: Any, symbol: str, mode: str, tf: Any = None, *,
+              account: str | None = None, setup_label: str | None = None,
+              hour: int | None = None, opened_at: float | None = None,
+              now: float | None = None, rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Best evidence-scoped exit + risk plan for one setup.
+
+    Scope falls back from exact (symbol, mode, tf, setup, session) to broader
+    pools when the exact pool has too few reviews. Only true-risk v2 rows feed
+    the plan; old ATR-unit rows are ignored once new reviews exist.
+    """
+    out = build_exit_plan([])
+    out.update({"scope": "", "basis": "none", "evidence_account": account or "all",
+                "evidence_session": "", "evidence_n": 0})
+    try:
+        if rows is None:
+            uid = str(int(user_id))
+            data = (_load_reflect().get("users") or {}).get(uid) or {}
+            rows = [r for r in (data.get("trades") or {}).values() if isinstance(r, dict)]
+        rows = [r for r in rows if isinstance(r, dict)]
+        if not rows:
+            return out
+        now_ts = float(now if now is not None else time.time())
+        cur_hour = int(hour) if hour is not None else _utc_hour(opened_at or now_ts)
+        cur_session = _session_label(cur_hour)
+        want_symbol = str(symbol or "").upper()
+        want_mode = str(mode or "")
+        want_label = str(setup_label or "").strip().lower()
+        want_market = _market_type(symbol)
+
+        def _pick(use_tf: bool, use_session: bool, use_label: bool) -> list[dict[str, Any]]:
+            picked: list[dict[str, Any]] = []
+            for r in rows:
+                if want_symbol and str(r.get("symbol") or "").upper() != want_symbol:
+                    continue
+                if want_mode and str(r.get("mode") or "") != want_mode:
+                    continue
+                row_acct = _trade_account(r)
+                if account and row_acct != "unknown" and row_acct != account:
+                    continue
+                if use_label and want_label:
+                    row_label = _setup_label_of(r)
+                    if row_label and row_label.lower() != want_label:
+                        continue
+                if use_session and _row_has_time_scope(r) and _row_session(r) != cur_session:
+                    continue
+                row_market = str(r.get("asset_class") or r.get("market_type") or "").strip().lower()
+                if row_market and want_market != "unknown" and row_market != want_market:
+                    continue
+                if use_tf and tf:
+                    try:
+                        if int(r.get("tf") or 0) != int(tf):
+                            continue
+                    except (TypeError, ValueError):
+                        continue
+                picked.append(r)
+            return picked
+
+        candidates: list[tuple[list[dict[str, Any]], str, bool]] = []
+        if tf:
+            if want_label:
+                candidates.append((_pick(True, True, True),
+                                   f"{want_symbol} {want_mode} {int(tf)}s {want_label} {cur_session}", True))
+            candidates.append((_pick(True, False, True),
+                               f"{want_symbol} {want_mode} {int(tf)}s" + (f" {want_label}" if want_label else ""), False))
+        candidates.append((_pick(False, False, True),
+                           f"{want_symbol} {want_mode}" + (f" {want_label}" if want_label else ""), False))
+        candidates.append((_pick(False, False, False), f"{want_symbol} {want_mode}", False))
+        chosen, scope_label, used_session = [], "", False
+        largest = ([], "", False)
+        for pool, label, sess in candidates:
+            if len(pool) > len(largest[0]):
+                largest = (pool, label, sess)
+            if len(pool) >= 8:
+                chosen, scope_label, used_session = pool, label, sess
+                break
+        if not chosen:
+            chosen, scope_label, used_session = largest
+        plan_rows, basis = _path_basis(chosen)
+        plan = build_exit_plan(plan_rows)
+        plan.update({
+            "scope": scope_label, "basis": basis, "evidence_account": account or "all",
+            "evidence_session": cur_session if used_session else "", "evidence_n": len(chosen),
+        })
+        if int(plan.get("n") or 0) < 8 and len(chosen) > len(plan_rows):
+            plan["reason"] = (f"collecting true-risk reviews ({len(plan_rows)}/{8}); "
+                              f"old-format rows ignored")
+        return plan
+    except Exception:  # noqa: BLE001
+        return out
+
+
+def apply_exit_plan(plan: dict[str, Any] | None, *, side: int, entry: float, stop: float,
+                    target: float | None = None, trail: float = 0.0,
+                    activate: float = 0.0, lock: float = 0.0) -> dict[str, Any]:
+    """Apply one learned exit plan to bracket/trailing numbers (pure helper)."""
+    out: dict[str, Any] = {
+        "target": target, "trail": float(trail or 0.0), "activate": float(activate or 0.0),
+        "lock": float(lock or 0.0), "target_scale": 1.0, "trail_scale": 1.0,
+        "protect": False, "changed": False,
+    }
+    try:
+        s = 1 if int(side) > 0 else (-1 if int(side) < 0 else 0)
+        if not isinstance(plan, dict) or int(plan.get("n") or 0) < 8 or s == 0:
+            return out
+        px = float(entry or 0.0)
+        stop_px = float(stop or 0.0)
+        if not (math.isfinite(px) and px > 0):
+            return out
+        ts = max(1.0, min(1.25, _num(plan.get("target_scale"), 1.0)))
+        trs = max(0.70, min(1.25, _num(plan.get("trail_scale"), 1.0)))
+        protect = bool(plan.get("protect"))
+        if target is not None and ts > 1.0 and math.isfinite(float(target)) and float(target) != px:
+            out["target"] = px + s * abs(float(target) - px) * ts
+            out["target_scale"] = round(ts, 3)
+        if out["trail"] > 0 and abs(trs - 1.0) > 1e-9:
+            out["trail"] = out["trail"] * trs
+            out["trail_scale"] = round(trs, 3)
+        risk = abs(px - stop_px) if stop_px > 0 else 0.0
+        if protect and risk > 0:
+            be_r = max(0.0, _num(plan.get("breakeven_at_r"), 0.5))
+            be_dist = be_r * risk
+            if out["activate"] <= 0 or out["activate"] > be_dist:
+                out["activate"] = be_dist
+            out["lock"] = max(out["lock"], 0.15 * risk)
+            out["protect"] = True
+        out["changed"] = bool(
+            out["target"] != target or abs(out["trail"] - float(trail or 0.0)) > 1e-12
+            or abs(out["activate"] - float(activate or 0.0)) > 1e-12
+            or abs(out["lock"] - float(lock or 0.0)) > 1e-12
+        )
+    except Exception:  # noqa: BLE001
+        return out
+    return out
+
+
+def _row_session(r: dict[str, Any]) -> str:
+    raw = str(r.get("session") or "").strip()
+    if raw:
+        return raw
+    if r.get("hour_utc") is not None:
+        return _session_label(r.get("hour_utc"))
+    if r.get("hour") is not None:
+        try:
+            return _session_label(int(r.get("hour")) % 24)
+        except (TypeError, ValueError):
+            pass
+    if r.get("block") is not None:
+        try:
+            return _session_label((int(r.get("block")) * 4) % 24)
+        except (TypeError, ValueError):
+            pass
+    ts = r.get("opened_at") or r.get("closed_at") or 0.0
+    return _session_label(_utc_hour(ts)) if ts else ""
+
+
+def _row_has_time_scope(r: dict[str, Any]) -> bool:
+    return any(k in r for k in ("session", "hour_utc", "hour", "block"))
+
+
 def opposite_side_plan(user_id: Any, symbol: str, mode: str, side: int, tf: Any = None,
-                       *, now: float | None = None) -> dict[str, Any]:
+                       *, now: float | None = None, account: str | None = None,
+                       setup_label: str | None = None, hour: int | None = None) -> dict[str, Any]:
     """Big-loss opposite-side evidence for one setup side.
 
-    action = "flip": the other side hit +1.5R before its stop after 4+ big
-    losses; enter the other side next time. action = "trim": cut risk when the
-    pattern is still forming. Everything else is left unchanged.
+    Evidence is split by account (sim/demo/live), chart setup label, market
+    type and 4h UTC session. Old trades do not expire. A flip that keeps
+    losing is reverted. action="flip" enters the other side next time;
+    action="trim" cuts risk while the pattern is forming.
     """
     out: dict[str, Any] = {"action": "", "flip": False, "side": int(side or 0),
                            "n": 0, "hits": 0, "rate": 0.0, "avg_opp_r": 0.0,
-                           "avg_opp_mfe_r": 0.0, "reason": ""}
+                           "avg_opp_mfe_r": 0.0, "reason": "", "reverted": False,
+                           "flip_n": 0, "flip_wins": 0, "flip_avg_r": 0.0,
+                           "evidence_session": ""}
     try:
         if int(side or 0) not in (-1, 1):
             return out
@@ -2536,52 +3060,334 @@ def opposite_side_plan(user_id: Any, symbol: str, mode: str, side: int, tf: Any 
         data = (_load_reflect().get("users") or {}).get(uid) or {}
         rows = [r for r in (data.get("trades") or {}).values() if isinstance(r, dict)]
         now_ts = float(now if now is not None else time.time())
-        cutoff = now_ts - 60 * 86400
+        cur_hour = int(hour) if hour is not None else _utc_hour(now_ts)
+        cur_session = _session_label(cur_hour)
+        want_symbol = str(symbol or "").upper()
+        want_mode = str(mode or "")
+        want_label = str(setup_label or "").strip().lower()
+        want_market = _market_type(symbol)
 
-        def _pick(use_tf: bool) -> list[dict[str, Any]]:
+        def _scope(use_tf: bool) -> list[dict[str, Any]]:
             picked: list[dict[str, Any]] = []
             for r in rows:
-                if str(r.get("symbol") or "").upper() != str(symbol or "").upper():
+                if str(r.get("symbol") or "").upper() != want_symbol:
                     continue
-                if str(r.get("mode") or "") != str(mode or ""):
+                if str(r.get("mode") or "") != want_mode:
                     continue
-                if int(r.get("side") or 0) != int(side or 0):
+                row_acct = _trade_account(r)
+                if account and row_acct != "unknown" and row_acct != account:
                     continue
-                if use_tf and tf and int(r.get("tf") or 0) != int(tf):
+                row_label = _setup_label_of(r)
+                if want_label and row_label and row_label.lower() != want_label:
+                    continue
+                if _row_has_time_scope(r) and _row_session(r) != cur_session:
+                    continue
+                row_market = str(r.get("asset_class") or r.get("market_type") or "").strip().lower()
+                if row_market and want_market != "unknown" and row_market != want_market:
+                    continue
+                if use_tf and tf:
+                    try:
+                        if int(r.get("tf") or 0) != int(tf):
+                            continue
+                    except (TypeError, ValueError):
+                        continue
+                picked.append(r)
+            return picked
+
+        def _flip_rows(use_tf: bool) -> list[dict[str, Any]]:
+            found: list[dict[str, Any]] = []
+            for r in _scope(use_tf):
+                ff = int(r.get("flip_from_side") or 0)
+                if ff not in (-1, 1):
+                    ff = _flip_from_of(r, int(r.get("side") or 0))
+                if ff == int(side):
+                    found.append(r)
+            found.sort(key=lambda x: _num(x.get("closed_at") or x.get("reflected_at"), 0.0))
+            return found
+
+        flip_rows = _flip_rows(True)
+        if not flip_rows and tf:
+            flip_rows = _flip_rows(False)
+        recent_flips = flip_rows[-5:]
+        if len(recent_flips) >= FLIP_FAIL_MIN:
+            fw = sum(1 for r in recent_flips
+                     if r.get("win") or _num(r.get("r"), 0.0) > 0)
+            favg = sum(_num(r.get("r"), 0.0) for r in recent_flips) / len(recent_flips)
+            out.update({"flip_n": len(recent_flips), "flip_wins": fw,
+                        "flip_avg_r": round(favg, 3), "evidence_session": cur_session})
+            if (fw / len(recent_flips)) < 0.5 or favg <= FLIP_FAIL_AVG_R:
+                out.update({"reverted": True,
+                            "reason": (f"flip failed: {fw}/{len(recent_flips)} wins, "
+                                       f"avg {favg:+.2f}R; reverted to the original side")})
+                return out
+
+        def _loss_rows(use_tf: bool) -> list[dict[str, Any]]:
+            picked: list[dict[str, Any]] = []
+            for r in _scope(use_tf):
+                if int(r.get("side") or 0) != int(side):
                     continue
                 if not r.get("opposite_side") or r.get("opposite_r") is None:
                     continue
-                if not (r.get("big_loss") or ((not r.get("win")) and float(r.get("r") or 0.0) <= BIG_LOSS_R)):
-                    continue
-                ts = float(r.get("closed_at") or r.get("reflected_at") or 0.0)
-                if ts and ts < cutoff:
+                if not (r.get("big_loss") or ((not r.get("win")) and _num(r.get("r"), 0.0) <= BIG_LOSS_R)):
                     continue
                 picked.append(r)
             return picked
 
-        picked = _pick(True)
+        picked = _loss_rows(True)
         if len(picked) < 2 and tf:
-            picked = _pick(False)
+            picked = _loss_rows(False)
         n = len(picked)
         hits = sum(1 for r in picked if r.get("opposite_target_hit"))
         rate = (hits / n) if n else 0.0
-        avg_r = sum(float(r.get("opposite_r") or 0.0) for r in picked) / n if n else 0.0
-        avg_mfe = sum(float(r.get("opposite_mfe_r") or 0.0) for r in picked) / n if n else 0.0
+        avg_r = sum(_num(r.get("opposite_r"), 0.0) for r in picked) / n if n else 0.0
+        avg_mfe = sum(_num(r.get("opposite_mfe_r"), 0.0) for r in picked) / n if n else 0.0
         out.update({"n": n, "hits": hits, "rate": round(rate, 3),
-                    "avg_opp_r": round(avg_r, 3), "avg_opp_mfe_r": round(avg_mfe, 3)})
+                    "avg_opp_r": round(avg_r, 3), "avg_opp_mfe_r": round(avg_mfe, 3),
+                    "evidence_session": cur_session})
         if n >= 4 and rate >= 0.65 and avg_r >= 0.5 and avg_mfe >= 1.0:
             out.update({"action": "flip", "flip": True, "side": -int(side),
-                        "reason": f"opposite side won {hits}/{n} big losses (avg {avg_r:+.2f}R)"})
+                        "reason": (f"opposite side won {hits}/{n} big losses "
+                                   f"({cur_session}, avg {avg_r:+.2f}R)")})
         elif n >= 2 and rate >= 0.5 and avg_mfe >= 0.75:
             out.update({"action": "trim",
-                        "reason": f"opposite side won {hits}/{n} big losses: risk cut"})
+                        "reason": (f"opposite side won {hits}/{n} big losses "
+                                   f"({cur_session}): risk cut")})
     except Exception:  # noqa: BLE001
         return out
     return out
 
 
-def reflection_text(user_id: Any) -> str:
-    s = reflection_summary(user_id)
+def same_day_big_loss_plan(user_id: Any, symbol: str, mode: str, side: int, tf: Any = None,
+                           *, account: str | None = None, setup_label: str | None = None,
+                           now: float | None = None, rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Stop new trades on a setup side for the rest of the trading day after one big loss."""
+    out: dict[str, Any] = {"action": "", "active": False, "n": 0, "loss_r": 0.0,
+                           "until": 0.0, "reason": ""}
+    try:
+        from bot import trading_day
+        if int(side or 0) not in (-1, 1):
+            return out
+        now_ts = float(now if now is not None else time.time())
+        day_start = float(trading_day.day_start_ts(now_ts))
+        until = float(trading_day.next_reset_ts(now_ts))
+        if rows is None:
+            uid = str(int(user_id))
+            data = (_load_reflect().get("users") or {}).get(uid) or {}
+            rows = [r for r in (data.get("trades") or {}).values() if isinstance(r, dict)]
+        want_symbol = str(symbol or "").upper()
+        want_mode = str(mode or "")
+        want_label = str(setup_label or "").strip().lower()
+        found: list[float] = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            if str(r.get("symbol") or "").upper() != want_symbol:
+                continue
+            if str(r.get("mode") or "") != want_mode:
+                continue
+            if int(r.get("side") or 0) != int(side):
+                continue
+            if tf:
+                try:
+                    row_tf = int(r.get("tf") or 0)
+                    if row_tf and row_tf != int(tf):
+                        continue
+                except (TypeError, ValueError):
+                    pass
+            row_acct = _trade_account(r)
+            if account and row_acct != "unknown" and row_acct != account:
+                continue
+            row_label = _setup_label_of(r)
+            if want_label and row_label and row_label.lower() != want_label:
+                continue
+            closed = _num(r.get("closed_at") or r.get("opened_at"), 0.0)
+            if closed < day_start or closed > now_ts + 60.0:
+                continue
+            if r.get("win"):
+                continue
+            rv = _num(r.get("r"), 0.0)
+            if not rv:
+                risk = _num(r.get("risk_money"), 0.0)
+                if risk > 0:
+                    rv = _num(r.get("net"), 0.0) / risk
+            if not rv and r.get("big_loss"):
+                rv = -1.0
+            if rv > BIG_LOSS_R:
+                continue
+            found.append(rv)
+        if found:
+            worst = min(found)
+            out.update({"action": "cooldown", "active": True, "n": len(found),
+                        "loss_r": round(worst, 3), "until": until,
+                        "reason": (f"same-day cooldown: {want_symbol} {want_mode} "
+                                   f"{'LONG' if side > 0 else 'SHORT'} had a big loss "
+                                   f"({worst:+.2f}R) today; resume next trading day")})
+    except Exception:  # noqa: BLE001
+        return out
+    return out
+
+
+def _is_stop_exit_row(r: dict[str, Any]) -> bool:
+    if r.get("is_stop_exit"):
+        return True
+    reason = str(r.get("exit_reason") or "").lower()
+    return any(word in reason for word in ("stop", "slippage"))
+
+
+def trade_slippage_r(trade: dict[str, Any]) -> float:
+    """Adverse stop-fill slippage in R; 0 when the stop filled at plan or not a stop."""
+    if "slippage_r" in trade and trade.get("slippage_r") is not None:
+        return max(0.0, _num(trade.get("slippage_r"), 0.0))
+    if not _is_stop_exit_row(trade):
+        return 0.0
+    side = int(trade.get("side") or 0)
+    entry = _num(trade.get("entry"), 0.0)
+    exit_px = _num(trade.get("exit"), 0.0)
+    stop = _trade_stop_price(trade)
+    if side not in (-1, 1) or entry <= 0 or exit_px <= 0 or stop <= 0:
+        return 0.0
+    risk_px = _risk_price_for(trade, entry, exit_px, 0.0, _num(trade.get("r"), 0.0))
+    if risk_px <= 0:
+        return 0.0
+    return round(max(0.0, side * (stop - exit_px) / risk_px), 3)
+
+
+def slippage_plan(user_id: Any, symbol: str, account: str | None = None, *,
+                  now: float | None = None, hour: int | None = None,
+                  rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Recent stop-fill slippage for this market and session.
+
+    Bad slippage pauses new entries; mild slippage adds a stop buffer.
+    """
+    out: dict[str, Any] = {"action": "", "buffer_r": 0.0, "n": 0,
+                           "avg_slip_r": 0.0, "worse_share": 0.0,
+                           "session": "", "reason": ""}
+    try:
+        now_ts = float(now if now is not None else time.time())
+        cur_hour = int(hour) if hour is not None else _utc_hour(now_ts)
+        cur_session = _session_label(cur_hour)
+        if rows is None:
+            uid = str(int(user_id))
+            data = (_load_reflect().get("users") or {}).get(uid) or {}
+            rows = [r for r in (data.get("trades") or {}).values() if isinstance(r, dict)]
+        want_symbol = str(symbol or "").upper()
+        vals: list[float] = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            if str(r.get("symbol") or "").upper() != want_symbol:
+                continue
+            row_acct = _trade_account(r)
+            if account and row_acct != "unknown" and row_acct != account:
+                continue
+            if _row_has_time_scope(r) and _row_session(r) != cur_session:
+                continue
+            if not _is_stop_exit_row(r) and _num(r.get("slippage_r"), 0.0) <= 0:
+                continue
+            has_data = ("slippage_r" in r) or _trade_stop_price(r) > 0
+            if not has_data:
+                continue
+            vals.append(trade_slippage_r(r))
+        n = len(vals)
+        avg = (sum(vals) / n) if n else 0.0
+        worse = (sum(1 for v in vals if v > 0.05) / n) if n else 0.0
+        out.update({"n": n, "avg_slip_r": round(avg, 3),
+                    "worse_share": round(worse, 3), "session": cur_session})
+        if n >= 3 and (avg >= SLIPPAGE_PAUSE_R or (worse >= 0.67 and avg >= 0.35)):
+            out.update({"action": "pause",
+                        "reason": (f"slippage pause: {n} stops in {cur_session} filled "
+                                   f"{avg:+.2f}R worse on average")})
+        elif n >= 2 and avg >= SLIPPAGE_BUFFER_MIN_R:
+            buf = min(0.5, max(0.15, round(avg + 0.10, 2)))
+            out.update({"action": "buffer", "buffer_r": buf,
+                        "reason": (f"slippage buffer +{buf:.2f}R: {n} stops in {cur_session} "
+                                   f"filled {avg:+.2f}R worse on average")})
+    except Exception:  # noqa: BLE001
+        return out
+    return out
+
+
+def loss_review_text(user_id: Any, symbol: str | None = None, account: str | None = None) -> str:
+    """Plain-text loss study for /losses and /review: lessons, flips and slippage."""
+    try:
+        uid = str(int(user_id))
+    except (TypeError, ValueError):
+        return "No loss study yet."
+    data = (_load_reflect().get("users") or {}).get(uid) or {}
+    rows = [r for r in (data.get("trades") or {}).values() if isinstance(r, dict)]
+    if symbol:
+        rows = [r for r in rows if str(r.get("symbol") or "").upper() == str(symbol).upper()]
+    if account:
+        rows = [r for r in rows if _trade_account(r) == account]
+    if not rows:
+        scope = f" {symbol.upper()}" if symbol else ""
+        return (f"No closed-trade study for{scope or ' this account'} yet. "
+                "The background study reviews trades every cycle.")
+    lines = ["Loss review" + (f" · {symbol.upper()}" if symbol else "")]
+    accounts = sorted({_trade_account(r) for r in rows}, key=lambda a: ("sim", "demo", "live").index(a) if a in ("sim", "demo", "live") else 9)
+    for acct in accounts:
+        acct_rows = [r for r in rows if _trade_account(r) == acct]
+        big = [r for r in acct_rows if r.get("big_loss") or ((not r.get("win")) and _num(r.get("r"), 0.0) <= BIG_LOSS_R)]
+        reviewed = [r for r in big if r.get("opposite_side") and r.get("opposite_r") is not None]
+        hits = sum(1 for r in reviewed if r.get("opposite_target_hit"))
+        avg_r = (sum(_num(r.get("opposite_r"), 0.0) for r in reviewed) / len(reviewed)) if reviewed else 0.0
+        label = acct.upper() if acct != "unknown" else "OTHER"
+        if reviewed:
+            lines.append(f"{label}: {len(big)} big losses, other side hit +{OPPOSITE_TARGET_R:g}R "
+                         f"in {hits}/{len(reviewed)} ({hits / len(reviewed) * 100:.0f}%), avg {avg_r:+.2f}R")
+        else:
+            lines.append(f"{label}: {len(big)} big losses, opposite-side study still collecting")
+        groups: dict[tuple, list[dict[str, Any]]] = {}
+        for r in big:
+            key = (str(r.get("symbol") or "").upper(), str(r.get("mode") or ""),
+                   _setup_label_of(r), int(r.get("tf") or 0), int(r.get("side") or 0))
+            groups.setdefault(key, []).append(r)
+        shown = 0
+        for key, grp in sorted(groups.items(), key=lambda kv: -max(_num(x.get("closed_at"), 0.0) for x in kv[1])):
+            if shown >= 8:
+                break
+            shown += 1
+            grp.sort(key=lambda x: _num(x.get("closed_at") or x.get("reflected_at"), 0.0))
+            sym, mode, lab, tfv, sd = key
+            last_ts = _num(grp[-1].get("closed_at") or grp[-1].get("reflected_at"), 0.0)
+            plan = opposite_side_plan(user_id, sym, mode, sd, tfv or None, now=last_ts or None,
+                                      account=acct if acct != "unknown" else None,
+                                      setup_label=lab or None)
+            name = f"{sym} {lab or mode}" + (f" {tfv // 60}m" if tfv >= 60 and tfv % 60 == 0 else "")
+            side_txt = "LONG" if sd > 0 else "SHORT"
+            if plan.get("reverted"):
+                status = f"flip REVERTED ({plan.get('reason')})"
+            elif plan.get("action") == "flip":
+                status = f"FLIP to {'SHORT' if sd > 0 else 'LONG'} ({plan.get('reason')})"
+            elif plan.get("action") == "trim":
+                status = f"TRIM risk ({plan.get('reason')})"
+            else:
+                status = "watching"
+            lines.append(f"• {name} {side_txt}: {len(grp)} big loss(es) · {status}")
+            note = str(grp[-1].get("opposite_note") or "").strip()
+            if note:
+                lines.append("  " + note[:160])
+        for sym in sorted({str(r.get("symbol") or "").upper() for r in acct_rows}):
+            sym_rows = [r for r in acct_rows if str(r.get("symbol") or "").upper() == sym]
+            last_ts = max(_num(r.get("closed_at") or r.get("reflected_at"), 0.0) for r in sym_rows)
+            slip = slippage_plan(user_id, sym, acct if acct != "unknown" else None,
+                                 rows=acct_rows, now=last_ts or None,
+                                 hour=_utc_hour(last_ts) if last_ts else None)
+            if slip.get("action"):
+                lines.append(f"Slippage {sym}: {slip.get('reason')}")
+            elif int(slip.get("n") or 0) > 0 and float(slip.get("avg_slip_r") or 0.0) > 0:
+                lines.append(f"Slippage {sym}: {int(slip['n'])} stop(s) in {slip.get('session')} "
+                             f"filled {float(slip['avg_slip_r']):+.2f}R worse on average")
+            risk_plan = reflection_summary(user_id, symbol=sym,
+                                           account=acct if acct != "unknown" else None).get("exit_plan") or {}
+            if int(risk_plan.get("n") or 0) >= 8:
+                lines.append(f"Risk/exit {sym}: {risk_plan.get('reason')}")
+    lines.append("Use /review XAUUSD to filter one market. /losses shows all markets.")
+    return "\n".join(lines)[:3800]
+
+
+def reflection_text(user_id: Any, account: str | None = None) -> str:
+    s = reflection_summary(user_id, account=account)
     reviewed = int(s.get("big_losses_reviewed") or 0)
     if int(s.get("n") or 0) < 3 and reviewed <= 0:
         return ""
@@ -2607,6 +3413,12 @@ def reflection_text(user_id: Any) -> str:
         if lessons:
             line += f". Latest: {lessons[-1]}"
         parts.append(line + ".")
+    if int(s.get("flips_reviewed") or 0) > 0:
+        parts.append(f"Flip check: {int(s.get('flip_wins') or 0)}/{int(s.get('flips_reviewed') or 0)} "
+                     f"flipped trades won, avg {float(s.get('flip_avg_r') or 0.0):+.2f}R.")
+    ep = s.get("exit_plan") or {}
+    if isinstance(ep, dict) and int(ep.get("n") or 0) >= 8:
+        parts.append(f"Risk/exit plan: {ep.get('reason')}.")
     return " ".join(parts)
 
 
@@ -2634,15 +3446,19 @@ def reflect_cycle(store: Any = None, fetch_fn: Callable[..., Any] | None = None,
         user = data["users"].setdefault(str(uid), {"trades": {}, "updated": 0.0})
         seen = user.setdefault("trades", {})
         pending = [t for t in trades
-                   if str(t.get("id")) not in seen and t.get("entry") and t.get("exit")
-                   and float(t.get("closed_at") or 0.0) >= now_ts - 10 * 86400]
+                   if str(t.get("id")) not in seen and t.get("entry") and t.get("exit")]
         pending.sort(key=lambda t: float(t.get("closed_at") or 0.0))
-        pending = pending[-10:]
         by_pair: dict[tuple[str, int], list[dict[str, Any]]] = {}
         for t in pending:
             tf = int(t.get("tf") or 0) or 300
             by_pair.setdefault((str(t.get("symbol") or "").upper(), tf), []).append(t)
         fetch_cache: dict[tuple[str, int], list[dict[str, float]]] = {}
+        one_min_cache: dict[str, list[dict[str, float]]] = {}
+        oldest_by_sym: dict[str, float] = {}
+        for t in pending:
+            sym_key = str(t.get("symbol") or "").upper()
+            ts = float(t.get("opened_at") or t.get("closed_at") or now_ts)
+            oldest_by_sym[sym_key] = min(oldest_by_sym.get(sym_key, ts), ts)
         for (sym, tf), rows in by_pair.items():
             key = (sym, tf)
             if key not in fetch_cache:
@@ -2651,18 +3467,28 @@ def reflect_cycle(store: Any = None, fetch_fn: Callable[..., Any] | None = None,
                 except Exception:  # noqa: BLE001
                     fetch_cache[key] = []
             bars = fetch_cache[key]
+            if sym not in one_min_cache:
+                need_bars = int(max(0.0, (now_ts - oldest_by_sym.get(sym, now_ts)) / 60.0)) + 180
+                limit_1m = max(500, min(2000, need_bars))
+                try:
+                    one_min_cache[sym] = _norm_bars((fetch_fn or _default_fetch)(sym, 60, limit_1m))
+                except Exception:  # noqa: BLE001
+                    one_min_cache[sym] = []
+            one_min = one_min_cache.get(sym) or []
             if len(bars) < 5:
                 continue
             for t in rows:
-                ref = reflect_trade(t, bars, tf, now_ts)
+                ref = reflect_trade(t, bars, tf, now_ts, opp_bars=one_min or None)
                 if ref is None:
                     continue
                 seen[str(t.get("id"))] = ref
                 out["reviewed"] += 1
                 changed = True
-        if len(seen) > 600:
-            for k in sorted(seen, key=lambda x: float((seen[x] or {}).get("closed_at") or 0.0))[:-600]:
-                seen.pop(k, None)
+        if len(seen) > REFLECT_HISTORY_LIMIT:
+            keep = sorted(seen, key=lambda x: float((seen[x] or {}).get("closed_at") or 0.0))[-REFLECT_HISTORY_LIMIT:]
+            for k in list(seen):
+                if k not in keep:
+                    seen.pop(k, None)
         user["updated"] = now_ts
     if changed:
         _save_reflect(data)

@@ -260,6 +260,8 @@ class UserTradingEngine:
         self._loss_streak_day: str = ""
         self._loss_pause_until: float = 0.0
         self._seed_signature: tuple[Any, ...] | None = None
+        self._used_close_ids: list[int] = []
+        self._slip_buffer_r: float = 0.0
     def _meta(self, symbol: str) -> tuple[float, float]:
         """Tick size/value, using the broker's own lot value when known."""
         tick_size, tick_value = _symbol_meta(symbol)
@@ -687,6 +689,12 @@ class UserTradingEngine:
             tp_dist = sl_dist * 2.0
         if tp_dist <= 0 and not trail_only:
             tp_dist = sl_dist * 2.0
+        # Slippage buffer at bad stop-fill times: widen both sides and keep R:R.
+        _buf = max(0.0, min(0.5, float(getattr(self, "_slip_buffer_r", 0.0) or 0.0)))
+        if _buf > 0:
+            sl_dist *= 1.0 + _buf
+            if tp_dist > 0:
+                tp_dist *= 1.0 + _buf
 
         if side > 0:
             sl_price = entry - sl_dist if sl_dist > 0 else None
@@ -1052,6 +1060,7 @@ class UserTradingEngine:
                 self._brain_note_close(
                     gross_pnl=est_pnl, fees=fees, reason=self._state.last_exit_reason or "broker_exit"
                 )
+            self._used_close_ids = []
             self._clear_local_position(reason=self._state.last_exit_reason, preserve_error=True)
             return 0
 
@@ -1246,9 +1255,146 @@ class UserTradingEngine:
         except Exception:  # noqa: BLE001
             return 0.0
 
+    def _account_type(self) -> str:
+        """sim | demo | live for this single-strategy engine config."""
+        broker = str(getattr(self._config, "broker", "") or "").strip().lower()
+        if broker in ("crypto_paper", "paper", "sim", "simulation"):
+            return "sim"
+        return "demo" if is_paper_config(self._config) else "live"
+
+    @staticmethod
+    def _squash_symbol(symbol: Any) -> str:
+        return re.sub(r"[^A-Z0-9]", "", str(symbol or "").upper())
+
+    @staticmethod
+    def _broker_charge_fields(row: dict[str, Any]) -> tuple[float, float]:
+        """(commission, swap) from a closed-position row; missing = 0."""
+        vals: list[float] = []
+        for keys in (("fee", "commission", "fees"),
+                     ("swap", "swapFee", "swap_fee", "rollover", "financing",
+                      "funding", "fundingFee")):
+            val = 0.0
+            for key in keys:
+                try:
+                    if row.get(key) is not None:
+                        parsed = float(row[key])
+                        if math.isfinite(parsed):
+                            val = parsed
+                            break
+                except (TypeError, ValueError):
+                    continue
+            vals.append(val)
+        return vals[0], vals[1]
+
+    def _match_close_row(self, rows: list[dict[str, Any]], *, symbol: str, side: int,
+                         qty: float, entry: float, opened_at: float, now: float,
+                         base_qty: float | None = None, partial: bool = False) -> dict[str, Any] | None:
+        want_side = "buy" if side > 0 else "sell"
+        want_sym = self._squash_symbol(symbol)
+        want_qty = float(qty or 0.0)
+        base = max(float(base_qty or want_qty or 0.0), want_qty, 1e-12)
+        allow_loose = bool(partial)
+        used = {int(x) for x in getattr(self, "_used_close_ids", []) if str(x).lstrip("-").isdigit()}
+        strict: tuple[tuple[float, float, float], dict[str, Any]] | None = None
+        loose: tuple[tuple[float, float, float], dict[str, Any]] | None = None
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("side") or "").strip().lower() != want_side:
+                continue
+            if self._squash_symbol(row.get("symbol")) != want_sym:
+                continue
+            try:
+                row_id = int(row.get("id") or 0)
+            except (TypeError, ValueError):
+                row_id = 0
+            if row_id and row_id in used:
+                continue
+            try:
+                ts = float(row.get("ts") or 0.0)
+                if ts > 1e11:
+                    ts /= 1000.0
+                row_entry = float(row.get("entry") or 0.0)
+                row_qty = float(row.get("qty") or 0.0)
+                exit_px = float(row.get("exit") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if not all(math.isfinite(v) for v in (ts, row_entry, row_qty, exit_px)):
+                continue
+            if exit_px <= 0 or row_entry <= 0 or row_qty <= 0:
+                continue
+            if ts > 0 and (ts < opened_at - 300.0 or ts > now + 300.0):
+                continue
+            entry_tol = max(abs(entry) * 0.005, 1e-9)
+            if abs(row_entry - entry) > entry_tol:
+                if not (allow_loose and abs(row_entry - entry) <= max(abs(entry) * 0.02, 1e-9)):
+                    continue
+            qty_tol = max(want_qty * 0.05, 1e-6)
+            score = (abs(ts - now), abs(row_entry - entry), abs(row_qty - want_qty))
+            if abs(row_qty - want_qty) <= qty_tol:
+                if strict is None or score < strict[0]:
+                    strict = (score, row)
+            elif allow_loose and row_qty <= base * 1.05 + 1e-9:
+                if loose is None or score < loose[0]:
+                    loose = (score, row)
+        best = strict or loose
+        return best[1] if best else None
+
+    async def _exact_close_from_broker(self, client: BrokerClient, *, symbol: str, side: int,
+                                      qty: float, entry: float, opened_at: float, now: float,
+                                      base_qty: float | None = None, partial: bool = False,
+                                      attempts: int = 4) -> dict[str, Any] | None:
+        """Match the broker closed-position row for this fill (exact PnL, fees, swap)."""
+        reader = getattr(client, "recent_closed_positions", None)
+        if not callable(reader):
+            return None
+        for attempt in range(max(1, attempts)):
+            try:
+                try:
+                    rows = await asyncio.to_thread(reader, account_id=self._config.account_id)
+                except TypeError:
+                    rows = await asyncio.to_thread(reader)
+            except Exception:  # noqa: BLE001 - keep the exit estimate as fallback
+                return None
+            matched = self._match_close_row(
+                rows if isinstance(rows, list) else [], symbol=symbol, side=side, qty=qty,
+                entry=entry, opened_at=opened_at, now=now, base_qty=base_qty, partial=partial)
+            if matched is not None:
+                try:
+                    exit_px = float(matched.get("exit") or 0.0)
+                except (TypeError, ValueError):
+                    exit_px = 0.0
+                if math.isfinite(exit_px) and exit_px > 0:
+                    gross: float | None = None
+                    try:
+                        if matched.get("pnl") is not None:
+                            parsed = float(matched["pnl"])
+                            if math.isfinite(parsed):
+                                gross = parsed
+                    except (TypeError, ValueError):
+                        gross = None
+                    if gross is None:
+                        tick_size, tick_value = self._meta(symbol)
+                        gross = (((exit_px - entry) / tick_size) * side * tick_value * qty
+                                 if tick_size > 0 else 0.0)
+                    fee_val, swap_val = self._broker_charge_fields(matched)
+                    fees = fee_val + swap_val
+                    try:
+                        row_id = int(matched.get("id") or 0)
+                    except (TypeError, ValueError):
+                        row_id = 0
+                    if row_id and row_id not in self._used_close_ids:
+                        self._used_close_ids.append(row_id)
+                    return {"exit": exit_px, "gross": float(gross), "fees": float(fees),
+                            "fee": fee_val, "swap": swap_val, "row": matched}
+            if attempt + 1 < max(1, attempts):
+                await asyncio.sleep(0.15)
+        return None
+
     def _entry_gate(self, signal: StrategySignal, side: int) -> tuple[bool, str]:
         """Brain / portfolio / fee checks. Returns (allowed, reason)."""
         strategy = self._config.strategy
+        self._slip_buffer_r = 0.0
         if self._guard is not None:
             ok, why = self._guard.allow_entry(self)
             if not ok:
@@ -1260,6 +1406,24 @@ class UserTradingEngine:
             ok, why = self._brain.entry_allowed(self._user_id, strategy.symbol, strategy.strategy_mode, hour)
             if not ok:
                 return False, why
+            try:
+                from bot import discovery
+                now_ts = time.time()
+                account = self._account_type()
+                rows = self._brain.trades(self._user_id)
+                cd = discovery.same_day_big_loss_plan(
+                    self._user_id, strategy.symbol, strategy.strategy_mode, side,
+                    int(strategy.timeframe_seconds), account=account, now=now_ts, rows=rows or None)
+                if cd.get("active"):
+                    return False, str(cd.get("reason") or "same-day cooldown after a big loss.")
+                slip = discovery.slippage_plan(
+                    self._user_id, strategy.symbol, account, now=now_ts, hour=hour, rows=rows or None)
+                if slip.get("action") == "pause":
+                    return False, f"{slip.get('reason')}; no new entry."
+                if slip.get("action") == "buffer":
+                    self._slip_buffer_r = max(0.0, min(0.5, float(slip.get("buffer_r") or 0.0)))
+            except Exception:  # noqa: BLE001 - learning checks never block trading on a bug
+                pass
             vfn = getattr(self._brain, "validation_block", None)
             if callable(vfn):
                 vblock, vwhy = vfn(
@@ -1288,20 +1452,58 @@ class UserTradingEngine:
             return False, "Could not validate learning or fee gate."
         return True, ""
 
+    def _entry_setup_label(self) -> str:
+        return str(getattr(self, "_manual_label", "") or "").strip()[:64]
+
+    def _market_context(self, signal: StrategySignal | None, symbol: str) -> dict[str, Any]:
+        """Market snapshot (trend, volatility, indicators) saved on every trade."""
+        try:
+            from bot import neural
+            price = float(self._last_price or 0.0)
+            atr = float(getattr(signal, "atr", 0.0) or 0.0) if signal is not None else 0.0
+            st = int(getattr(signal, "supertrend_direction", 0) or 0) if signal is not None else 0
+            sma = getattr(signal, "sma_value", None) if signal is not None else None
+            ema_fast = getattr(signal, "ema_fast_value", None) if signal is not None else None
+            ema_slow = getattr(signal, "ema_slow_value", None) if signal is not None else None
+            market = neural.market_tags(
+                price, atr, asset_class=_asset_class_for(symbol), supertrend_direction=st,
+                sma_value=sma, ema_fast=ema_fast, ema_slow=ema_slow,
+                spread=getattr(signal, "spread", None) if signal is not None else None,
+            )
+            if signal is not None:
+                if getattr(signal, "supertrend_line", None):
+                    market["supertrend"] = round(float(signal.supertrend_line), 8)
+                if sma:
+                    market["sma"] = round(float(sma), 8)
+                if ema_fast:
+                    market["ema_fast"] = round(float(ema_fast), 8)
+                if ema_slow:
+                    market["ema_slow"] = round(float(ema_slow), 8)
+                if getattr(signal, "target_price", None):
+                    market["signal_target"] = round(float(signal.target_price), 8)
+            return market
+        except Exception:  # noqa: BLE001 - context is best effort
+            return {"asset_class": _asset_class_for(symbol), "trend": "unknown", "volatility": "unknown"}
+
     def _brain_risk_multiplier(self, signal: StrategySignal | None = None) -> float:
         if self._brain is None:
             return 1.0
         try:
             strategy = self._config.strategy
-            mult, _why = self._brain.risk_multiplier(
+            side = int(getattr(signal, "entry_signal", 0) or 0) if signal is not None else None
+            market = self._market_context(signal, strategy.symbol)
+            mult, why = self._brain.risk_multiplier(
                 self._user_id,
                 strategy.symbol,
                 strategy.strategy_mode,
                 int(strategy.timeframe_seconds),
                 datetime.now(timezone.utc).hour,
                 quality=float(getattr(signal, "quality_score", 0.0) or 0.0) if signal is not None else None,
-                side=int(getattr(signal, "entry_signal", 0) or 0) if signal is not None else None,
+                side=side,
+                market=market, setup_label=self._entry_setup_label() or None,
+                account=self._account_type() if hasattr(self, "_account_type") else None,
             )
+            self._last_risk_why = str(why or "")[:180]
             return float(mult)
         except Exception:  # noqa: BLE001
             return 1.0
@@ -1320,41 +1522,85 @@ class UserTradingEngine:
                 float(getattr(strategy, k, 0.0) or 0.0) > 0
                 for k in ("gex_call_wall", "gex_put_wall", "gex_flip", "iv_upper", "iv_lower")
             )
+            setup_label = ""
+            if "chart button" in str(getattr(signal, "note", "") or "").lower():
+                setup_label = self._entry_setup_label()
+                self._manual_label = ""
+            account = self._account_type()
+            context: dict[str, Any] = {}
+            try:
+                if self._brain is not None:
+                    market = self._market_context(signal, strategy.symbol)
+                    planned_rr = None
+                    if self._model_tp and dist > 0:
+                        planned_rr = abs(float(self._model_tp) - entry) / dist
+                    context = self._brain.entry_context(
+                        self._user_id, strategy.symbol, strategy.strategy_mode,
+                        int(strategy.timeframe_seconds), datetime.now(timezone.utc).hour,
+                        side=side, quality=float(signal.quality_score), account=account,
+                        setup_label=setup_label, market=market, risk_mult=self._last_risk_mult,
+                        risk_why=str(getattr(self, "_last_risk_why", "") or ""), scan=False,
+                        planned_rr=planned_rr, note=getattr(signal, "note", "") or "", source="engine",
+                    )
+            except Exception:  # noqa: BLE001
+                context = {}
+            try:
+                from bot import narrative
+                narrative.attach(
+                    context, symbol=strategy.symbol, side=side, entry=entry,
+                    stop=float(sl_price or 0.0),
+                    target=float(self._model_tp) if self._model_tp else None,
+                    qty=qty, account=account, risk_pct=float(self._state.last_risk_percent or 0.0),
+                    source="engine", note=getattr(signal, "note", "") or "")
+            except Exception:  # noqa: BLE001
+                pass
             self._open_trade = {
                 "opened_at": time.time(), "symbol": strategy.symbol, "broker": self._config.broker,
                 "is_paper": is_paper_config(self._config), "mode": strategy.strategy_mode,
                 "tf": int(strategy.timeframe_seconds), "side": side, "qty": qty, "entry": entry,
-                "risk_money": risk_money, "quality": float(signal.quality_score),
+                "base_qty": qty, "risk_money": risk_money, "quality": float(signal.quality_score),
                 "risk_mult": self._last_risk_mult, "levels_set": levels_set,
                 "allout": self._allout, "note": getattr(signal, "note", "") or "",
+                "executed": account != "sim", "account": account,
+                "setup_label": setup_label, "flip_from_side": 0,
+                "stop_price": float(sl_price or 0.0), "context": context,
             }
+            self._used_close_ids = []
         except Exception:  # noqa: BLE001
             self._open_trade = None
 
-    def _brain_note_close(self, *, gross_pnl: float, fees: float, reason: str) -> None:
+    def _brain_note_close(self, *, gross_pnl: float, fees: float, reason: str,
+                          exit_price: float | None = None) -> None:
         ctx, self._open_trade = self._open_trade, None
         if ctx is None:
             return
         net = float(gross_pnl or 0.0) - float(fees or 0.0)
+        exit_px = float(exit_price or self._last_price or 0.0)
         try:
             self._record_trade_result(net)
         except Exception:  # noqa: BLE001 - risk math must never break a close
             pass
         try:      # win/loss card with the PnL on an anime picture (never blocks trading)
             from bot.result_cards import spawn_result_card
+            try:
+                from bot import narrative
+                story = narrative.why_of(ctx.get("context") or {}, str(ctx.get("note") or ""))
+            except Exception:  # noqa: BLE001
+                story = ""
             spawn_result_card(chat_id=self._user_id, net=net, risk_money=ctx.get("risk_money") or 0.0,
                               symbol=str(ctx.get("symbol") or ""), side=int(ctx.get("side") or 0),
                               tf=int(ctx.get("tf") or 0), setup=str(ctx.get("mode") or ""),
-                              account_mode="PAPER" if ctx.get("is_paper") else "",
-                              exit_reason=reason, entry=ctx.get("entry"),
-                              exit=self._last_price)
+                              account_mode=("PAPER" if ctx.get("account") == "sim"
+                                            else str(ctx.get("account") or "").upper()),
+                              exit_reason=reason, entry=ctx.get("entry"), exit=exit_px,
+                              lesson=(f"Why: {story}" if story else ""))
         except Exception:  # noqa: BLE001
             pass
         if self._brain is None:
             return
         try:
             self._brain.record_trade(
-                user_id=self._user_id, closed_at=time.time(), exit=float(self._last_price or 0.0),
+                user_id=self._user_id, closed_at=time.time(), exit=exit_px,
                 gross=gross_pnl, fees=fees, net=net, exit_reason=reason, **ctx,
             )
         except Exception:  # noqa: BLE001
@@ -1422,10 +1668,24 @@ class UserTradingEngine:
             self._state.last_error = f"Exit submitted but {strategy.symbol} is still open at the broker."
             return False
 
-        fees = self._round_trip_fees(self._state.entry_price, qty)
+        ctx = self._open_trade or {}
+        opened_at = float(ctx.get("opened_at") or self._state.entry_timestamp or 0.0)
+        base_qty = float(ctx.get("base_qty") or ctx.get("qty") or qty)
+        entry_price = float(self._state.entry_price)
+        exact = await self._exact_close_from_broker(
+            client, symbol=strategy.symbol, side=side, qty=qty, entry=entry_price,
+            opened_at=opened_at, now=time.time(), base_qty=base_qty, partial=qty < base_qty * 0.999)
+        exit_px = self._last_price
+        if exact is not None:
+            pnl = float(exact["gross"])
+            fees = float(exact["fees"])
+            exit_px = float(exact["exit"])
+        else:
+            fees = self._round_trip_fees(self._state.entry_price, qty)
         self._state.daily_realized_pnl += pnl - fees
         self._state.daily_fees += fees
-        self._brain_note_close(gross_pnl=pnl, fees=fees, reason=reason)
+        self._brain_note_close(gross_pnl=pnl, fees=fees, reason=reason, exit_price=exit_px)
+        self._used_close_ids = []
         self._clear_local_position(reason=reason)
         self._just_exited = True
         return True
@@ -1663,10 +1923,28 @@ class UserTradingEngine:
                 "opened_at": now, "symbol": strategy.symbol, "broker": self._config.broker,
                 "is_paper": is_paper_config(self._config), "mode": "adopted",
                 "tf": int(strategy.timeframe_seconds), "side": side, "qty": qty, "entry": entry,
+                "base_qty": qty,
                 "risk_money": entry * risk_pct / 100.0 if entry > 0 else 0.0,
                 "quality": 0.0, "risk_mult": 1.0, "levels_set": False,
                 "allout": self._allout, "note": "adopted open position",
+                "executed": self._account_type() != "sim", "account": self._account_type(),
+                "setup_label": "", "flip_from_side": 0, "stop_price": 0.0,
+                "context": {},
             }
+            try:
+                if self._brain is not None:
+                    self._open_trade["context"] = self._brain.entry_context(
+                        self._user_id, strategy.symbol, "adopted", int(strategy.timeframe_seconds),
+                        datetime.now(timezone.utc).hour, side=side, quality=0.0,
+                        account=self._account_type(), setup_label="",
+                        market={"asset_class": _asset_class_for(strategy.symbol), "price": entry,
+                                "trend": "unknown", "volatility": "unknown", "session": "adopted"},
+                        risk_mult=1.0, risk_why="adopted open position", scan=False,
+                        note="adopted open position", source="adopted", now=now,
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+            self._used_close_ids = []
         except Exception:  # noqa: BLE001 - bookkeeping must never stop adoption
             self._open_trade = None
         self._state.last_error = ""
@@ -1750,15 +2028,51 @@ class UserTradingEngine:
                 reported = 0.0
             if reported > 0:
                 new_qty = reported
+        ctx = dict(self._open_trade or {})
+        opened_at = float(ctx.get("opened_at") or self._state.entry_timestamp or 0.0)
+        base_qty = float(ctx.get("base_qty") or total or qty)
+        now = time.time()
+        exact = await self._exact_close_from_broker(
+            client, symbol=symbol, side=side, qty=qty, entry=entry_price,
+            opened_at=opened_at, now=now, base_qty=base_qty, partial=False)
         tick_size, tick_value = self._meta(symbol)
-        gross = 0.0
-        if tick_size > 0:
-            ticks = ((float(self._last_price) - entry_price) / tick_size) * side
-            gross = float(ticks * tick_value * qty)
-        fees = self._round_trip_fees(entry_price, qty)
+        exit_px = self._last_price
+        if exact is not None:
+            gross = float(exact["gross"])
+            fees = float(exact["fees"])
+            exit_px = float(exact["exit"])
+        else:
+            gross = 0.0
+            if tick_size > 0:
+                ticks = ((float(self._last_price) - entry_price) / tick_size) * side
+                gross = float(ticks * tick_value * qty)
+            fees = self._round_trip_fees(entry_price, qty)
         self._state.daily_realized_pnl += gross - fees
         self._state.daily_fees += fees
+        if ctx and self._brain is not None:
+            try:
+                strategy = self._config.strategy
+                share = qty / max(base_qty, 1e-12)
+                self._brain.record_trade(
+                    user_id=self._user_id, opened_at=opened_at, closed_at=now,
+                    symbol=symbol, broker=ctx.get("broker") or self._config.broker,
+                    is_paper=ctx.get("is_paper"), mode=ctx.get("mode") or strategy.strategy_mode,
+                    tf=int(ctx.get("tf") or strategy.timeframe_seconds or 0), side=side,
+                    qty=qty, entry=entry_price, exit=exit_px, gross=gross, fees=fees,
+                    net=gross - fees, risk_money=float(ctx.get("risk_money") or 0.0) * share,
+                    exit_reason="partial_target", quality=ctx.get("quality") or 0.0,
+                    risk_mult=ctx.get("risk_mult") or 1.0, note=ctx.get("note") or "",
+                    levels_set=ctx.get("levels_set"), allout=ctx.get("allout"),
+                    executed=ctx.get("executed"), setup_label=ctx.get("setup_label") or "",
+                    flip_from_side=ctx.get("flip_from_side") or 0,
+                    stop_price=ctx.get("stop_price") or 0.0,
+                    context=ctx.get("context") or {},
+                )
+            except Exception:  # noqa: BLE001 - partial is banked; study can catch up later
+                pass
         if new_qty <= 0:
+            self._open_trade = None
+            self._used_close_ids = []
             self._clear_local_position(reason="partial_exit")
             self._just_exited = True
             return
@@ -1820,6 +2134,59 @@ class UserTradingEngine:
             trail_pts = entry_price * 0.008
             trail_act_pts = entry_price * 0.004
             trail_lock_pts = entry_price * 0.002
+
+        # --- Learned exit/risk plan: widen winners, protect giveback, tighten trail ---
+        try:
+            from bot import discovery
+            _ctx_open = self._open_trade if isinstance(self._open_trade, dict) else {}
+            _ctx_data = _ctx_open.get("context") if isinstance(_ctx_open.get("context"), dict) else {}
+            _setup_label = str((_ctx_data.get("strategy") or {}).get("setup_label") or
+                               _ctx_open.get("setup_label") or "")
+            _plan = discovery.exit_plan(
+                self._user_id, symbol, strategy.strategy_mode, int(strategy.timeframe_seconds),
+                account=self._account_type(), setup_label=_setup_label or None,
+                hour=datetime.now(timezone.utc).hour,
+            )
+            if int(_plan.get("n") or 0) >= 8:
+                _stop_ref = float(self._model_sl or (entry_price - side * sl_pts if sl_pts > 0 else 0.0))
+                _adj = discovery.apply_exit_plan(
+                    _plan, side=side, entry=entry_price, stop=_stop_ref, target=None,
+                    trail=trail_pts, activate=trail_act_pts, lock=trail_lock_pts,
+                )
+                trail_pts = float(_adj.get("trail") or 0.0)
+                trail_act_pts = float(_adj.get("activate") or 0.0)
+                trail_lock_pts = float(_adj.get("lock") or 0.0)
+                _tscale = float(_adj.get("target_scale") or 1.0)
+                if _tscale > 1.0 and self._account_type() == "sim" and not _ctx_open.get("plan_target_applied"):
+                    if side > 0:
+                        if tp_pts > 0:
+                            tp_pts *= _tscale
+                        if self._model_tp and self._model_tp > entry_price:
+                            self._model_tp = entry_price + (float(self._model_tp) - entry_price) * _tscale
+                    else:
+                        if tp_pts > 0:
+                            tp_pts *= _tscale
+                        if self._model_tp and 0 < self._model_tp < entry_price:
+                            self._model_tp = entry_price - (entry_price - float(self._model_tp)) * _tscale
+                    if _ctx_open:
+                        _ctx_open["plan_target_applied"] = True
+                if _ctx_data:
+                    _ctx_data["plan"] = {
+                        k: _plan.get(k) for k in ("n", "target_scale", "protect", "trail_scale",
+                                                  "risk_scale", "risk_action", "reason", "scope")
+                    }
+                    try:
+                        from bot import narrative
+                        narrative.attach(
+                            _ctx_data, symbol=symbol, side=side, entry=entry_price,
+                            stop=_stop_ref, target=self._model_tp, qty=self._state.position_qty,
+                            account=self._account_type(),
+                            risk_pct=float(self._state.last_risk_percent or 0.0),
+                            source=str(_ctx_data.get("source") or "engine"))
+                    except Exception:  # noqa: BLE001
+                        pass
+        except Exception:  # noqa: BLE001 - learning must never block position management
+            pass
 
         # --- Activation-based ratcheting trailing stop ---
         trail_push_attempted = False
@@ -1989,12 +2356,12 @@ class EngineManager:
         return None
 
     def request_entry(self, user_id: int, symbol: str, side: int, risk: float = 0.0, rr: float = 2.0,
-                      tf: int = 0) -> str:
+                      tf: int = 0, label: str = "") -> str:
         """Queue a one-off entry for the running engine. Returns why not, or "" if queued."""
         from bot.specialists import yahoo_symbol
         scanner = self.allout_scanner(user_id)
         if scanner is not None:      # AllOut: map the symbol (MGC -> XAUUSD ...) and take it on its own markets
-            return scanner.request_chart_entry(symbol, side, risk, rr, tf=tf)
+            return scanner.request_chart_entry(symbol, side, risk, rr, label=label, tf=tf)
         active = self._engines.get(user_id)
         if not active or active[1].done() or not isinstance(active[0], UserTradingEngine):
             return "Start the engine with /run (or AllOut) first."
@@ -2005,6 +2372,7 @@ class EngineManager:
         if engine._state.position_side != 0 or getattr(engine, "_manual", None):
             return "A position or request is already open."
         engine._manual = (1 if side > 0 else -1, time.time() + 30)
+        engine._manual_label = str(label or "")[:64]
         return ""
 
     def __init__(self, store: UserConfigStore) -> None:

@@ -250,6 +250,7 @@ def _prepare_order(rec: dict[str, Any]) -> dict[str, Any] | None:
         pos_raw = rec.get('position_id', rec.get('position'))
     oid = _number(rec, 'id', 'orderId', 'fillId')
     fee = _number(rec, 'commission', 'fee', 'fees', 'orderCommission', 'brokerCommission', 'commissionAmount')
+    swap = _number(rec, 'swap', 'swapFee', 'swap_fee', 'rollover', 'financing', 'funding', 'fundingFee')
     return {
         'id': int(oid) if oid is not None else 0,
         'iid': str(iid) if iid is not None else '',
@@ -259,6 +260,7 @@ def _prepare_order(rec: dict[str, Any]) -> dict[str, Any] | None:
         'ts': ts_i,
         'pos': str(pos_raw) if pos_raw is not None and str(pos_raw) != '' else '',
         'fee': fee,
+        'swap': swap,
     }
 
 
@@ -336,6 +338,7 @@ def _rows_from_orders(client: Any, records: list[dict[str, Any]],
     prepped = [p for p in (_prepare_order(r) for r in records) if p]
     prepped.sort(key=lambda p: (p['ts'], p['id']))
     fee_seen = any(p.get('fee') is not None for p in prepped)
+    swap_seen = any(p.get('swap') is not None for p in prepped)
 
     groups: dict[str, list[dict[str, Any]]] = {}
     loose: dict[str, list[dict[str, Any]]] = {}
@@ -370,10 +373,12 @@ def _rows_from_orders(client: Any, records: list[dict[str, Any]],
         open_qty = Decimal(0)
         avg = Decimal(0)
         open_fee = Decimal(0)
+        open_swap = Decimal(0)
         for o in items:
             if pos_side == 0:
                 pos_side, open_qty, avg = o['side'], o['qty'], o['price']
                 open_fee = o.get('fee') or Decimal(0)
+                open_swap = o.get('swap') or Decimal(0)
                 continue
             if o['side'] == pos_side:
                 new_qty = open_qty + o['qty']
@@ -381,6 +386,8 @@ def _rows_from_orders(client: Any, records: list[dict[str, Any]],
                 open_qty = new_qty
                 if o.get('fee') is not None:
                     open_fee += o['fee']
+                if o.get('swap') is not None:
+                    open_swap += o['swap']
                 continue
             if open_qty <= 0:
                 continue
@@ -395,7 +402,12 @@ def _rows_from_orders(client: Any, records: list[dict[str, Any]],
             row_fee: Decimal | None = None
             if fee_seen:
                 row_fee = open_share + (o.get('fee') or Decimal(0))
+            open_swap_share = open_swap * close_q / open_qty if open_qty > 0 else Decimal(0)
+            row_swap: Decimal | None = None
+            if swap_seen:
+                row_swap = open_swap_share + (o.get('swap') or Decimal(0))
             rows.append({
+                'id': int(o.get('id') or 0),
                 'symbol': name,
                 'side': 'buy' if pos_side > 0 else 'sell',
                 'qty': close_q,
@@ -406,11 +418,13 @@ def _rows_from_orders(client: Any, records: list[dict[str, Any]],
                 'quote': quote,
                 'ts': o['ts'],
                 'fee': row_fee,
+                'swap': row_swap,
             })
             open_qty -= close_q
             open_fee -= open_share
+            open_swap -= open_swap_share
             if open_qty <= 0:
-                pos_side, open_qty, avg, open_fee = 0, Decimal(0), Decimal(0), Decimal(0)
+                pos_side, open_qty, avg, open_fee, open_swap = 0, Decimal(0), Decimal(0), Decimal(0), Decimal(0)
     return rows
 
 
@@ -524,12 +538,15 @@ def closed_range_summary(rows: list[dict[str, Any]], start_ms: int, end_ms: int 
     unpriced = sum(1 for r in picked if r.get('pnl') is None)
     fee_rows = [r for r in picked if r.get('fee') is not None]
     fee = _cents(sum((r['fee'] for r in fee_rows), Decimal('0.00'))) if picked and len(fee_rows) == len(picked) else None
+    swap_rows = [r for r in picked if r.get('swap') is not None]
+    swap = _cents(sum((r['swap'] for r in swap_rows), Decimal('0.00'))) if swap_rows else Decimal('0.00')
     return {
         'count': len(picked),
         'gross': _cents(gross),
         'lots': lots,
         'unpriced': unpriced,
         'fee': fee,
+        'swap': swap,
         'rows': picked,
     }
 
@@ -870,6 +887,99 @@ def _symbol_groups(rows: list[dict[str, Any]], limit: int = 8) -> list[dict[str,
     return out[:limit]
 
 
+def _point_ts(value: Any) -> float:
+    """Normalize a broker or Brain timestamp to Unix seconds."""
+    try:
+        raw = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if raw > 1e11:  # TradeLocker timestamps are milliseconds
+        raw /= 1000.0
+    return raw if raw > 0 else 0.0
+
+
+def equity_curve_points(rows: list[dict[str, Any]], *, balance: Any = None,
+                        equity: Any = None, now: Any = None) -> list[dict[str, Any]]:
+    """Time-based account equity and profit points from closed-position rows.
+
+    Profit is the cumulative net P&L (gross P&L less commission and swap when
+    the row carries them). Equity adds that profit to the starting balance,
+    derived from the current balance, and ends at the live account equity.
+    """
+    ordered = sorted((r for r in (rows or []) if isinstance(r, dict) and r.get('pnl') is not None),
+                     key=lambda r: int(r.get('ts') or 0))
+    if not ordered:
+        return []
+    nets: list[float] = []
+    for r in ordered:
+        pnl = float(r.get('pnl') or 0.0)
+        fee = float(r.get('fee')) if r.get('fee') is not None else 0.0
+        swap = float(r.get('swap')) if r.get('swap') is not None else 0.0
+        nets.append(pnl - fee - swap)
+    base_equity: float | None = None
+    if balance is not None:
+        try:
+            base_equity = float(balance) - sum(nets)
+        except (TypeError, ValueError):
+            base_equity = None
+    points: list[dict[str, Any]] = []
+    run = 0.0
+    for row, net in zip(ordered, nets):
+        t = _point_ts(row.get('ts'))
+        if not t:
+            t = points[-1]['t'] if points else 0.0
+        run += net
+        eq = (base_equity + run) if base_equity is not None else run
+        fee = float(row.get('fee')) if row.get('fee') is not None else 0.0
+        swap = float(row.get('swap')) if row.get('swap') is not None else 0.0
+        points.append({
+            'ts': int(t), 't': t,
+            'equity': round(eq, 2), 'profit': round(run, 2),
+            'value': round(run, 2), 'pnl': round(net, 2),
+            'gross': round(float(row.get('pnl') or 0.0), 2),
+            'fees': round(fee + swap, 2),
+            'symbol': str(row.get('symbol') or ''), 'label': '',
+        })
+    # End at the live equity (balance + open P&L) so the curve reaches today.
+    if balance is not None or equity is not None:
+        try:
+            cur_raw = float(now if now is not None else time.time())
+        except (TypeError, ValueError):
+            cur_raw = time.time()
+        cur_t = _point_ts(cur_raw)
+        last_t = points[-1]['t']
+        if cur_t <= last_t:
+            cur_t = last_t + 1.0
+        if equity is not None:
+            cur_eq = float(equity)
+        elif balance is not None:
+            cur_eq = (base_equity + run) if base_equity is not None else run
+        else:
+            cur_eq = points[-1]['equity']
+        points.append({
+            'ts': int(cur_t), 't': cur_t,
+            'equity': round(cur_eq, 2), 'profit': round(run, 2),
+            'value': round(run, 2), 'pnl': 0.0, 'gross': 0.0, 'fees': 0.0,
+            'symbol': '', 'label': '', 'current': True,
+        })
+    for p in points:
+        try:
+            p['label'] = datetime.fromtimestamp(float(p['t']), timezone.utc).strftime('%m-%d %H:%M')
+        except (TypeError, ValueError, OSError, OverflowError):
+            p['label'] = ''
+    return points
+
+
+def profit_curve_points(points: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Profit-only view of equity points, with timestamp values for the chart."""
+    out: list[dict[str, Any]] = []
+    for p in points or []:
+        profit = float(p.get('profit') or 0.0)
+        out.append({'ts': p.get('ts'), 't': p.get('t'), 'profit': profit, 'value': profit,
+                    'label': p.get('label') or '', 'current': bool(p.get('current'))})
+    return out
+
+
 def _snapshot_from_read(config: UserConfig, account: str, rows: list[dict[str, Any]],
                         state: dict[str, Any], info: dict[str, Any], zone: Any = None) -> dict[str, Any]:
     """Build one broker-app snapshot from data returned by `_read`."""
@@ -902,6 +1012,12 @@ def _snapshot_from_read(config: UserConfig, account: str, rows: list[dict[str, A
         'unpriced': int(summary['unpriced']),
         'orders_error': orders_error,
         'fetched': time.time(),
+        'equity_points': [],
+        'profit_points': [],
+        'equity_timeline': [],
+        'profit_timeline': [],
+        'equity_curve_points': [],
+        'profit_curve': [],
     }
     if orders_error:
         snap.update({
@@ -934,6 +1050,9 @@ def _snapshot_from_read(config: UserConfig, account: str, rows: list[dict[str, A
             if r.get('pnl') is not None:
                 run += r['pnl']
             curve.append(float(_cents(run)))
+        eq_points = equity_curve_points(ordered, balance=balance, equity=equity,
+                                        now=snap['fetched'])
+        p_points = profit_curve_points(eq_points)
         snap.update({
             'today_count': int(summary['count']),
             'today_wins': len(win_rows),
@@ -957,6 +1076,12 @@ def _snapshot_from_read(config: UserConfig, account: str, rows: list[dict[str, A
             'month_gross': float(month['gross']),
             'month_count': int(month['count']),
             'equity_curve': curve[-160:],
+            'equity_points': eq_points,
+            'profit_points': p_points,
+            'equity_timeline': eq_points,
+            'profit_timeline': p_points,
+            'equity_curve_points': eq_points,
+            'profit_curve': p_points,
         })
     return snap
 

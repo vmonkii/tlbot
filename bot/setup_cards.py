@@ -133,9 +133,10 @@ def build_caption(*, symbol: str, side: int, tf: Any, setup_mode: str, entry: An
         if "rate limit" in low or "cloudflare" in low or "paused ~" in low:
             text = "broker rate limit - AllOut retries automatically"
         else:
-            text = text.split(". ")[0][:120]
+            text = text[:260]
     if text:
-        lines.append(("Why: " if not caught else "Note: ") + text)
+        prefix = "Note: " if (caught and text == "broker rate limit - AllOut retries automatically") else "Why: "
+        lines.append(prefix + text)
     badge = str(account_mode or "").strip().upper()
     if badge:
         lines.append(f"AllOut · {'SIM' if badge == 'SIMULATION' else badge}")
