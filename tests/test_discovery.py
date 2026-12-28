@@ -478,3 +478,66 @@ def test_smc_and_ict_models_are_in_library_and_detect():
     outside = [{**b, "t": b["t"] + 6 * 3600} for b in po3]
     assert discovery.template_signal("ict_power_of_three", params, outside, 39,
                                      discovery.indicators(outside)) is None
+
+
+def test_big_loss_opposite_side_review_and_capitalize_plan(tmp_path, monkeypatch):
+    _env(tmp_path, monkeypatch)
+    from bot import discovery
+    from bot.brain import Brain
+
+    t0 = 1_700_000_000.0
+    bars: list[dict[str, float]] = []
+    for i in range(31):
+        px = 100.0 + max(0, i - 10) * 0.6
+        hi = px + 0.15
+        lo = px - 0.15
+        if i == 13:
+            hi = 103.3
+        bars.append({"t": t0 + i * 300.0, "o": px, "h": hi, "l": lo, "c": px})
+    # A short from 100 with a 2-point stop exits at 102 for -1R. Price then
+    # rallies through 103, so the opposite LONG would have hit +1.5R first.
+    trade = {"id": 21, "symbol": "TREND", "mode": "alpha", "tf": 300, "side": -1,
+             "entry": 100.0, "exit": 102.0, "opened_at": bars[10]["t"],
+             "closed_at": bars[12]["t"], "qty": 1.0, "risk_money": 10.0,
+             "net": -10.0, "r": -1.0, "win": False, "exit_reason": "stop"}
+    ref = discovery.reflect_trade(trade, bars, 300, t0 + 9000)
+    assert ref is not None and ref["big_loss"] is True
+    assert ref["opposite_side"] == "LONG"
+    assert ref["opposite_target_hit"] is True and ref["opposite_r"] == pytest.approx(1.5)
+    assert ref["opposite_mfe_r"] >= 1.5 and ref["opposite_hit_1r"] is True
+    assert ref["opposite_note"].startswith("Opposite LONG")
+
+    now = time.time()
+    data = {"schema": 1, "users": {"7": {"trades": {"21": ref}, "updated": now}}}
+    discovery._write_json(discovery.reflection_path(), data)
+    summ = discovery.reflection_summary(7)
+    assert summ["big_losses_reviewed"] == 1 and summ["opposite_hits"] == 1
+    assert summ["opposite_avg_r"] == pytest.approx(1.5)
+    assert summ["opposite_lessons"] and "Opposite LONG" in summ["opposite_lessons"][-1]
+    text = discovery.reflection_text(7)
+    assert "Big-loss opposite-side study:" in text and "1/1" in text
+
+    # Two matching losses with the other side winning: trim risk, then flip
+    # once four big losses keep reversing on that same setup side.
+    base = {"symbol": "TREND", "mode": "alpha", "tf": 300, "side": -1,
+            "r": -1.0, "win": False, "big_loss": True, "opposite_side": "LONG",
+            "opposite_r": 1.5, "opposite_mfe_r": 1.8, "opposite_target_hit": True,
+            "opposite_note": "Opposite LONG would hit +1.5R."}
+    rows = {}
+    for k in range(2):
+        rows[str(100 + k)] = {**base, "trade_id": 100 + k, "closed_at": now - 600 - k * 300,
+                              "reflected_at": now}
+    discovery._write_json(discovery.reflection_path(), {"schema": 1, "users": {"7": {"trades": rows, "updated": now}}})
+    plan = discovery.opposite_side_plan(7, "TREND", "alpha", -1, 300)
+    assert plan["action"] == "trim" and plan["n"] == 2 and plan["hits"] == 2
+    assert discovery.opposite_side_plan(7, "TREND", "alpha", 1, 300)["action"] == ""
+    brain = Brain(tmp_path / "trim.db")
+    _score, mult, why = brain.paper_rank(7, "TREND", "alpha", 300, 12, True, side=-1)
+    assert "opposite side won 2/2 big losses: risk cut" in why and mult < 0.5
+    for k in range(2, 4):
+        rows[str(100 + k)] = {**base, "trade_id": 100 + k, "closed_at": now - 600 - k * 300,
+                              "reflected_at": now}
+    discovery._write_json(discovery.reflection_path(), {"schema": 1, "users": {"7": {"trades": rows, "updated": now}}})
+    plan = discovery.opposite_side_plan(7, "TREND", "alpha", -1, 300)
+    assert plan["action"] == "flip" and plan["flip"] is True and plan["side"] == 1
+    assert plan["n"] == 4 and plan["hits"] == 4

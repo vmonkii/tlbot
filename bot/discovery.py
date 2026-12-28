@@ -2231,6 +2231,121 @@ def _atr_at(bars: list[dict[str, float]], ind: dict[str, list[float | None]], i:
     return 0.0
 
 
+OPPOSITE_TARGET_R = 1.5
+BIG_LOSS_R = -0.75
+
+
+def _opposite_side_measure(trade: dict[str, Any], bars: list[dict[str, float]], entry_i: int,
+                           exit_i: int, side: int, entry: float, exit_px: float,
+                           win: bool, r: float, risk_unit: float) -> dict[str, Any]:
+    """What the other side would have done from the same entry after a loss."""
+    out: dict[str, Any] = {
+        "big_loss": False, "opposite_side": "", "opposite_r": None,
+        "opposite_mfe_r": 0.0, "opposite_hit_1r": False,
+        "opposite_target_hit": False, "opposite_stop_hit": False,
+        "opposite_bars_to_target": 0, "opposite_stop_px": 0.0,
+        "opposite_target_px": 0.0, "opposite_note": "",
+    }
+    if win or side not in (1, -1):
+        return out
+    loss_r = float(r or 0.0)
+    if not loss_r:
+        try:
+            rm = float(trade.get("risk_money") or 0.0)
+            if rm > 0:
+                loss_r = float(trade.get("net") or 0.0) / rm
+        except (TypeError, ValueError):
+            loss_r = 0.0
+    big_loss = loss_r <= BIG_LOSS_R
+    opp_side = -side
+    opp_name = "LONG" if opp_side > 0 else "SHORT"
+    risk_px = 0.0
+    try:
+        rm = float(trade.get("risk_money") or 0.0)
+        net_v = float(trade.get("net") or 0.0)
+        move = abs(exit_px - entry)
+        if rm > 0 and move > 0 and net_v < 0:
+            risk_px = rm * move / abs(net_v)
+    except (TypeError, ValueError):
+        risk_px = 0.0
+    if not (math.isfinite(risk_px) and risk_px > 0):
+        try:
+            move = abs(exit_px - entry)
+            risk_px = move / abs(loss_r) if abs(loss_r) >= 0.05 and move > 0 else 0.0
+        except (TypeError, ValueError):
+            risk_px = 0.0
+    if not (math.isfinite(risk_px) and risk_px > 0):
+        risk_px = max(float(risk_unit or 0.0), entry * 0.002, 1e-9)
+    stop_px = entry - opp_side * risk_px
+    target_px = entry + opp_side * OPPOSITE_TARGET_R * risk_px
+    scan = bars[entry_i + 1:min(len(bars), max(exit_i + 13, entry_i + 25))]
+    mfe = 0.0
+    hit_1r = False
+    hit_target = False
+    stopped = False
+    bars_to = 0
+    final_move_r = 0.0
+    for k, b in enumerate(scan):
+        try:
+            hi, lo, cl = float(b["h"]), float(b["l"]), float(b["c"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if opp_side > 0:
+            if lo <= stop_px:
+                stopped = True
+                break
+            mfe = max(mfe, (hi - entry) / risk_px)
+            if mfe >= 1.0:
+                hit_1r = True
+            if hi >= target_px:
+                hit_target = True
+                bars_to = k + 1
+                break
+            final_move_r = (cl - entry) / risk_px
+        else:
+            if hi >= stop_px:
+                stopped = True
+                break
+            mfe = max(mfe, (entry - lo) / risk_px)
+            if mfe >= 1.0:
+                hit_1r = True
+            if lo <= target_px:
+                hit_target = True
+                bars_to = k + 1
+                break
+            final_move_r = (entry - cl) / risk_px
+    if hit_target:
+        opp_r = OPPOSITE_TARGET_R
+    elif stopped:
+        opp_r = -1.0
+    elif scan:
+        opp_r = max(-1.0, min(OPPOSITE_TARGET_R, final_move_r))
+    else:
+        opp_r = 0.0
+    if not scan:
+        note = f"Opposite {opp_name} not measured yet: no bars after entry."
+    elif hit_target:
+        note = (f"Opposite {opp_name} from {entry:.6g} would hit +{OPPOSITE_TARGET_R:g}R at {target_px:.6g} "
+                f"in {bars_to} bar(s), before its stop at {stop_px:.6g}.")
+    elif stopped:
+        if hit_1r:
+            note = (f"Opposite {opp_name} reached +{mfe:.2f}R but stopped at {stop_px:.6g} "
+                    f"before +{OPPOSITE_TARGET_R:g}R.")
+        else:
+            note = f"Opposite {opp_name} would have stopped at {stop_px:.6g} first."
+    else:
+        note = (f"Opposite {opp_name} reached +{max(0.0, mfe):.2f}R in the review window; "
+                f"+{OPPOSITE_TARGET_R:g}R not hit yet.")
+    out.update({
+        "big_loss": big_loss, "opposite_side": opp_name, "opposite_r": round(opp_r, 3),
+        "opposite_mfe_r": round(max(0.0, mfe), 3), "opposite_hit_1r": hit_1r,
+        "opposite_target_hit": hit_target, "opposite_stop_hit": stopped,
+        "opposite_bars_to_target": bars_to, "opposite_stop_px": round(stop_px, 8),
+        "opposite_target_px": round(target_px, 8), "opposite_note": note,
+    })
+    return out
+
+
 def reflect_trade(trade: dict[str, Any], bars: list[dict[str, float]], tf: int, now: float) -> dict[str, Any] | None:
     """Measure one closed trade against the bars around it. Never raises."""
     try:
@@ -2289,7 +2404,10 @@ def reflect_trade(trade: dict[str, Any], bars: list[dict[str, float]], tf: int, 
                 left_r = max(0.0, (exit_px - worst_after) / risk_unit)
         r = float(trade.get("r") or 0.0)
         win = bool(trade.get("net", 0.0) > 0 or r > 0)
+        opp = _opposite_side_measure(trade, bars, entry_i, exit_i, side, entry, exit_px,
+                                     win, r, risk_unit)
         return {
+            **opp,
             "trade_id": trade.get("id"), "symbol": trade.get("symbol"),
             "mode": trade.get("mode"), "tf": int(trade.get("tf") or tf or 300),
             "side": side, "entry": entry, "exit": exit_px,
@@ -2328,7 +2446,10 @@ def reflection_summary(user_id: Any, symbol: str | None = None, mode: str | None
         return {"n": 0, "wins": 0, "target_scale": 1.0, "limit_fill_share": 0.0,
                 "avg_left_r": 0.0, "avg_left_wins_r": 0.0, "continued_share": 0.0,
                 "avg_pullback_atr": 0.0, "avg_mfe_r": 0.0, "avg_mae_r": 0.0,
-                "avg_giveback_r": 0.0, "limit_atr_better": 0.0, "advice": ""}
+                "avg_giveback_r": 0.0, "limit_atr_better": 0.0, "advice": "",
+                "big_losses": 0, "big_losses_reviewed": 0, "opposite_hits": 0,
+                "opposite_rate": 0.0, "opposite_avg_r": 0.0,
+                "opposite_avg_mfe_r": 0.0, "opposite_lessons": []}
     wins = [r for r in rows if r.get("win")]
     n = len(rows)
     nw = len(wins)
@@ -2344,6 +2465,15 @@ def reflection_summary(user_id: Any, symbol: str | None = None, mode: str | None
     mae = _mean(float(r.get("mae_r") or 0.0) for r in rows)
     giveback = _mean(float(r.get("inside_giveback_r") or 0.0) for r in wins)
     chase = _mean(float(r.get("entry_chase_atr") or 0.0) for r in rows)
+    big_rows = [r for r in rows
+                if r.get("big_loss") or ((not r.get("win")) and float(r.get("r") or 0.0) <= BIG_LOSS_R)]
+    opp_rows = [r for r in big_rows if r.get("opposite_side") and r.get("opposite_r") is not None]
+    opp_hits = sum(1 for r in opp_rows if r.get("opposite_target_hit"))
+    opp_rate = (opp_hits / len(opp_rows)) if opp_rows else 0.0
+    opp_avg_r = _mean(float(r.get("opposite_r") or 0.0) for r in opp_rows)
+    opp_avg_mfe = _mean(float(r.get("opposite_mfe_r") or 0.0) for r in opp_rows)
+    opp_lessons = [str(r.get("opposite_note") or "") for r in opp_rows
+                   if str(r.get("opposite_note") or "").strip()][-3:]
     scale = 1.0
     if nw >= 5 and continued >= 0.60 and left_wins >= 0.25:
         scale = 1.15
@@ -2366,6 +2496,10 @@ def reflection_summary(user_id: Any, symbol: str | None = None, mode: str | None
         "avg_mfe_r": round(mfe, 3), "avg_mae_r": round(mae, 3),
         "avg_giveback_r": round(giveback, 3), "avg_entry_chase_atr": round(chase, 3),
         "limit_atr_better": limit_atr,
+        "big_losses": len(big_rows), "big_losses_reviewed": len(opp_rows),
+        "opposite_hits": opp_hits, "opposite_rate": round(opp_rate, 3),
+        "opposite_avg_r": round(opp_avg_r, 3), "opposite_avg_mfe_r": round(opp_avg_mfe, 3),
+        "opposite_lessons": opp_lessons,
         "advice": advice, "updated_at": max(float(r.get("reflected_at") or 0.0) for r in rows),
     }
 
@@ -2384,20 +2518,96 @@ def target_scale(user_id: Any, symbol: str, mode: str, tf: Any = None) -> tuple[
     return 1.0, ""
 
 
+def opposite_side_plan(user_id: Any, symbol: str, mode: str, side: int, tf: Any = None,
+                       *, now: float | None = None) -> dict[str, Any]:
+    """Big-loss opposite-side evidence for one setup side.
+
+    action = "flip": the other side hit +1.5R before its stop after 4+ big
+    losses; enter the other side next time. action = "trim": cut risk when the
+    pattern is still forming. Everything else is left unchanged.
+    """
+    out: dict[str, Any] = {"action": "", "flip": False, "side": int(side or 0),
+                           "n": 0, "hits": 0, "rate": 0.0, "avg_opp_r": 0.0,
+                           "avg_opp_mfe_r": 0.0, "reason": ""}
+    try:
+        if int(side or 0) not in (-1, 1):
+            return out
+        uid = str(int(user_id))
+        data = (_load_reflect().get("users") or {}).get(uid) or {}
+        rows = [r for r in (data.get("trades") or {}).values() if isinstance(r, dict)]
+        now_ts = float(now if now is not None else time.time())
+        cutoff = now_ts - 60 * 86400
+
+        def _pick(use_tf: bool) -> list[dict[str, Any]]:
+            picked: list[dict[str, Any]] = []
+            for r in rows:
+                if str(r.get("symbol") or "").upper() != str(symbol or "").upper():
+                    continue
+                if str(r.get("mode") or "") != str(mode or ""):
+                    continue
+                if int(r.get("side") or 0) != int(side or 0):
+                    continue
+                if use_tf and tf and int(r.get("tf") or 0) != int(tf):
+                    continue
+                if not r.get("opposite_side") or r.get("opposite_r") is None:
+                    continue
+                if not (r.get("big_loss") or ((not r.get("win")) and float(r.get("r") or 0.0) <= BIG_LOSS_R)):
+                    continue
+                ts = float(r.get("closed_at") or r.get("reflected_at") or 0.0)
+                if ts and ts < cutoff:
+                    continue
+                picked.append(r)
+            return picked
+
+        picked = _pick(True)
+        if len(picked) < 2 and tf:
+            picked = _pick(False)
+        n = len(picked)
+        hits = sum(1 for r in picked if r.get("opposite_target_hit"))
+        rate = (hits / n) if n else 0.0
+        avg_r = sum(float(r.get("opposite_r") or 0.0) for r in picked) / n if n else 0.0
+        avg_mfe = sum(float(r.get("opposite_mfe_r") or 0.0) for r in picked) / n if n else 0.0
+        out.update({"n": n, "hits": hits, "rate": round(rate, 3),
+                    "avg_opp_r": round(avg_r, 3), "avg_opp_mfe_r": round(avg_mfe, 3)})
+        if n >= 4 and rate >= 0.65 and avg_r >= 0.5 and avg_mfe >= 1.0:
+            out.update({"action": "flip", "flip": True, "side": -int(side),
+                        "reason": f"opposite side won {hits}/{n} big losses (avg {avg_r:+.2f}R)"})
+        elif n >= 2 and rate >= 0.5 and avg_mfe >= 0.75:
+            out.update({"action": "trim",
+                        "reason": f"opposite side won {hits}/{n} big losses: risk cut"})
+    except Exception:  # noqa: BLE001
+        return out
+    return out
+
+
 def reflection_text(user_id: Any) -> str:
     s = reflection_summary(user_id)
-    if int(s.get("n") or 0) < 3:
+    reviewed = int(s.get("big_losses_reviewed") or 0)
+    if int(s.get("n") or 0) < 3 and reviewed <= 0:
         return ""
-    bits = []
-    if s.get("wins"):
-        bits.append(f"{s['wins']}/{s['n']} wins left {float(s.get('avg_left_wins_r') or 0.0):+.2f}R "
-                    f"after exit ({float(s.get('continued_share') or 0.0) * 100:.0f}% kept running)")
-    bits.append(f"better entry pullback {float(s.get('avg_pullback_atr') or 0.0):.2f} ATR "
-                f"(limit fill {float(s.get('limit_fill_share') or 0.0) * 100:.0f}%"
-                f", entry chase {float(s.get('avg_entry_chase_atr') or 0.0):.2f} ATR)")
-    if s.get("target_scale", 1.0) > 1.0:
-        bits.append(f"target scale {s['target_scale']:.2f}x")
-    return "Wins study: " + "; ".join(bits) + "."
+    parts: list[str] = []
+    if int(s.get("n") or 0) >= 3:
+        bits = []
+        if s.get("wins"):
+            bits.append(f"{s['wins']}/{s['n']} wins left {float(s.get('avg_left_wins_r') or 0.0):+.2f}R "
+                        f"after exit ({float(s.get('continued_share') or 0.0) * 100:.0f}% kept running)")
+        bits.append(f"better entry pullback {float(s.get('avg_pullback_atr') or 0.0):.2f} ATR "
+                    f"(limit fill {float(s.get('limit_fill_share') or 0.0) * 100:.0f}%"
+                    f", entry chase {float(s.get('avg_entry_chase_atr') or 0.0):.2f} ATR)")
+        if s.get("target_scale", 1.0) > 1.0:
+            bits.append(f"target scale {s['target_scale']:.2f}x")
+        parts.append("Wins study: " + "; ".join(bits) + ".")
+    if reviewed > 0:
+        hits = int(s.get("opposite_hits") or 0)
+        rate = float(s.get("opposite_rate") or 0.0) * 100.0
+        line = (f"Big-loss opposite-side study: {reviewed} reviewed, the other side would hit "
+                f"+{OPPOSITE_TARGET_R:g}R in {hits}/{reviewed} ({rate:.0f}%), "
+                f"avg {float(s.get('opposite_avg_r') or 0.0):+.2f}R")
+        lessons = s.get("opposite_lessons") or []
+        if lessons:
+            line += f". Latest: {lessons[-1]}"
+        parts.append(line + ".")
+    return " ".join(parts)
 
 
 def reflect_cycle(store: Any = None, fetch_fn: Callable[..., Any] | None = None,
@@ -2763,5 +2973,10 @@ def summary_text(user_id: Any = None) -> str:
                          f"better entry pullback {float(s.get('avg_pullback_atr') or 0.0):.2f} ATR · "
                          f"limit would fill {float(s.get('limit_fill_share') or 0.0) * 100:.0f}% · "
                          f"entry chase {float(s.get('avg_entry_chase_atr') or 0.0):.2f} ATR.")
+        if int(s.get("big_losses_reviewed") or 0):
+            lines.append(f"Big-loss opposite side: {int(s.get('opposite_hits') or 0)}/"
+                         f"{int(s.get('big_losses_reviewed') or 0)} would hit +{OPPOSITE_TARGET_R:g}R "
+                         f"(avg {float(s.get('opposite_avg_r') or 0.0):+.2f}R) · "
+                         f"strong flip evidence cuts or reverses that setup side.")
     lines.append("Self-improvement: price-action setups, skipped-move shadows and win reviews update automatically.")
     return "\n".join(lines)

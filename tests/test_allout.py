@@ -793,7 +793,7 @@ def test_broker_closed_trade_books_the_real_exit_and_loss(tmp_path, monkeypatch)
     sc = _real_allout_scanner(tmp_path)
     now = time.time()
     row = {"symbol": "GBPJPY", "side": "buy", "qty": 0.02, "entry": 207.112,
-           "exit": 206.949, "pnl": -2.01, "ts": (now + 1) * 1000}
+           "exit": 206.949, "pnl": -2.01, "fee": 0.10, "ts": (now + 1) * 1000}
 
     class Client:
         def get_open_position(self, account_id=None, symbol=None):
@@ -818,6 +818,43 @@ def test_broker_closed_trade_books_the_real_exit_and_loss(tmp_path, monkeypatch)
     last = sc.brain.trades(1)[-1]
     assert last["exit"] == pytest.approx(206.949)
     assert last["net"] < 0 and last["exit_reason"] == "broker_stop"
+
+
+def test_result_card_books_exact_broker_net_not_estimated_cost(tmp_path, monkeypatch):
+    import time
+
+    from bot import result_cards
+    from bot.allout import PaperTrade
+
+    sc = _real_allout_scanner(tmp_path)
+    now = time.time()
+    # Screenshot trade: XAUUSD sell 0.07, entry 3619.34, exit 3625.25, broker net -41.37.
+    row = {"symbol": "XAUUSD", "side": "sell", "qty": 0.07, "entry": 3619.34,
+           "exit": 3625.25, "pnl": -41.37, "fee": 0.0, "ts": (now + 1) * 1000}
+
+    class Client:
+        def get_open_position(self, account_id=None, symbol=None):
+            return None
+
+        def recent_closed_positions(self, account_id=None):
+            return [dict(row)]
+
+    sc._client = Client()
+    cards = []
+    monkeypatch.setattr(result_cards, "spawn_result_card", lambda **kw: cards.append(kw) or True)
+    trade = PaperTrade("XAUUSD", "chart_setup", 300, -1, 3619.34, 3625.10, 3609.92, 0.07,
+                       5.07, 100.0, 40.38, 1.0, 1.0, now - 60, 0.0, "chart setup XAUUSD", False,
+                       initial_stop=3625.10)
+    sc.positions["XAUUSD"] = trade
+    asyncio.run(sc._sync_position(trade, 3626.0, now + 1))
+    assert "XAUUSD" not in sc.positions
+    assert sc.net == pytest.approx(-41.37, abs=0.011)   # exact broker net, no extra estimate
+    assert sc.fees == pytest.approx(0.0)
+    assert cards and cards[-1]["net"] == pytest.approx(-41.37, abs=0.011)
+    last = sc.brain.trades(1)[-1]
+    assert last["net"] == pytest.approx(-41.37, abs=0.011)
+    assert last["fees"] == pytest.approx(0.0)
+    assert last["r"] == pytest.approx(-41.37 / 40.38, abs=0.01)   # about -1.02R, not -1.15R
 
 
 def test_spread_is_measured_from_ask_and_bid(tmp_path):

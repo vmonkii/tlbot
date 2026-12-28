@@ -38,6 +38,13 @@ def test_caption_fits_wins_and_losses():
     small = rc.build_caption(net=12.0, risk_money=100.0, symbol="BTCUSD", side=1, tf=30)
     assert "WIN" in small and "BIG WIN" not in small
     assert rc.build_caption(net=0.0, risk_money=100.0) is None
+    # Loss cards show the opposite side and any big-loss study lesson.
+    assert "Opposite side: LONG from entry would have gained ~0.90R to exit" in loss
+    reviewed = rc.build_caption(net=-90.0, risk_money=100.0, symbol="US100", side=-1, tf=60,
+                                entry=100.0, exit=101.0,
+                                lesson="Opposite-side study: 3/4 big losses reversed")
+    assert "Opposite side: LONG" in reviewed and "3/4 big losses reversed" in reviewed
+    assert "Opposite side" not in win
 
 
 def _jpeg(path, color=(30, 60, 90), size=(300, 300)):

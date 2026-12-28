@@ -1210,6 +1210,17 @@ class Brain:
             mult *= vmult
             if vwhy:
                 reasons.append(vwhy)
+        # Big-loss opposite-side study: cut risk on the side that keeps losing
+        # while the other side keeps winning. Strong evidence flips in AllOut.
+        try:
+            from bot import discovery
+            _opp = discovery.opposite_side_plan(user_id, symbol, mode, int(side or 0), tf)
+        except Exception:  # noqa: BLE001
+            _opp = {}
+        if isinstance(_opp, dict) and _opp.get("action") == "trim" and not revive:
+            mult *= 0.6
+            reasons.append(f"opposite side won {int(_opp.get('hits') or 0)}/"
+                           f"{int(_opp.get('n') or 0)} big losses: risk cut")
         # The neural net only acts after 30+ trades and recent real skill.
         n_adj = self.neural_adjustment(user_id, symbol, mode, tf, hour, quality=quality, side=side)
         score = mean + explore + 0.15 * (dmult - 1.0) + float(n_adj.get("score") or 0.0)
@@ -1668,6 +1679,14 @@ class Brain:
                 lines.append("Missed winners revived: "
                              + ", ".join(self._label(k) for k in dict.fromkeys(revived_shadow)))
             report = "\n".join(lines)
+            try:
+                from bot import discovery
+                for _seg in discovery.reflection_text(user_id).split(". "):
+                    if _seg.startswith("Big-loss opposite-side study:"):
+                        report += "\n" + _seg.strip().rstrip(".") + "."
+                        break
+            except Exception:  # noqa: BLE001
+                pass
             hist = (d.get("history") or [])[-29:] + [{"day": today, "verdict": verdict.split(" ")[0], "changes": len(changes)}]
             daily_new = {**d, "plan": plan, "champion": champ_new, "last_day": today,
                          "last_report": report, "history": hist}
@@ -1743,7 +1762,7 @@ class Brain:
         tot_net = sum(r["net"] for r in rows)
         tot_fee = sum(r["fees"] for r in rows)
         wins = sum(1 for r in rows if r["net"] > 0)
-        out = [f"Today (since 15:00 MST): {len(rows)} trades, {wins} wins, net ${tot_net:+,.2f} after est. costs ${tot_fee:,.2f}"]
+        out = [f"Today (since 15:00 MST): {len(rows)} trades, {wins} wins, net ${tot_net:+,.2f} after fees ${tot_fee:,.2f}"]
         for title, keyf in (("By setup", lambda r: r["mode"]), ("By market", lambda r: r["symbol"])):
             groups: dict[str, list[dict[str, Any]]] = {}
             for r in rows:
@@ -1939,6 +1958,12 @@ class Brain:
                     f"left {float(maximizer.get('avg_left_r') or 0.0):+.2f}R after exit; "
                     f"target scale {float(maximizer.get('target_scale') or 1.0):.2f}x; "
                     f"limit fill {float(maximizer.get('limit_fill_share') or 0.0) * 100:.0f}%.")
+            if int(maximizer.get("big_losses_reviewed") or 0) > 0:
+                thinking.append(
+                    f"Loss study: opposite side would hit +1.5R in "
+                    f"{int(maximizer.get('opposite_hits') or 0)}/"
+                    f"{int(maximizer.get('big_losses_reviewed') or 0)} big losses "
+                    f"(avg {float(maximizer.get('opposite_avg_r') or 0.0):+.2f}R).")
             if learned:
                 thinking.append(f"Market study: {len(learned)} learned setup(s) tracked from price action.")
             return {

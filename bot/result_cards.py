@@ -175,7 +175,8 @@ def _detail_bits(symbol: str, side: int, tf: int, account_mode: str) -> list[str
 
 def build_caption(*, net: float, risk_money: float = 0.0, symbol: str = "", side: int = 0,
                   tf: int = 0, setup: str = "", account_mode: str = "",
-                  exit_reason: str = "", entry: Any = None, exit: Any = None) -> str | None:
+                  exit_reason: str = "", entry: Any = None, exit: Any = None,
+                  lesson: str = "") -> str | None:
     bucket = classify_result(net, risk_money)
     if bucket is None:
         return None
@@ -193,6 +194,11 @@ def build_caption(*, net: float, risk_money: float = 0.0, symbol: str = "", side
     reason = str(exit_reason or "").replace("_", " ").strip()
     if reason:
         lines.append(f"Exit: {reason}")
+    if bucket in ("loss", "bigloss") and int(side or 0) in (-1, 1) and r is not None:
+        opposite = "LONG" if int(side) < 0 else "SHORT"
+        lines.append(f"Opposite side: {opposite} from entry would have gained ~{abs(r):.2f}R to exit")
+    if lesson:
+        lines.append(str(lesson).strip()[:180])
     return "\n".join(lines)[:1024]
 
 
@@ -320,7 +326,7 @@ def _telegram_target(chat_id: Any = None) -> tuple[str, str]:
 def send_result_card(*, net: float, risk_money: float = 0.0, symbol: str = "", side: int = 0,
                      tf: int = 0, setup: str = "", account_mode: str = "",
                      exit_reason: str = "", entry: Any = None, exit: Any = None,
-                     chat_id: Any = None) -> bool:
+                     lesson: str = "", chat_id: Any = None) -> bool:
     """Build the card and send it with Telegram sendPhoto. Never raises."""
     bucket = classify_result(net, risk_money)
     if bucket is None:
@@ -333,7 +339,7 @@ def send_result_card(*, net: float, risk_money: float = 0.0, symbol: str = "", s
         return False
     caption = build_caption(net=net, risk_money=risk_money, symbol=symbol, side=side, tf=tf,
                             setup=setup, account_mode=account_mode, exit_reason=exit_reason,
-                            entry=entry, exit=exit) or ""
+                            entry=entry, exit=exit, lesson=lesson) or ""
     try:
         jpeg = render_card(asset, net=net, bucket=bucket, symbol=symbol, side=side, tf=tf,
                            account_mode=account_mode, risk_money=risk_money)

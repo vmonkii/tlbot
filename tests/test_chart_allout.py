@@ -200,3 +200,41 @@ def test_chart_signals_and_pictures_use_the_strategy_timeframe(monkeypatch):
         assert "(TradingView 5m)" in caption and "interval=5" in caption
     finally:
         charts._state["bot"] = None
+
+
+def test_chart_setup_flips_side_when_big_losses_keep_reversing(tmp_path, monkeypatch):
+    import time
+
+    from bot import discovery
+
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
+    now = time.time()
+    rows = {}
+    for k in range(4):
+        rows[str(k)] = {
+            "trade_id": k, "symbol": "XAUUSD", "mode": "chart_setup", "tf": 300,
+            "side": -1, "r": -1.0, "win": False, "big_loss": True,
+            "opposite_side": "LONG", "opposite_r": 1.5, "opposite_mfe_r": 1.8,
+            "opposite_hit_1r": True, "opposite_target_hit": True,
+            "opposite_stop_hit": False, "opposite_note": "Opposite LONG would hit +1.5R.",
+            "closed_at": now - 3600 - k * 300, "reflected_at": now,
+        }
+    discovery._write_json(discovery.reflection_path(),
+                          {"schema": 1, "users": {"1": {"trades": rows, "updated": now}}})
+
+    class Client:
+        def get_last_price(self, symbol):
+            return 3760.8
+
+    sc = AllOutScanner(1, UserConfig(broker="tradelocker"), Brain(tmp_path / "flip.db"),
+                       {"exec": "paper", "scope": "all"})
+    sc.running = True
+    said = []
+    sc.notify = said.append
+    assert sc.request_chart_entry("MGC", -1, 11.39, 2.0, "MGC", tf=300) == ""
+    asyncio.run(sc._drain_chart_queue(Client()))
+    p = sc.positions["XAUUSD"]
+    assert p.side == 1                      # the short kept failing, so take the long
+    assert p.stop < p.entry < p.target
+    assert "opposite-side flip" in p.note and "4/4 big losses reversed" in p.note
+    assert said and "took MGC LONG as XAUUSD" in said[0]
