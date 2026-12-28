@@ -2,9 +2,11 @@
 
 Three jobs, all from price bars and the bot's own trade log:
 
-1. Price-action discovery: test a small library of price-action patterns
-   (level rejection, failed breakout, breakout, retest, momentum continuation,
-   range fade) on real OHLC bars, net of costs, with a train/test split. Any
+1. Price-action discovery: test a wide library of 30 price-action patterns
+   (levels, double tops/bottoms, head and shoulders, flags, EMA trends,
+   candlesticks, bars, gaps, squeezes, sweeps, opening range and more) on real
+   OHLC bars, net of costs, with a train/test split. New patterns can be added
+   to the pattern map, so the library is not limited to a fixed few. Any
    pattern that stays positive out of sample gets its own generated name and
    mode (``pa_...``), is added to the Quant Desk library and is replayed by the
    background backtest like every other setup. It is re-tested every cycle;
@@ -45,12 +47,41 @@ MAX_HOLD_BARS = 40
 DEFAULT_BARS_LIMIT = 900
 
 TEMPLATES: tuple[str, ...] = (
+    # Classic level / range setups
     "resistance_rejection",
     "failed_breakout",
     "level_breakout",
     "breakout_retest",
     "momentum_continuation",
     "range_fade",
+    # Chart patterns
+    "double_top_reversal",
+    "double_bottom_reversal",
+    "head_shoulders_top",
+    "inverse_head_shoulders",
+    "higher_high_continuation",
+    "lower_low_continuation",
+    "flag_breakout",
+    # Trend / moving-average setups
+    "ema_pullback",
+    "ema_reclaim",
+    "ema_rejection",
+    "exhaustion_reversal",
+    "rsi_divergence",
+    # Candlestick and bar patterns
+    "bullish_engulfing",
+    "bearish_engulfing",
+    "hammer_reversal",
+    "shooting_star_reversal",
+    "inside_bar_breakout",
+    "outside_bar_reversal",
+    "three_bar_momentum",
+    # Volatility, gaps, liquidity and session setups
+    "volatility_squeeze_breakout",
+    "gap_fill",
+    "gap_continuation",
+    "liquidity_sweep_reversal",
+    "opening_range_breakout",
 )
 
 TEMPLATE_TITLES: dict[str, str] = {
@@ -60,6 +91,30 @@ TEMPLATE_TITLES: dict[str, str] = {
     "breakout_retest": "Breakout Retest",
     "momentum_continuation": "Momentum Continuation",
     "range_fade": "Range Fade",
+    "double_top_reversal": "Double Top Rejection",
+    "double_bottom_reversal": "Double Bottom Rejection",
+    "head_shoulders_top": "Head and Shoulders Breakdown",
+    "inverse_head_shoulders": "Inverse Head and Shoulders Breakout",
+    "higher_high_continuation": "Higher High Continuation",
+    "lower_low_continuation": "Lower Low Continuation",
+    "flag_breakout": "Flag Breakout",
+    "ema_pullback": "EMA20 Pullback",
+    "ema_reclaim": "EMA20 Reclaim",
+    "ema_rejection": "EMA20 Rejection",
+    "exhaustion_reversal": "Exhaustion Reversal",
+    "rsi_divergence": "RSI Divergence Reversal",
+    "bullish_engulfing": "Bullish Engulfing",
+    "bearish_engulfing": "Bearish Engulfing",
+    "hammer_reversal": "Hammer at Support",
+    "shooting_star_reversal": "Shooting Star at Resistance",
+    "inside_bar_breakout": "Inside Bar Breakout",
+    "outside_bar_reversal": "Outside Bar Reversal",
+    "three_bar_momentum": "Three Bar Momentum",
+    "volatility_squeeze_breakout": "Volatility Squeeze Breakout",
+    "gap_fill": "Gap Fill",
+    "gap_continuation": "Gap Continuation",
+    "liquidity_sweep_reversal": "Liquidity Sweep Reversal",
+    "opening_range_breakout": "Opening Range Breakout",
 }
 
 TEMPLATE_RULES: dict[str, str] = {
@@ -92,6 +147,105 @@ TEMPLATE_RULES: dict[str, str] = {
         "oversold RSI reading and closes back inside. Stop beyond the range edge; "
         "target is a fixed R multiple."
     ),
+    "double_top_reversal": (
+        "Two similar highs form in the lookback window. Price tests that zone and "
+        "rejects it (short), or tests a double bottom and holds it (long). Stop "
+        "beyond the rejection wick; target is a fixed R multiple."
+    ),
+    "double_bottom_reversal": (
+        "Two similar lows form in the lookback window. Price tests that zone and "
+        "rejects it (long), or tests a double top and rejects it (short). Stop "
+        "beyond the rejection wick; target is a fixed R multiple."
+    ),
+    "head_shoulders_top": (
+        "Three swing highs form with the middle one highest. Price closes below "
+        "the neckline. Stop above the right shoulder; target is a fixed R multiple."
+    ),
+    "inverse_head_shoulders": (
+        "Three swing lows form with the middle one lowest. Price closes above the "
+        "neckline. Stop below the right shoulder; target is a fixed R multiple."
+    ),
+    "higher_high_continuation": (
+        "An uptrend makes a higher high and a higher low. Price breaks the last "
+        "swing high; stop below the higher low (capped at 2.5 ATR); fixed R target."
+    ),
+    "lower_low_continuation": (
+        "A downtrend makes a lower low and a lower high. Price breaks the last "
+        "swing low; stop above the lower high (capped at 2.5 ATR); fixed R target."
+    ),
+    "flag_breakout": (
+        "A strong impulse leg is followed by a tight pullback flag. Price breaks "
+        "out of the flag in the impulse direction. Stop beyond the flag; fixed R target."
+    ),
+    "ema_pullback": (
+        "Price pulls back to EMA20 in an EMA20/EMA50 trend and resumes with a "
+        "candle closing away from the EMA. Stop beyond the candle; fixed R target."
+    ),
+    "ema_reclaim": (
+        "Price closes back across EMA20 against its prior side with a solid body. "
+        "Stop beyond the reclaim candle; target is a fixed R multiple."
+    ),
+    "ema_rejection": (
+        "Price touches EMA20 in a trend and rejects it, closing back with the "
+        "trend. Stop beyond the rejection wick; target is a fixed R multiple."
+    ),
+    "exhaustion_reversal": (
+        "Price is stretched far from EMA20 and RSI is extreme, then a reversal "
+        "candle closes back. Stop beyond the reversal wick; fixed R target."
+    ),
+    "rsi_divergence": (
+        "Price makes a new low while RSI makes a higher low (long), or a new high "
+        "while RSI makes a lower high (short), then confirms with a close. Stop "
+        "beyond the swing; target is a fixed R multiple."
+    ),
+    "bullish_engulfing": (
+        "A bullish candle fully engulfs the prior bearish candle body with a solid "
+        "body. Stop below both lows; target is a fixed R multiple."
+    ),
+    "bearish_engulfing": (
+        "A bearish candle fully engulfs the prior bullish candle body with a solid "
+        "body. Stop above both highs; target is a fixed R multiple."
+    ),
+    "hammer_reversal": (
+        "A hammer with a long lower wick forms at the lookback low and closes in "
+        "the top part of its range. Stop below the wick; fixed R target."
+    ),
+    "shooting_star_reversal": (
+        "A shooting star with a long upper wick forms at the lookback high and "
+        "closes in the bottom part of its range. Stop above the wick; fixed R target."
+    ),
+    "inside_bar_breakout": (
+        "An inside bar forms inside its mother bar, then price closes beyond the "
+        "inside bar range. Stop beyond the inside/mother bar extreme; fixed R target."
+    ),
+    "outside_bar_reversal": (
+        "An outside bar sweeps both sides of the prior bar and closes beyond it "
+        "in the breakout direction. Stop beyond the outside bar wick; fixed R target."
+    ),
+    "three_bar_momentum": (
+        "Three bars in a row make higher closes and higher highs (long), or lower "
+        "closes and lower lows (short). Stop beyond the three-bar extreme; fixed R target."
+    ),
+    "volatility_squeeze_breakout": (
+        "A tight squeeze range forms over several bars. Price breaks the range "
+        "with a solid candle. Stop beyond the opposite range edge; fixed R target."
+    ),
+    "gap_fill": (
+        "Price gaps away from the prior bar and then closes back through the prior "
+        "extreme, filling the gap. Stop beyond the gap bar wick; fixed R target."
+    ),
+    "gap_continuation": (
+        "Price gaps away from the prior bar and closes strongly in the gap "
+        "direction. Stop on the far side of the prior bar; fixed R target."
+    ),
+    "liquidity_sweep_reversal": (
+        "Price sweeps beyond the lookback high (short) or low (long), then closes "
+        "back inside with a strong reversal candle. Stop beyond the sweep wick; fixed R target."
+    ),
+    "opening_range_breakout": (
+        "The first bars of the UTC day set an opening range. The first close "
+        "outside that range is traded. Stop at the other side of the range; fixed R target."
+    ),
 }
 
 PARAM_GRID: dict[str, list[dict[str, float]]] = {
@@ -114,6 +268,67 @@ PARAM_GRID: dict[str, list[dict[str, float]]] = {
     ],
     "range_fade": [
         {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "double_top_reversal": [
+        {"lookback": lb, "rr": rr} for lb in (24, 40) for rr in (1.5, 2.0)
+    ],
+    "double_bottom_reversal": [
+        {"lookback": lb, "rr": rr} for lb in (24, 40) for rr in (1.5, 2.0)
+    ],
+    "head_shoulders_top": [
+        {"lookback": lb, "rr": rr} for lb in (30, 50) for rr in (1.5, 2.0)
+    ],
+    "inverse_head_shoulders": [
+        {"lookback": lb, "rr": rr} for lb in (30, 50) for rr in (1.5, 2.0)
+    ],
+    "higher_high_continuation": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "lower_low_continuation": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "flag_breakout": [
+        {"lookback": 28, "pull_bars": pb, "rr": rr}
+        for pb in (5, 8) for rr in (1.5, 2.0)
+    ],
+    "ema_pullback": [{"rr": rr} for rr in (1.5, 2.0)],
+    "ema_reclaim": [{"rr": rr} for rr in (1.5, 2.0)],
+    "ema_rejection": [{"rr": rr} for rr in (1.5, 2.0)],
+    "exhaustion_reversal": [
+        {"ext_atr": ex, "rr": rr} for ex in (1.8, 2.5) for rr in (1.5, 2.0)
+    ],
+    "rsi_divergence": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "bullish_engulfing": [
+        {"body_atr": bd, "rr": rr} for bd in (0.4, 0.7) for rr in (1.5, 2.0)
+    ],
+    "bearish_engulfing": [
+        {"body_atr": bd, "rr": rr} for bd in (0.4, 0.7) for rr in (1.5, 2.0)
+    ],
+    "hammer_reversal": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "shooting_star_reversal": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "inside_bar_breakout": [{"rr": rr} for rr in (1.5, 2.0)],
+    "outside_bar_reversal": [{"rr": rr} for rr in (1.5, 2.0)],
+    "three_bar_momentum": [{"rr": rr} for rr in (1.5, 2.0)],
+    "volatility_squeeze_breakout": [
+        {"sq_bars": sb, "rr": rr} for sb in (6, 10) for rr in (1.5, 2.0)
+    ],
+    "gap_fill": [
+        {"gap_atr": ga, "rr": rr} for ga in (0.3, 0.6) for rr in (1.5, 2.0)
+    ],
+    "gap_continuation": [
+        {"gap_atr": ga, "rr": rr} for ga in (0.4, 0.7) for rr in (1.5, 2.0)
+    ],
+    "liquidity_sweep_reversal": [
+        {"lookback": lb, "rr": rr} for lb in (20, 40) for rr in (1.5, 2.0)
+    ],
+    "opening_range_breakout": [
+        {"or_bars": ob, "rr": rr} for ob in (4, 8) for rr in (1.5, 2.0)
     ],
 }
 
@@ -296,10 +511,506 @@ def indicators(bars: list[dict[str, float]]) -> dict[str, list[float | None]]:
 # ----------------------------------------------------------------- templates ---
 def _defaults(template: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     base: dict[str, Any] = {"lookback": 20, "tol": 0.15, "buf": 0.25, "rr": 2.0,
-                            "body_atr": 0.8, "hold_bars": 8, "rsi_hi": 65.0, "rsi_lo": 35.0}
+                            "body_atr": 0.8, "hold_bars": 8, "rsi_hi": 65.0, "rsi_lo": 35.0,
+                            "eq_tol": 0.35, "wick_frac": 0.5, "sq_bars": 7,
+                            "squeeze_frac": 2.2, "gap_atr": 0.4, "sweep_atr": 0.15,
+                            "div": 2.0, "ext_atr": 2.0, "pull_bars": 6,
+                            "flag_atr": 1.6, "or_bars": 6}
     if params:
         base.update(params)
     return base
+
+
+# --- wider price-action pattern library --------------------------------------
+# Each function is causal at the close of bar ``i`` and returns
+# (side, stop, quality, note) or None. Add new patterns to this map and to
+# TEMPLATES / TEMPLATE_TITLES / TEMPLATE_RULES / PARAM_GRID to widen the study.
+def _pivot_indices(bars: list[dict[str, float]], start: int, end: int,
+                   high: bool) -> list[int]:
+    out: list[int] = []
+    lo = max(1, int(start))
+    hi = min(len(bars) - 1, int(end))
+    for j in range(lo, hi):
+        if high:
+            v, a, b = bars[j]["h"], bars[j - 1]["h"], bars[j + 1]["h"]
+            if v >= a and v > b:
+                out.append(j)
+        else:
+            v, a, b = bars[j]["l"], bars[j - 1]["l"], bars[j + 1]["l"]
+            if v <= a and v < b:
+                out.append(j)
+    return out
+
+
+def _sig_double_top(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < lookback + 2:
+        return None
+    win = bars[i - lookback:i]
+    half = len(win) // 2
+    if half < 3:
+        return None
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    eq = float(p.get("eq_tol", 0.35)) * atr
+    h1 = max(x["h"] for x in win[:half])
+    h2 = max(x["h"] for x in win[half:])
+    if (abs(h1 - h2) <= eq and b["h"] >= max(h1, h2) - tol and b["c"] < min(h1, h2)
+            and b["c"] < b["o"] and b["c"] <= b["h"] - 0.45 * rng):
+        return (-1, b["h"] + buf, 0.70, f"double top rejection near {max(h1, h2):.5g}")
+    return None
+
+
+def _sig_double_bottom(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < lookback + 2:
+        return None
+    win = bars[i - lookback:i]
+    half = len(win) // 2
+    if half < 3:
+        return None
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    eq = float(p.get("eq_tol", 0.35)) * atr
+    l1 = min(x["l"] for x in win[:half])
+    l2 = min(x["l"] for x in win[half:])
+    if (abs(l1 - l2) <= eq and b["l"] <= max(l1, l2) + tol and b["c"] > max(l1, l2)
+            and b["c"] > b["o"] and b["c"] >= b["l"] + 0.45 * rng):
+        return (1, b["l"] - buf, 0.70, f"double bottom rejection near {min(l1, l2):.5g}")
+    return None
+
+
+def _sig_head_shoulders_top(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < lookback + 2:
+        return None
+    piv = _pivot_indices(bars, i - lookback, i, True)
+    if len(piv) < 3:
+        return None
+    p1, p2, p3 = piv[-3:]
+    h1, h2, h3 = bars[p1]["h"], bars[p2]["h"], bars[p3]["h"]
+    if not (h2 > h1 + 0.15 * atr and h2 > h3 + 0.15 * atr):
+        return None
+    if abs(h1 - h3) > float(p.get("eq_tol", 0.35)) * atr * 1.5:
+        return None
+    neck = min(x["l"] for x in bars[p1:p3 + 1])
+    b = bars[i]
+    if b["c"] < neck - tol and b["c"] < b["o"]:
+        stop = max(b["h"], h3) + buf
+        if stop - b["c"] <= 3.5 * atr:
+            return (-1, stop, 0.66, f"head and shoulders break below {neck:.5g}")
+    return None
+
+
+def _sig_inverse_head_shoulders(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < lookback + 2:
+        return None
+    piv = _pivot_indices(bars, i - lookback, i, False)
+    if len(piv) < 3:
+        return None
+    p1, p2, p3 = piv[-3:]
+    l1, l2, l3 = bars[p1]["l"], bars[p2]["l"], bars[p3]["l"]
+    if not (l2 < l1 - 0.15 * atr and l2 < l3 - 0.15 * atr):
+        return None
+    if abs(l1 - l3) > float(p.get("eq_tol", 0.35)) * atr * 1.5:
+        return None
+    neck = max(x["h"] for x in bars[p1:p3 + 1])
+    b = bars[i]
+    if b["c"] > neck + tol and b["c"] > b["o"]:
+        stop = min(b["l"], l3) - buf
+        if b["c"] - stop <= 3.5 * atr:
+            return (1, stop, 0.66, f"inverse head and shoulders break above {neck:.5g}")
+    return None
+
+
+def _sig_higher_high_continuation(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < 2 * lookback + 2:
+        return None
+    old = bars[i - 2 * lookback:i - lookback]
+    new = bars[i - lookback:i - 1]
+    oh, ol = max(x["h"] for x in old), min(x["l"] for x in old)
+    nh, nl = max(x["h"] for x in new), min(x["l"] for x in new)
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    if (nh > oh + tol and nl > ol + tol and b["c"] > nh + tol and b["c"] > b["o"]
+            and b["c"] >= b["h"] - 0.3 * rng):
+        stop = max(nl, b["c"] - 2.5 * atr) - buf
+        if stop < b["c"]:
+            return (1, stop, 0.66, f"higher-high continuation above {nh:.5g}")
+    return None
+
+
+def _sig_lower_low_continuation(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < 2 * lookback + 2:
+        return None
+    old = bars[i - 2 * lookback:i - lookback]
+    new = bars[i - lookback:i - 1]
+    oh, ol = max(x["h"] for x in old), min(x["l"] for x in old)
+    nh, nl = max(x["h"] for x in new), min(x["l"] for x in new)
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    if (nh < oh - tol and nl < ol - tol and b["c"] < nl - tol and b["c"] < b["o"]
+            and b["c"] <= b["l"] + 0.3 * rng):
+        stop = min(nh, b["c"] + 2.5 * atr) + buf
+        if stop > b["c"]:
+            return (-1, stop, 0.66, f"lower-low continuation below {nl:.5g}")
+    return None
+
+
+def _sig_flag_breakout(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    pb = max(3, int(p.get("pull_bars", 6)))
+    look = max(pb + 4, lookback)
+    if i < look + 2:
+        return None
+    imp_start = i - look
+    imp_end = i - pb
+    rec = bars[imp_end:i]
+    if len(rec) < 3:
+        return None
+    fh = max(x["h"] for x in rec)
+    fl = min(x["l"] for x in rec)
+    width = fh - fl
+    if width <= 0 or width > float(p.get("flag_atr", 1.6)) * atr:
+        return None
+    leg = bars[imp_end]["c"] - bars[imp_start]["c"]
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    if leg >= 1.6 * atr and b["c"] > fh and b["c"] > b["o"] and b["c"] >= b["h"] - 0.3 * rng:
+        return (1, fl - buf, 0.67, "bull flag breakout")
+    if leg <= -1.6 * atr and b["c"] < fl and b["c"] < b["o"] and b["c"] <= b["l"] + 0.3 * rng:
+        return (-1, fh + buf, 0.67, "bear flag breakdown")
+    return None
+
+
+def _sig_ema_pullback(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    e20 = float(ind["ema20"][i] or 0.0)
+    e50 = float(ind["ema50"][i] or 0.0)
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0 or e20 <= 0 or e50 <= 0:
+        return None
+    if (e20 > e50 and b["l"] <= e20 + tol and b["c"] > e20 and b["c"] > b["o"]
+            and b["c"] >= b["h"] - 0.35 * rng and b["c"] - e20 <= 2.5 * atr):
+        return (1, b["l"] - buf, 0.66, "EMA20 pullback long")
+    if (e20 < e50 and b["h"] >= e20 - tol and b["c"] < e20 and b["c"] < b["o"]
+            and b["c"] <= b["l"] + 0.35 * rng and e20 - b["c"] <= 2.5 * atr):
+        return (-1, b["h"] + buf, 0.66, "EMA20 pullback short")
+    return None
+
+
+def _sig_ema_reclaim(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < 3:
+        return None
+    e20 = float(ind["ema20"][i] or 0.0)
+    ep = float(ind["ema20"][i - 1] or 0.0)
+    b, prev = bars[i], bars[i - 1]
+    rng = b["h"] - b["l"]
+    if rng <= 0 or e20 <= 0 or ep <= 0:
+        return None
+    body = abs(b["c"] - b["o"])
+    if (prev["c"] < ep and b["c"] > e20 and b["c"] > b["o"] and body >= 0.4 * atr
+            and b["c"] >= b["h"] - 0.3 * rng):
+        return (1, min(b["l"], prev["l"]) - buf, 0.64, "EMA20 reclaim long")
+    if (prev["c"] > ep and b["c"] < e20 and b["c"] < b["o"] and body >= 0.4 * atr
+            and b["c"] <= b["l"] + 0.3 * rng):
+        return (-1, max(b["h"], prev["h"]) + buf, 0.64, "EMA20 reclaim short")
+    return None
+
+
+def _sig_ema_rejection(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    e20 = float(ind["ema20"][i] or 0.0)
+    e50 = float(ind["ema50"][i] or 0.0)
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0 or e20 <= 0 or e50 <= 0:
+        return None
+    if (e20 > e50 and b["l"] <= e20 + tol and b["c"] > e20 and b["c"] > b["o"]
+            and b["c"] >= b["l"] + 0.4 * rng):
+        return (1, b["l"] - buf, 0.64, "EMA20 support rejection long")
+    if (e20 < e50 and b["h"] >= e20 - tol and b["c"] < e20 and b["c"] < b["o"]
+            and b["c"] <= b["h"] - 0.4 * rng):
+        return (-1, b["h"] + buf, 0.64, "EMA20 resistance rejection short")
+    return None
+
+
+def _sig_exhaustion_reversal(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    e20 = float(ind["ema20"][i] or bars[i]["c"])
+    rv = float(ind["rsi"][i] if ind["rsi"][i] is not None else 50.0)
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    ext = float(p.get("ext_atr", 2.0)) * atr
+    if (b["c"] - e20 >= ext and rv >= float(p["rsi_hi"]) and b["c"] < b["o"]
+            and b["c"] <= b["h"] - 0.4 * rng):
+        return (-1, b["h"] + buf, 0.62, f"exhaustion reversal short RSI {rv:.0f}")
+    if (e20 - b["c"] >= ext and rv <= float(p["rsi_lo"]) and b["c"] > b["o"]
+            and b["c"] >= b["l"] + 0.4 * rng):
+        return (1, b["l"] - buf, 0.62, f"exhaustion reversal long RSI {rv:.0f}")
+    return None
+
+
+def _sig_rsi_divergence(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < lookback + 2:
+        return None
+    off = i - lookback
+    win = bars[off:i]
+    half = len(win) // 2
+    if half < 4:
+        return None
+    first, second = win[:half], win[half:]
+    rsi_s = ind.get("rsi") or []
+    b = bars[i]
+    div = float(p.get("div", 2.0))
+    li1 = min(range(len(first)), key=lambda k: first[k]["l"])
+    li2 = min(range(len(second)), key=lambda k: second[k]["l"])
+    j1, j2 = off + li1, off + half + li2
+    l1, l2 = bars[j1]["l"], bars[j2]["l"]
+    r1 = float(rsi_s[j1] if j1 < len(rsi_s) and rsi_s[j1] is not None else 50.0)
+    r2 = float(rsi_s[j2] if j2 < len(rsi_s) and rsi_s[j2] is not None else 50.0)
+    if l2 < l1 - tol and r2 >= r1 + div and b["c"] > b["o"] and b["c"] > bars[i - 1]["h"]:
+        return (1, min(l1, l2, b["l"]) - buf, 0.64, f"bullish RSI divergence {r1:.0f}->{r2:.0f}")
+    hi1 = max(range(len(first)), key=lambda k: first[k]["h"])
+    hi2 = max(range(len(second)), key=lambda k: second[k]["h"])
+    j3, j4 = off + hi1, off + half + hi2
+    h1, h2 = bars[j3]["h"], bars[j4]["h"]
+    r3 = float(rsi_s[j3] if j3 < len(rsi_s) and rsi_s[j3] is not None else 50.0)
+    r4 = float(rsi_s[j4] if j4 < len(rsi_s) and rsi_s[j4] is not None else 50.0)
+    if h2 > h1 + tol and r4 <= r3 - div and b["c"] < b["o"] and b["c"] < bars[i - 1]["l"]:
+        return (-1, max(h1, h2, b["h"]) + buf, 0.64, f"bearish RSI divergence {r3:.0f}->{r4:.0f}")
+    return None
+
+
+def _sig_bullish_engulfing(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < 3:
+        return None
+    b, prev = bars[i], bars[i - 1]
+    if b["c"] > b["o"] and prev["c"] < prev["o"]:
+        body = b["c"] - b["o"]
+        if (b["c"] >= prev["o"] - 0.05 * atr and b["o"] <= prev["c"] + 0.05 * atr
+                and body >= float(p["body_atr"]) * atr * 0.7
+                and body > (prev["o"] - prev["c"])):
+            return (1, min(b["l"], prev["l"]) - buf, 0.68, "bullish engulfing")
+    return None
+
+
+def _sig_bearish_engulfing(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < 3:
+        return None
+    b, prev = bars[i], bars[i - 1]
+    if b["c"] < b["o"] and prev["c"] > prev["o"]:
+        body = b["o"] - b["c"]
+        if (b["c"] <= prev["o"] + 0.05 * atr and b["o"] >= prev["c"] - 0.05 * atr
+                and body >= float(p["body_atr"]) * atr * 0.7
+                and body > (prev["c"] - prev["o"])):
+            return (-1, max(b["h"], prev["h"]) + buf, 0.68, "bearish engulfing")
+    return None
+
+
+def _sig_hammer_reversal(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    lower_wick = b["l"] - min(b["o"], b["c"])
+    if (b["l"] <= sup + tol and lower_wick >= float(p.get("wick_frac", 0.5)) * rng
+            and b["c"] >= b["l"] + 0.65 * rng):
+        return (1, b["l"] - buf, 0.66, "hammer at support")
+    return None
+
+
+def _sig_shooting_star_reversal(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    upper_wick = max(b["o"], b["c"]) - b["l"]
+    if (b["h"] >= res - tol and upper_wick >= float(p.get("wick_frac", 0.5)) * rng
+            and b["c"] <= b["l"] + 0.35 * rng):
+        return (-1, b["h"] + buf, 0.66, "shooting star at resistance")
+    return None
+
+
+def _sig_inside_bar_breakout(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < 4:
+        return None
+    inside, mother, b = bars[i - 1], bars[i - 2], bars[i]
+    if not (inside["h"] <= mother["h"] and inside["l"] >= mother["l"]):
+        return None
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    if (b["c"] > inside["h"] + 0.05 * atr and b["c"] > b["o"]
+            and b["c"] >= b["h"] - 0.3 * rng):
+        return (1, min(inside["l"], mother["l"]) - buf, 0.67, "inside bar breakout long")
+    if (b["c"] < inside["l"] - 0.05 * atr and b["c"] < b["o"]
+            and b["c"] <= b["l"] + 0.3 * rng):
+        return (-1, max(inside["h"], mother["h"]) + buf, 0.67, "inside bar breakout short")
+    return None
+
+
+def _sig_outside_bar_reversal(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < 3:
+        return None
+    prev, b = bars[i - 1], bars[i]
+    if not (b["h"] > prev["h"] and b["l"] < prev["l"]):
+        return None
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    if b["c"] > prev["h"] and b["c"] > b["o"] and b["c"] >= b["h"] - 0.3 * rng:
+        return (1, b["l"] - buf, 0.66, "outside bar bullish reversal")
+    if b["c"] < prev["l"] and b["c"] < b["o"] and b["c"] <= b["l"] + 0.3 * rng:
+        return (-1, b["h"] + buf, 0.66, "outside bar bearish reversal")
+    return None
+
+
+def _sig_three_bar_momentum(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < 3:
+        return None
+    b1, b2, b = bars[i - 2], bars[i - 1], bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    if (b["c"] > b2["c"] > b1["c"] and b["h"] > b2["h"] > b1["h"]
+            and b["c"] > b["o"] and b["c"] >= b["h"] - 0.3 * rng):
+        return (1, min(b1["l"], b2["l"], b["l"]) - buf, 0.64, "three-bar momentum long")
+    if (b["c"] < b2["c"] < b1["c"] and b["l"] < b2["l"] < b1["l"]
+            and b["c"] < b["o"] and b["c"] <= b["l"] + 0.3 * rng):
+        return (-1, max(b1["h"], b2["h"], b["h"]) + buf, 0.64, "three-bar momentum short")
+    return None
+
+
+def _sig_volatility_squeeze_breakout(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    sq = max(3, int(p.get("sq_bars", 7)))
+    if i < sq + 2:
+        return None
+    prior = bars[i - sq:i]
+    ph = max(x["h"] for x in prior)
+    pl = min(x["l"] for x in prior)
+    if ph - pl > float(p.get("squeeze_frac", 2.2)) * atr:
+        return None
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    body = abs(b["c"] - b["o"])
+    if (b["c"] > ph + tol and b["c"] > b["o"] and body >= 0.5 * atr
+            and b["c"] >= b["h"] - 0.3 * rng):
+        return (1, pl - buf, 0.68, f"squeeze breakout above {ph:.5g}")
+    if (b["c"] < pl - tol and b["c"] < b["o"] and body >= 0.5 * atr
+            and b["c"] <= b["l"] + 0.3 * rng):
+        return (-1, ph + buf, 0.68, f"squeeze breakdown below {pl:.5g}")
+    return None
+
+
+def _sig_gap_fill(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < 3:
+        return None
+    prev, b = bars[i - 1], bars[i]
+    gap = float(p.get("gap_atr", 0.4)) * atr
+    if b["o"] < prev["l"] - gap and b["c"] > prev["l"] and b["c"] > b["o"]:
+        return (1, b["l"] - buf, 0.64, "gap down filled")
+    if b["o"] > prev["h"] + gap and b["c"] < prev["h"] and b["c"] < b["o"]:
+        return (-1, b["h"] + buf, 0.64, "gap up filled")
+    return None
+
+
+def _sig_gap_continuation(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    if i < 3:
+        return None
+    prev, b = bars[i - 1], bars[i]
+    gap = float(p.get("gap_atr", 0.4)) * atr
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    if b["o"] > prev["h"] + gap and b["c"] > b["o"] and b["c"] >= b["h"] - 0.25 * rng:
+        return (1, prev["h"] - buf, 0.65, "gap up continuation")
+    if b["o"] < prev["l"] - gap and b["c"] < b["o"] and b["c"] <= b["l"] + 0.25 * rng:
+        return (-1, prev["l"] + buf, 0.65, "gap down continuation")
+    return None
+
+
+def _sig_liquidity_sweep_reversal(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    sweep = float(p.get("sweep_atr", 0.15)) * atr
+    if (b["h"] > res + sweep and b["c"] < res and b["c"] < b["o"]
+            and b["c"] <= b["h"] - 0.5 * rng):
+        return (-1, b["h"] + buf, 0.70, f"liquidity sweep above {res:.5g}")
+    if (b["l"] < sup - sweep and b["c"] > sup and b["c"] > b["o"]
+            and b["c"] >= b["l"] + 0.5 * rng):
+        return (1, b["l"] - buf, 0.70, f"liquidity sweep below {sup:.5g}")
+    return None
+
+
+def _sig_opening_range_breakout(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    orb = max(2, int(p.get("or_bars", 6)))
+    day = int(bars[i]["t"] // 86400)
+    j = i - 1
+    steps = 0
+    while j >= 0 and steps < 200 and int(bars[j]["t"] // 86400) == day:
+        j -= 1
+        steps += 1
+    start = j + 1
+    count = i - start
+    if count <= orb or count > orb * 12:
+        return None
+    rng_bars = bars[start:start + orb]
+    orh = max(x["h"] for x in rng_bars)
+    orl = min(x["l"] for x in rng_bars)
+    if not all(orl <= bars[k]["c"] <= orh for k in range(start + orb, i)):
+        return None
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    if b["c"] > orh + tol and b["c"] > b["o"] and b["c"] >= b["h"] - 0.3 * rng:
+        stop = orl - buf
+        if b["c"] - stop <= 4.0 * atr:
+            return (1, stop, 0.66, f"opening range breakout above {orh:.5g}")
+    if b["c"] < orl - tol and b["c"] < b["o"] and b["c"] <= b["l"] + 0.3 * rng:
+        stop = orh + buf
+        if stop - b["c"] <= 4.0 * atr:
+            return (-1, stop, 0.66, f"opening range breakdown below {orl:.5g}")
+    return None
+
+
+_EXTRA_PATTERNS: dict[str, Callable[..., Any]] = {
+    "double_top_reversal": _sig_double_top,
+    "double_bottom_reversal": _sig_double_bottom,
+    "head_shoulders_top": _sig_head_shoulders_top,
+    "inverse_head_shoulders": _sig_inverse_head_shoulders,
+    "higher_high_continuation": _sig_higher_high_continuation,
+    "lower_low_continuation": _sig_lower_low_continuation,
+    "flag_breakout": _sig_flag_breakout,
+    "ema_pullback": _sig_ema_pullback,
+    "ema_reclaim": _sig_ema_reclaim,
+    "ema_rejection": _sig_ema_rejection,
+    "exhaustion_reversal": _sig_exhaustion_reversal,
+    "rsi_divergence": _sig_rsi_divergence,
+    "bullish_engulfing": _sig_bullish_engulfing,
+    "bearish_engulfing": _sig_bearish_engulfing,
+    "hammer_reversal": _sig_hammer_reversal,
+    "shooting_star_reversal": _sig_shooting_star_reversal,
+    "inside_bar_breakout": _sig_inside_bar_breakout,
+    "outside_bar_reversal": _sig_outside_bar_reversal,
+    "three_bar_momentum": _sig_three_bar_momentum,
+    "volatility_squeeze_breakout": _sig_volatility_squeeze_breakout,
+    "gap_fill": _sig_gap_fill,
+    "gap_continuation": _sig_gap_continuation,
+    "liquidity_sweep_reversal": _sig_liquidity_sweep_reversal,
+    "opening_range_breakout": _sig_opening_range_breakout,
+}
 
 
 def template_signal(template: str, params: dict[str, Any] | None, bars: list[dict[str, float]],
@@ -332,7 +1043,12 @@ def template_signal(template: str, params: dict[str, Any] | None, bars: list[dic
     quality = 0.65
     note = ""
 
-    if template == "resistance_rejection":
+    if template in _EXTRA_PATTERNS:
+        ex = _EXTRA_PATTERNS[template](p, bars, i, ind, atr, tol, buf, res, sup, lookback)
+        if not ex:
+            return None
+        side, stop, quality, note = ex
+    elif template == "resistance_rejection":
         if h >= res - tol and c < res and c < o and c <= h - 0.45 * rng:
             side, stop, quality = -1, h + buf, 0.72
             note = f"rejected {lookback}-bar high {res:.5g}"

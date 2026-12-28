@@ -384,3 +384,42 @@ def test_live_validation_avg_rr_mode_summary_and_desk_orders_recent_winners(tmp_
     assert by_name["rapid_rsi2_scalp"]["live_score"] < learned["live_score"]
     text = discovery.summary_text(7)
     assert "Learned from price action" in text and "pa_resistance_rejection_nas100_5m" in text
+
+
+def test_wide_pattern_library_all_configured_and_detects_on_mixed_bars():
+    import random
+
+    from bot import discovery
+
+    assert len(discovery.TEMPLATES) >= 24
+    for template in discovery.TEMPLATES:
+        assert template in discovery.TEMPLATE_TITLES
+        assert template in discovery.TEMPLATE_RULES
+        assert discovery.PARAM_GRID.get(template)
+    assert set(discovery._EXTRA_PATTERNS) == set(discovery.TEMPLATES) - {
+        "resistance_rejection", "failed_breakout", "level_breakout",
+        "breakout_retest", "momentum_continuation", "range_fade"}
+
+    # Mixed market: trends, gaps, spikes and pullbacks exercise many patterns.
+    rnd = random.Random(7)
+    t0 = 1_700_000_000.0
+    px = 100.0
+    bars: list[dict[str, float]] = []
+    for k in range(700):
+        o = px + rnd.choice([-0.6, 0.0, 0.0, 0.45])
+        drift = 0.15 if (k // 60) % 2 == 0 else -0.12
+        c = o + drift + rnd.uniform(-0.5, 0.5)
+        h = max(o, c) + rnd.uniform(0.05, 0.6)
+        l = min(o, c) - rnd.uniform(0.05, 0.6)
+        bars.append({"t": t0 + k * 300.0, "o": o, "h": h, "l": l, "c": c})
+        px = c
+    ind = discovery.indicators(bars)
+    fired: set[str] = set()
+    for template in discovery.TEMPLATES:
+        for params in discovery.PARAM_GRID[template]:
+            if discovery.scan_signals(template, params, bars, ind):
+                fired.add(template)
+                break
+    assert len(fired) >= 20
+    assert {"double_top_reversal", "head_shoulders_top", "flag_breakout",
+            "gap_fill", "rsi_divergence", "volatility_squeeze_breakout"} <= fired
