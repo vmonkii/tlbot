@@ -171,6 +171,52 @@ def test_market_study_adds_named_setup_to_desk_and_scalp_strategy_trades_it(tmp_
     discovery.refresh_registries()
     assert mode not in SUPPORTED_STRATEGY_MODES
     assert mode not in desk._active_modes()[0]
+    # A retired setup stays visible on the desk card list, marked retired.
+    assert any(r["name"] == mode and r["status"] == "retired" for r in desk.library_cards())
+
+    # Retired is not forever: when the setup passes again it comes back by itself.
+    reg = discovery.registry()
+    reg["rotation"] = 0
+    discovery._save_registry(reg)
+    res4 = discovery.learn_cycle(fetch_fn=lambda s, tf, lim: bars, now=1_800_003_600, max_pairs=1)
+    assert mode in res4["new"] or mode in res4["updated"]
+    assert discovery.registry()["strategies"][mode]["status"] in ("library", "learning")
+    discovery.refresh_registries()
+    assert mode in SUPPORTED_STRATEGY_MODES
+    events = [str(h.get("event") or "") for h in discovery.registry()["strategies"][mode]["history"]]
+    assert any(ev == "reactivated:library" or ev == "reactivated:learning"
+               or ev in ("status:retired->library", "status:retired->learning") for ev in events)
+    assert any(r["name"] == mode and r["status"] in ("library", "learning")
+               for r in desk.library_cards())
+
+
+def test_no_cap_on_active_setups_and_every_qualifying_template_is_kept(tmp_path, monkeypatch):
+    _env(tmp_path, monkeypatch)
+    from bot import discovery
+
+    now = 1_800_000_000
+    reg = discovery.registry()
+    for k in range(14):
+        mode = f"pa_resistance_rejection_dummy{k}_5m"
+        reg["strategies"][mode] = {
+            "mode": mode, "title": f"Dummy {k}", "template": "resistance_rejection",
+            "symbol": f"DUMMY{k}", "tf": 300, "timeframe": "5m",
+            "params": {"lookback": 20, "rr": 2.0}, "status": "library",
+            "metrics": {"n": 30, "exp_r": 0.3, "avg_r": 0.3, "avg_rr": 2.0, "win_rate": 0.5,
+                        "profit_factor": 1.6, "total_r": 9.0, "max_dd": 1.0,
+                        "recent_exp_r": 0.2, "recent_n": 10},
+            "train": {"n": 20, "exp_r": 0.25}, "test": {"n": 10, "exp_r": 0.35},
+            "created_at": now, "updated_at": now, "card_id": "", "history": [], "warnings": [],
+        }
+    reg["rotation"] = 0
+    discovery._save_registry(reg)
+    res = discovery.learn_cycle(fetch_fn=lambda s, tf, lim: _bars(), now=now, max_pairs=1)
+    assert res["new"] and not res["retired"]
+    active = [m for m, e in discovery.registry()["strategies"].items()
+              if e.get("status") in ("library", "learning")]
+    assert len(active) > 14
+    # More than two templates qualify on this market; all of them are kept.
+    assert len(res["new"]) >= 3
 
 
 def test_shadow_winners_revive_skipped_setup_and_feed_daily_plan(tmp_path, monkeypatch):

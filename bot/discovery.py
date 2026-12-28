@@ -9,7 +9,9 @@ Three jobs, all from price bars and the bot's own trade log:
    mode (``pa_...``), is added to the Quant Desk library and is replayed by the
    background backtest like every other setup. It is re-tested every cycle;
    its average R, average win/loss (avg RR), recent R and status update on the
-   card. A setup that turns negative is marked watch or retired automatically.
+   card. There is no cap on how many setups can be active or shown. A setup
+   that turns negative is marked watch or retired automatically, and it comes
+   back when its results turn positive again.
 
 2. Skipped-move learning: when the brain skips a setup (daily plan or a failed
    live backtest), AllOut records a shadow candidate. Price is checked on later
@@ -38,7 +40,6 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 SCHEMA = 1
-MAX_ACTIVE_LEARNED = 12
 MIN_DISCOVERY_TRADES = 12
 MAX_HOLD_BARS = 40
 DEFAULT_BARS_LIMIT = 900
@@ -1201,6 +1202,17 @@ def reflect_cycle(store: Any = None, fetch_fn: Callable[..., Any] | None = None,
 # -------------------------------------------------------------------- cycle ---
 def _discovery_symbols(store: Any = None) -> list[str]:
     symbols: list[str] = []
+    # Symbols the user actually watches come first; shadows and the defaults follow.
+    if store is not None:
+        try:
+            from bot import live_validation
+            from bot.brain import Brain
+            brain = Brain.for_store(store)
+            for uid in live_validation._user_ids(store)[:4]:
+                opts = brain.settings(int(uid)).get("allout") or {}
+                symbols.extend(str(s).upper() for s in (opts.get("symbols") or []) if s)
+        except Exception:  # noqa: BLE001
+            pass
     try:
         for r in _load_shadow().get("resolved", [])[-30:]:
             sym = str(r.get("symbol") or "").upper()
@@ -1212,16 +1224,6 @@ def _discovery_symbols(store: Any = None) -> list[str]:
                 symbols.append(sym)
     except Exception:  # noqa: BLE001
         pass
-    if store is not None:
-        try:
-            from bot import live_validation
-            from bot.brain import Brain
-            brain = Brain.for_store(store)
-            for uid in live_validation._user_ids(store)[:4]:
-                opts = brain.settings(int(uid)).get("allout") or {}
-                symbols.extend(str(s).upper() for s in (opts.get("symbols") or [])[:12] if s)
-        except Exception:  # noqa: BLE001
-            pass
     try:
         from bot.brain import DEFAULT_ALLOUT_SYMBOLS
         symbols.extend(str(s).upper() for s in DEFAULT_ALLOUT_SYMBOLS)
@@ -1231,7 +1233,7 @@ def _discovery_symbols(store: Any = None) -> list[str]:
     for s in symbols:
         if s and s not in out:
             out.append(s)
-    return out[:12] or ["BTCUSD", "NAS100", "EURUSD"]
+    return out or ["BTCUSD", "NAS100", "EURUSD"]
 
 
 def pair_rotation(store: Any = None, reg: dict[str, Any] | None = None) -> list[tuple[str, int]]:
@@ -1336,19 +1338,24 @@ def learn_cycle(store: Any = None, fetch_fn: Callable[..., Any] | None = None,
                 if template not in best_by_template or sc > best_by_template[template][0]:
                     best_by_template[template] = (sc, params, rep)
         candidates = sorted(best_by_template.items(), key=lambda kv: -kv[1][0])
-        for template, (sc, params, rep) in candidates[:2]:
+        # Every template that passes is kept. What works works: no cap on the
+        # number of learned setups, and a retired one can return when it passes.
+        for template, (sc, params, rep) in candidates:
             mode = mode_name(template, sym, tf)
             e = reg["strategies"].get(mode)
             if isinstance(e, dict):
                 if e.get("status") in ("retired", "watch"):
+                    m = rep["metrics"]
+                    back = ("library" if (int(m.get("n") or 0) >= 20
+                                          and int(rep["test"].get("n") or 0) >= 6) else "learning")
                     e.update({
-                        "status": "learning", "params": dict(params), "metrics": rep["metrics"],
+                        "status": back, "params": dict(params), "metrics": m,
                         "train": rep["train"], "test": rep["test"], "updated_at": now_ts,
                     })
                     e.pop("retired_at", None)
                     e.setdefault("history", []).append({
-                        "ts": now_ts, "event": "reactivated",
-                        "avg_r": round(float(rep["metrics"].get("exp_r") or 0.0), 4)})
+                        "ts": now_ts, "event": f"reactivated:{back}",
+                        "avg_r": round(float(m.get("exp_r") or 0.0), 4)})
                     changed = True
                     results["new"].append(mode)
                 elif sc > _entry_score(e) + 0.03:
@@ -1361,18 +1368,6 @@ def learn_cycle(store: Any = None, fetch_fn: Callable[..., Any] | None = None,
                     changed = True
                     results["updated"].append(mode)
                 continue
-            active = [x for x in reg["strategies"].values() if x.get("status") in ("library", "learning")]
-            if len(active) >= MAX_ACTIVE_LEARNED:
-                worst = min(active, key=_entry_score)
-                if sc <= _entry_score(worst):
-                    continue
-                worst["status"] = "retired"
-                worst["updated_at"] = now_ts
-                worst.setdefault("history", []).append({
-                    "ts": now_ts, "event": "retired:replaced",
-                    "avg_r": round(float((worst.get("metrics") or {}).get("exp_r") or 0.0), 4)})
-                changed = True
-                results["retired"].append(worst["mode"])
             reg["strategies"][mode] = _new_entry(template, params, sym, int(tf), rep, now_ts)
             changed = True
             results["new"].append(mode)
