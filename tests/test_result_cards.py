@@ -101,3 +101,16 @@ def test_repo_has_anime_art_for_every_result_mood():
         assert all(p.suffix == ".jpg" for p in found)
         assert all(p.name.startswith(f"{bucket}_") for p in found), f"{bucket} uses its own art"
     assert sum(counts.values()) >= 100, f"pool should have about 100 characters: {counts}"
+
+
+def test_each_character_lives_in_one_mood_bucket_only():
+    seen: dict[str, str] = {}
+    for bucket in rc.BUCKETS:
+        for path in rc.assets(bucket):
+            name = path.stem.split("_", 1)[1]
+            assert name not in seen, f"{name} is in both {seen[name]} and {bucket}"
+            seen[name] = bucket
+    assert len(seen) >= 100
+    # Known example: Nami smiles, so her card can only appear on a win.
+    assert "nami" in {p.stem.split("_", 1)[1] for p in rc.assets("win")}
+    assert "nami" not in {p.stem.split("_", 1)[1] for p in rc.assets("loss") + rc.assets("bigloss")}

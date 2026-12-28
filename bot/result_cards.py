@@ -8,8 +8,10 @@ the result is not breakeven. The picture comes from the result bucket:
   bigloss -> big losses (<= -0.75R): defeated / despairing characters
   loss    -> smaller losses: sad / unlucky characters
 
-Assets live in bot/anime_cards/ as <bucket>_<character>.jpg. The pool holds
-100 real anime characters (25 per bucket); character art comes from AniList.
+Assets live in bot/anime_cards/ as <bucket>_<character>.jpg. Every character
+lives in exactly one mood bucket, so a smiling face can never show on a loss
+and a sad face can never show on a win. The pool holds 104 anime characters
+(25 to 29 per bucket); character art comes from AniList.
 The PnL figure is drawn on the picture itself with Pillow; the caption carries
 the trade details.
 """
