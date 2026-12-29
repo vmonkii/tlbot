@@ -619,7 +619,18 @@ class AllOutScanner:
                 and float(getattr(base, 'trailing_stop_points', 0.0) or 0.0) <= 0
                 and float(getattr(base, 'trailing_lock_in_points', 0.0) or 0.0) > 0
             )
-            if not legacy_unset:
+            # A saved ATR trail (the live config) cannot resolve when the caller
+            # has no ATR: chart setups and adopted positions pass none. Use the
+            # same tested R trail instead of silently turning trailing off.
+            atr_missing = False
+            if (str(getattr(base, 'trailing_mode', 'points') or 'points').lower() == 'atr'
+                    and float(getattr(base, 'trailing_value', 0.0) or 0.0) > 0):
+                try:
+                    atr_ok = atr is not None and math.isfinite(float(atr)) and float(atr) > 0
+                except (TypeError, ValueError):
+                    atr_ok = False
+                atr_missing = not atr_ok
+            if not (legacy_unset or atr_missing):
                 return None
             risk = 0.0
             if stop_price is not None and math.isfinite(stop_price) and stop_price > 0 and price > 0:
@@ -630,7 +641,9 @@ class AllOutScanner:
                 risk = price * 0.006
             if risk <= 0:
                 return None
-            return 0.8 * risk, 1.0 * risk, 0.0
+            want_act = float(act or 0.0) if math.isfinite(float(act or 0.0)) else 0.0
+            want_lock = float(lock or 0.0) if math.isfinite(float(lock or 0.0)) else 0.0
+            return 0.8 * risk, (want_act if want_act > 0 else risk), max(0.0, want_lock)
         return max(0.0, trail), max(0.0, act), max(0.0, lock)
 
     @property
@@ -1322,6 +1335,21 @@ class AllOutScanner:
         target = self._finite_number(row.get('take_profit'))
         if target is None or target <= 0 or side * (target - price) <= 0:
             target = None
+        plan: dict[str, Any] = {}
+        try:
+            # Adopted positions learn too: protect gains once the reviews have data.
+            from bot import discovery
+            plan = discovery.exit_plan(self.uid, symbol, 'adopted', 0, account=self.plan.mode,
+                                       hour=time.gmtime(now).tm_hour)
+            if self.trail_enabled and int(plan.get('n') or 0) >= 8:
+                adj = discovery.apply_exit_plan(
+                    plan, side=side, entry=entry, stop=stop, target=None,
+                    trail=trail, activate=activate, lock=lock)
+                trail = float(adj.get('trail') or 0.0)
+                activate = float(adj.get('activate') or 0.0)
+                lock = float(adj.get('lock') or 0.0)
+        except Exception:  # noqa: BLE001 - learning must never block adoption
+            plan = {}
         base = self.config.strategy
         risk_pct = min(float(getattr(base, 'max_risk_percent', 0.0) or 0.0),
                        float(getattr(base, 'min_risk_percent', 0.0) or 0.0))
@@ -1340,7 +1368,7 @@ class AllOutScanner:
             symbol=symbol, mode='adopted', tf=0, side=side, quality=0.0,
             setup_label='', market=market, risk_mult=1.0,
             risk_why='adopted open position', planned_rr=None,
-            note='adopted open position', source='adopted', now=now, plan={},
+            note='adopted open position', source='adopted', now=now, plan=plan,
             entry=entry, stop=stop, target=target, qty=qty, risk_pct=risk_pct)
         trade = PaperTrade(
             symbol, 'adopted', 0, side, entry, stop, target, qty,
@@ -3669,7 +3697,8 @@ class AllOutScanner:
         if qty <= 0:
             return sizing_why or 'risk budget cannot cover the minimum size.'
         trail = act = lock = 0.0
-        rules = self._trail_rules(symbol, price) if self.trail_enabled else None
+        rules = (self._trail_rules(symbol, price, stop_price=stop)
+                 if self.trail_enabled else None)
         if rules:
             trail, act, lock = rules
         plan: dict[str, Any] = {}
@@ -3678,7 +3707,7 @@ class AllOutScanner:
             plan = discovery.exit_plan(
                 self.uid, symbol, 'chart_setup', bar_tf, account=self.plan.mode,
                 setup_label=label, hour=time.gmtime(now).tm_hour)
-            if int(plan.get('n') or 0) >= 8:
+            if self.trail_enabled and int(plan.get('n') or 0) >= 8:
                 adj = discovery.apply_exit_plan(
                     plan, side=side, entry=price, stop=stop, target=target,
                     trail=trail, activate=act, lock=lock)

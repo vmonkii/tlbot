@@ -945,3 +945,36 @@ def test_long_stop_checks_the_bid_not_the_ask(tmp_path, monkeypatch):
     asyncio.run(sc._tick("EURUSD", 1.10000, now, bid=1.09850))
     assert "EURUSD" not in sc.positions
     assert sc.last_exit == "stop"
+
+
+def test_adopted_position_gets_r_trail_when_config_uses_atr(tmp_path):
+    import time
+
+    from bot.allout import AllOutScanner, ExecPlan
+    from bot.brain import Brain
+    from bot.models import StrategySettings, UserConfig
+
+    cfg = UserConfig(broker="tradelocker",
+                     credentials={"environment": "demo", "selected_environment": "demo"},
+                     account_id="2284270", account_spec="HEROFX#5")
+    cfg.strategy = StrategySettings.from_dict({
+        "trailing_mode": "atr", "trailing_value": 1.5,
+        "trailing_activation_mode": "r", "trailing_activation_value": 1.0,
+        "trailing_lock_mode": "r", "trailing_lock_value": 0.0,
+        "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
+        "trailing_lock_in_points": 0.0,
+    })
+    plan = ExecPlan("demo", account_id="2284270", account_spec="HEROFX#5", broker="tradelocker")
+    sc = AllOutScanner(1, cfg, Brain(tmp_path / "adopt_atr.db"),
+                       {"scope": "all", "style": "all", "symbols": ["EURUSD"],
+                        "timeframes": [60, 300, 900]}, plan=plan)
+    client = _AdoptClient(
+        [{"symbol": "EURUSD", "instrument_id": 11, "qty": 0.5, "side": "buy",
+          "entry_price": 1.05, "opened_at": None, "stop_loss": None, "take_profit": None}],
+        {"EURUSD": 1.10},
+    )
+    sc._client = client
+    asyncio.run(sc._adopt_open_positions(client, time.time()))
+    trade = sc.positions["EURUSD"]
+    assert trade.trail > 0 and trade.activate > 0
+    assert trade.sent_stop == 0.0

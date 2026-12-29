@@ -346,3 +346,32 @@ def test_chart_entry_keeps_sub_one_r_target(tmp_path):
     p = sc.positions["XAUUSD"]
     rr = abs(p.target - p.entry) / abs(p.entry - p.stop)
     assert 0.4 < rr < 0.6
+
+
+def test_chart_setup_with_atr_trail_config_still_gets_a_trail(tmp_path):
+    # Live config trails in ATR units. Chart setup alerts carry no ATR: the
+    # scanner must fall back to the R trail instead of leaving trail=0.
+    from bot.models import StrategySettings
+
+    class Client:
+        def get_last_price(self, symbol):
+            return 3760.8
+
+    cfg = UserConfig(broker="tradelocker")
+    cfg.strategy = StrategySettings.from_dict({
+        "trailing_mode": "atr", "trailing_value": 1.5,
+        "trailing_activation_mode": "r", "trailing_activation_value": 1.0,
+        "trailing_lock_mode": "r", "trailing_lock_value": 0.0,
+        "trailing_stop_points": 0.0, "trailing_activation_points": 0.0,
+        "trailing_lock_in_points": 0.0,
+    })
+    sc = AllOutScanner(1, cfg, Brain(tmp_path / "atrchart.db"),
+                       {"exec": "paper", "scope": "all"})
+    sc.running = True
+    assert sc.request_chart_entry("MGC", -1, 11.39, 2.0, "MGC") == ""
+    asyncio.run(sc._drain_chart_queue(Client()))
+    p = sc.positions["XAUUSD"]
+    risk = abs(p.entry - p.initial_stop)
+    assert risk > 0 and p.trail > 0 and p.activate > 0
+    assert abs(p.trail - 0.8 * risk) < 1e-6
+    assert abs(p.activate - risk) < 1e-6
