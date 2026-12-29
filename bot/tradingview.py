@@ -920,6 +920,97 @@ def history_closes(name: str, interval: str = "15", limit: int = 260) -> list[fl
     return [float(b["c"]) for b in bars if b.get("c") is not None][-int(limit):]
 
 
+FINE_MS = 60_000
+
+
+def fine_history(name: str, start_ms: int, end_ms: int, *, max_minutes: int = 16000,
+                 budget_s: float = 25.0) -> list[dict[str, float]]:
+    """Real 1-minute bars inside a coarse candle window, from the same feed.
+
+    Crypto comes from Binance klines (paged newest first, up to max_minutes,
+    and stops paging after budget_s seconds). FX, spot metals and index CFDs
+    come from the MT5 (biquote) 1m feed, which keeps only recent minutes.
+    Other markets use Yahoo Finance 1m bars (last 7 days only). Returns
+    completed bars inside [start_ms, end_ms); [] when the window is out of
+    reach. Raises only when no page could be fetched.
+    """
+    now_ms = int(time.time() * 1000)
+    end_ms = min(int(end_ms), (now_ms // FINE_MS) * FINE_MS)
+    start_ms = max(int(start_ms), end_ms - int(max_minutes) * FINE_MS)
+    if start_ms >= end_ms:
+        return []
+    tv = tv_symbol(name)
+    headers = {"User-Agent": UA}
+    out: list[dict[str, float]] = []
+    if tv.startswith("BINANCE:"):
+        sym = tv.split(":", 1)[1]
+        pages: list[tuple[int, int]] = []
+        cur_end = end_ms
+        for _ in range(int(max_minutes) // 1000 + 2):
+            if cur_end <= start_ms:
+                break
+            s = max(start_ms, cur_end - 1000 * FINE_MS)
+            pages.append((s, cur_end))
+            cur_end = s
+        deadline = time.time() + max(0.5, float(budget_s))
+        for s, e in pages:
+            if out and time.time() >= deadline:
+                break
+            try:
+                r = requests.get(BINANCE_KLINES, params={
+                    "symbol": sym, "interval": "1m", "startTime": s,
+                    "endTime": e - 1, "limit": 1000}, headers=headers, timeout=10)
+                r.raise_for_status()
+                rows = r.json()
+            except Exception as exc:  # noqa: BLE001 - keep pages already fetched
+                log.debug("fine bars failed for %s (%s)", name, type(exc).__name__)
+                if not out:
+                    raise
+                break
+            if not isinstance(rows, list) or not rows:
+                continue
+            for k in rows:
+                try:
+                    t_ms = int(k[0])
+                    bar = {"t": t_ms, "o": float(k[1]), "h": float(k[2]),
+                           "l": float(k[3]), "c": float(k[4])}
+                except (IndexError, TypeError, ValueError):
+                    continue
+                if start_ms <= t_ms < end_ms and t_ms + FINE_MS <= now_ms:
+                    out.append(bar)
+        out.sort(key=lambda b: b["t"])
+        return out
+    bq = _biquote_symbol(name, tv)
+    if bq:
+        try:
+            raw = _biquote_bars(bq, "1", 1000)
+        except Exception as exc:  # noqa: BLE001 - caller falls back to coarse bars
+            log.debug("fine bars failed for %s (%s)", name, type(exc).__name__)
+            return []
+        return [b for b in raw if start_ms <= int(b["t"]) < end_ms
+                and int(b["t"]) + FINE_MS <= now_ms]
+    ysym = _yahoo_symbol(name, tv)
+    if not ysym:
+        return []
+    try:
+        r = requests.get(YAHOO_CHART + urllib.parse.quote(ysym, safe=""),
+                         params={"range": "7d", "interval": "1m"}, headers=headers, timeout=12)
+        r.raise_for_status()
+        res = r.json()["chart"]["result"][0]
+        ts = res.get("timestamp") or []
+        q = res["indicators"]["quote"][0]
+        for t, o, h, l, c in zip(ts, q["open"], q["high"], q["low"], q["close"]):
+            if None in (o, h, l, c):
+                continue
+            t_ms = int(t) * 1000
+            if start_ms <= t_ms < end_ms and t_ms + FINE_MS <= now_ms:
+                out.append({"t": t_ms, "o": float(o), "h": float(h), "l": float(l), "c": float(c)})
+    except Exception as exc:  # noqa: BLE001 - caller falls back to coarse bars
+        log.debug("fine bars failed for %s (%s)", name, type(exc).__name__)
+        return []
+    return out
+
+
 def _ema_series(values: list[float], span: int) -> list[float]:
     if not values:
         return []

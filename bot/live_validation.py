@@ -5,8 +5,9 @@ OHLC bars from the existing market-data layer, runs the real ScalpStrategy
 signals, and simulates entries/exits conservatively:
 
   * entry at the next bar's open after a setup signal
-  * stop checked before target on every bar
-  * trailing stop only ratchets after the bar closes (no look-ahead)
+  * real 1-minute bars give the order of events inside each candle when the
+    feed has them; without them, stop is checked before target (conservative)
+  * trailing stop only ratchets after a closed bar or minute (no look-ahead)
   * round-trip costs from bot.costs are always subtracted
   * max hold bars and partial-profit rules mirror the live scanner
 
@@ -147,10 +148,11 @@ def fresh_check(user_id: Any, symbol: str, mode: str, tf: int, *,
         return None
     if len(bars) < 120:
         return None
+    fine = fetch_fine_bars(symbol, int(tf), bars, budget_s=2.0)
     try:
         rep = replay_cell(symbol, int(tf), [mode], bars, base_settings=base_settings,
                           cost_overrides=cost_overrides, min_rr=min_rr,
-                          fee_gate_x=fee_gate_x, trail_enabled=trail_enabled)
+                          fee_gate_x=fee_gate_x, trail_enabled=trail_enabled, fine_bars=fine)
     except Exception:  # noqa: BLE001
         return None
     met = (rep.get("results") or {}).get(mode) or {}
@@ -161,6 +163,8 @@ def fresh_check(user_id: Any, symbol: str, mode: str, tf: int, *,
             "exp_r": float(met.get("exp_r") or 0.0),
             "recent_exp_r": float(met.get("recent_exp_r") or 0.0),
             "recent_n": int(met.get("recent_n") or 0),
+            "fine_n": int(met.get("fine_n") or 0),
+            "path": "1m" if int(met.get("fine_n") or 0) > 0 else "bar",
             "status": met.get("status") or "thin", "error": "", "source": "fresh replay"}
 
 
@@ -264,6 +268,60 @@ def fetch_bars(symbol: str, tf: int, limit: int = BARS_LIMIT) -> list[dict[str, 
         return []
 
 
+def fetch_fine_bars(symbol: str, tf: int, bars: list[dict[str, float]], *,
+                    budget_s: float = 25.0) -> list[dict[str, float]]:
+    """Real 1-minute bars for the replay window; [] when the feed has none.
+
+    These are the inner path of each coarse candle. Finer data can only make
+    the replay more exact, so any failure returns [] and the coarse bars are
+    used as before. budget_s caps the download time (the entry gate uses a
+    short budget so a decision is never held up by history paging).
+    """
+    try:
+        tf = int(tf or 0)
+        if tf < 300 or tf > 14400 or not bars or len(bars) < 2:
+            return []
+        end_ms = (float(bars[-1]["t"]) + tf) * 1000.0
+        if end_ms < time.time() * 1000.0 - 7 * 86400 * 1000.0:
+            return []                       # only recent windows have 1m data
+        start_ms = float(bars[0]["t"]) * 1000.0
+        from bot import tradingview
+        rows = tradingview.fine_history(symbol, int(start_ms), int(end_ms), budget_s=budget_s)
+        return _norm_bars(rows)[-20000:]
+    except Exception as exc:  # noqa: BLE001 - keep the coarse replay working
+        log.info("fine bars fetch failed %s %s: %s", symbol, tf, type(exc).__name__)
+        return []
+
+
+def _fine_map(bars: list[dict[str, float]], tf: int,
+              fine_bars: list[dict[str, float]] | None) -> dict[int, list[dict[str, float]]]:
+    """Coarse bar index -> its 1-minute sub-bars, only when the cover is full."""
+    out: dict[int, list[dict[str, float]]] = {}
+    if not fine_bars or not bars:
+        return out
+    tf_f = float(int(tf or 0))
+    if tf_f < 120:
+        return out
+    expected = int(round(tf_f / 60.0))
+    fine = sorted(fine_bars, key=lambda b: float(b["t"]))
+    k, nf = 0, len(fine)
+    for i, bar in enumerate(bars):
+        t0 = float(bar["t"])
+        t1 = t0 + tf_f
+        while k < nf and float(fine[k]["t"]) < t0 - 1e-6:
+            k += 1
+        j = k
+        while j < nf and float(fine[j]["t"]) < t1 - 1e-6:
+            j += 1
+        if j > k:
+            subs = fine[k:j]
+            if (len(subs) == expected and abs(float(subs[0]["t"]) - t0) < 1e-6
+                    and abs(float(subs[-1]["t"]) - (t1 - 60.0)) < 1e-6):
+                out[i] = subs
+            k = j
+    return out
+
+
 def _cost_price(symbol: str, price: float, overrides: dict[str, Any] | None = None) -> float:
     try:
         from bot.costs import round_trip_cost_price
@@ -273,10 +331,43 @@ def _cost_price(symbol: str, price: float, overrides: dict[str, Any] | None = No
 
 
 # --------------------------------------------------------------------- signals
+def _maybe_take_partial(pos: dict[str, Any], hi: float, lo: float) -> None:
+    """Book the partial-profit slice when a bar or minute reaches its level."""
+    pa = float(pos.get("partial_at_r") or 0.0)
+    if pa <= 0 or pos["partial_done"] or pos["partial_fraction"] <= 0:
+        return
+    level = pos["entry"] + pos["side"] * pa * pos["risk"]
+    touched = (hi >= level) if pos["side"] > 0 else (lo <= level)
+    if touched:
+        frac = pos["partial_fraction"]
+        pos["partial_r"] += frac * (pa - pos["cost"] / pos["risk"])
+        pos["qty_left"] -= frac
+        pos["partial_done"] = True
+
+
+def _ratchet_trail(pos: dict[str, Any], hi: float, lo: float) -> None:
+    """Move the trailing stop after a closed bar or minute (closed info only)."""
+    if pos["trail"] <= 0:
+        return
+    if pos["side"] > 0:
+        pos["best"] = max(pos["best"], hi)
+        if pos["activate"] <= 0 or pos["best"] >= pos["entry"] + pos["activate"]:
+            cand = pos["best"] - pos["trail"]
+            if cand > pos["stop"]:
+                pos["stop"] = cand
+    else:
+        pos["best"] = min(pos["best"], lo)
+        if pos["activate"] <= 0 or pos["best"] <= pos["entry"] - pos["activate"]:
+            cand = pos["best"] + pos["trail"]
+            if cand < pos["stop"]:
+                pos["stop"] = cand
+
+
 def _simulate_mode(bars: list[dict[str, float]], signals: list[dict[str, Any]], mode: str,
                    symbol: str, *, cost_overrides: dict[str, Any] | None = None,
                    min_rr: float = 1.5, fee_gate_x: float = 1.5,
-                   trail_enabled: bool = True, always_in: bool = False) -> list[dict[str, Any]]:
+                   trail_enabled: bool = True, always_in: bool = False,
+                   fine_by_bar: dict[int, list[dict[str, float]]] | None = None) -> list[dict[str, Any]]:
     """Conservative trade simulation for one mode's real signals."""
     if not signals or len(bars) < 2:
         return []
@@ -309,6 +400,7 @@ def _simulate_mode(bars: list[dict[str, float]], signals: list[dict[str, Any]], 
             "entry": pos["entry"], "exit": exit_price, "risk": risk,
             "gross_r": gross_r, "net_r": net_r, "reason": reason, "mode": mode,
             "bars": j - pos["entry_i"], "entry_t": bars[pos["entry_i"]]["t"], "exit_t": bars[j]["t"],
+            "fine": bool(pos.get("fine")),
         })
         pos = None
 
@@ -379,54 +471,70 @@ def _simulate_mode(bars: list[dict[str, float]], signals: list[dict[str, Any]], 
                         "partial_fraction": max(0.0, min(0.95, float(sig.get("partial_fraction") or 0.0))),
                         "partial_done": False, "partial_r": 0.0, "qty_left": 1.0,
                         "max_hold": int(sig.get("max_hold") or default_hold),
+                        "fine": False,
                     }
         # 2) manage the open position on this bar (stop first = conservative)
         if pos is not None:
             side = pos["side"]
-            hit_stop = (bar["l"] <= pos["stop"]) if side > 0 else (bar["h"] >= pos["stop"])
-            if hit_stop:
-                fill = pos["stop"]
-                if side > 0 and bar["o"] < fill:
-                    fill = bar["o"]
-                elif side < 0 and bar["o"] > fill:
-                    fill = bar["o"]
-                close_pos(fill, i, "stop")
+            subs = fine_by_bar.get(i) if fine_by_bar else None
+            if subs:
+                # Real 1-minute path inside this candle: stop, partial, target
+                # and the trailing ratchet happen in true time order. Gaps fill
+                # at the minute open; stop stays first when one minute hits both.
+                pos["fine"] = True
+                for fb in subs:
+                    fh, fl, fo = float(fb["h"]), float(fb["l"]), float(fb["o"])
+                    hit_stop = (fl <= pos["stop"]) if side > 0 else (fh >= pos["stop"])
+                    if hit_stop:
+                        fill = pos["stop"]
+                        if side > 0 and fo < fill:
+                            fill = fo
+                        elif side < 0 and fo > fill:
+                            fill = fo
+                        close_pos(fill, i, "stop")
+                        break
+                    if i > pos["entry_i"]:
+                        _maybe_take_partial(pos, fh, fl)
+                    hit_tgt = pos["target"] is not None and (
+                        (fh >= pos["target"]) if side > 0 else (fl <= pos["target"]))
+                    if hit_tgt:
+                        close_pos(pos["target"], i, "target")
+                        break
+                    _ratchet_trail(pos, fh, fl)   # trail moves only after the minute closes
+                if pos is not None:
+                    if pos.get("max_hold") and i - pos["entry_i"] >= int(pos["max_hold"]):
+                        close_pos(bar["c"], i, "time")
+                    elif mode in ("orb_retest_5m", "orb_retest_momentum_5m"):
+                        et = datetime.fromtimestamp(float(bar["t"]), ZoneInfo("America/New_York"))
+                        if et.weekday() >= 5 or (et.hour * 60 + et.minute) >= 960:
+                            close_pos(bar["c"], i, "eod_flat")
             else:
-                hit_tgt = pos["target"] is not None and (
-                    (bar["h"] >= pos["target"]) if side > 0 else (bar["l"] <= pos["target"]))
-                # partial profit before full target (after stop check)
-                pa = float(pos.get("partial_at_r") or 0.0)
-                if pa > 0 and not pos["partial_done"] and pos["partial_fraction"] > 0 and i > pos["entry_i"]:
-                    level = pos["entry"] + side * pa * pos["risk"]
-                    touched = (bar["h"] >= level) if side > 0 else (bar["l"] <= level)
-                    if touched:
-                        frac = pos["partial_fraction"]
-                        pos["partial_r"] += frac * (pa - pos["cost"] / pos["risk"])
-                        pos["qty_left"] -= frac
-                        pos["partial_done"] = True
-                if hit_tgt:
-                    close_pos(pos["target"], i, "target")
-                elif pos.get("max_hold") and i - pos["entry_i"] >= int(pos["max_hold"]):
-                    close_pos(bar["c"], i, "time")
-                elif mode in ("orb_retest_5m", "orb_retest_momentum_5m"):
-                    et = datetime.fromtimestamp(float(bar["t"]), ZoneInfo("America/New_York"))
-                    if et.weekday() >= 5 or (et.hour * 60 + et.minute) >= 960:
-                        close_pos(bar["c"], i, "eod_flat")
+                # No 1m path for this candle: coarse bar, stop before target.
+                hit_stop = (bar["l"] <= pos["stop"]) if side > 0 else (bar["h"] >= pos["stop"])
+                if hit_stop:
+                    fill = pos["stop"]
+                    if side > 0 and bar["o"] < fill:
+                        fill = bar["o"]
+                    elif side < 0 and bar["o"] > fill:
+                        fill = bar["o"]
+                    close_pos(fill, i, "stop")
                 else:
-                    # ratchet trailing stop AFTER the bar (uses only closed info)
-                    if pos is not None and pos["trail"] > 0:
-                        if side > 0:
-                            pos["best"] = max(pos["best"], bar["h"])
-                            if pos["activate"] <= 0 or pos["best"] >= pos["entry"] + pos["activate"]:
-                                cand = pos["best"] - pos["trail"]
-                                if cand > pos["stop"]:
-                                    pos["stop"] = cand
-                        else:
-                            pos["best"] = min(pos["best"], bar["l"])
-                            if pos["activate"] <= 0 or pos["best"] <= pos["entry"] - pos["activate"]:
-                                cand = pos["best"] + pos["trail"]
-                                if cand < pos["stop"]:
-                                    pos["stop"] = cand
+                    hit_tgt = pos["target"] is not None and (
+                        (bar["h"] >= pos["target"]) if side > 0 else (bar["l"] <= pos["target"]))
+                    # partial profit before full target (after stop check)
+                    if i > pos["entry_i"]:
+                        _maybe_take_partial(pos, bar["h"], bar["l"])
+                    if hit_tgt:
+                        close_pos(pos["target"], i, "target")
+                    elif pos.get("max_hold") and i - pos["entry_i"] >= int(pos["max_hold"]):
+                        close_pos(bar["c"], i, "time")
+                    elif mode in ("orb_retest_5m", "orb_retest_momentum_5m"):
+                        et = datetime.fromtimestamp(float(bar["t"]), ZoneInfo("America/New_York"))
+                        if et.weekday() >= 5 or (et.hour * 60 + et.minute) >= 960:
+                            close_pos(bar["c"], i, "eod_flat")
+                    else:
+                        # ratchet trailing stop AFTER the bar (uses only closed info)
+                        _ratchet_trail(pos, bar["h"], bar["l"])
         # 3) signal on this bar's close (enters at next bar's open)
         sig = by_bar.get(i)
         if sig is not None:
@@ -494,7 +602,8 @@ def _status(n: int, exp_r: float, recent_exp_r: float) -> str:
 
 def replay_cell(symbol: str, tf: int, modes: list[str], bars: list[dict[str, float]], *,
                 base_settings: Any, cost_overrides: dict[str, Any] | None = None,
-                min_rr: float = 1.5, fee_gate_x: float = 1.5, trail_enabled: bool = True) -> dict[str, Any]:
+                min_rr: float = 1.5, fee_gate_x: float = 1.5, trail_enabled: bool = True,
+                fine_bars: list[dict[str, float]] | None = None) -> dict[str, Any]:
     """Replay all requested modes on one symbol/timeframe with the real strategy code."""
     from dataclasses import replace
 
@@ -502,7 +611,8 @@ def replay_cell(symbol: str, tf: int, modes: list[str], bars: list[dict[str, flo
     from bot.strategy import ScalpStrategy
 
     if not bars or len(bars) < 120 or not modes:
-        return {"symbol": symbol, "tf": tf, "bars": len(bars), "results": {}, "signals": {}}
+        return {"symbol": symbol, "tf": tf, "bars": len(bars), "results": {}, "signals": {},
+                "fine_bars": 0, "fine_bars_used": 0}
     tick = max(1e-9, float(bars[-1]["c"]) * 1e-6)
     try:
         from bot.engine import _asset_class_for
@@ -514,7 +624,9 @@ def replay_cell(symbol: str, tf: int, modes: list[str], bars: list[dict[str, flo
     try:
         strat = ScalpStrategy(settings)
     except Exception:  # noqa: BLE001
-        return {"symbol": symbol, "tf": tf, "bars": len(bars), "results": {}, "signals": {}}
+        return {"symbol": symbol, "tf": tf, "bars": len(bars), "results": {}, "signals": {},
+                "fine_bars": 0, "fine_bars_used": 0}
+    fine_by_bar = _fine_map(bars, tf, fine_bars)
     per_mode: dict[str, list[dict[str, Any]]] = {m: [] for m in modes}
     tuple_modes = tuple(modes)
     for i, bar in enumerate(bars):
@@ -543,14 +655,17 @@ def replay_cell(symbol: str, tf: int, modes: list[str], bars: list[dict[str, flo
             trades = _simulate_mode(
                 bars, sigs, m, symbol, cost_overrides=cost_overrides, min_rr=min_rr,
                 fee_gate_x=fee_gate_x, trail_enabled=trail_enabled, always_in=(m in ALWAYS_IN_MODES),
+                fine_by_bar=fine_by_bar,
             )
         except Exception:  # noqa: BLE001 - one mode must not stop the rest
             trades = []
         met = _metrics(trades)
         met["status"] = _status(met["n"], met["exp_r"], met["recent_exp_r"])
         met["signals"] = len(sigs)
+        met["fine_n"] = sum(1 for t in trades if t.get("fine"))
         results[m] = met
     return {"symbol": symbol, "tf": tf, "bars": len(bars), "results": results, "signals": counts,
+            "fine_bars": len(fine_bars or []), "fine_bars_used": len(fine_by_bar),
             "window_start": bars[0]["t"], "window_end": bars[-1]["t"]}
 
 
@@ -722,12 +837,14 @@ def run_once(user_id: int | None = None, *, store: Any = None, fetch_fn: Callabl
                     ran.append({"symbol": sym, "tf": tf, "modes": modes, "bars": 0, "ok": False})
                     continue
                 allout = plan["settings"].get("allout") or {}
+                fine = fetch_fine_bars(sym, tf, bars)
                 rep = replay_cell(
                     sym, tf, modes, bars, base_settings=plan["base"],
                     cost_overrides=plan["settings"].get("fees") or {},
                     min_rr=float(allout.get("min_rr", 1.5) or 1.5),
                     fee_gate_x=float(plan["settings"].get("fee_gate_x", 1.5) or 1.5),
                     trail_enabled=bool(allout.get("trail", True)),
+                    fine_bars=fine,
                 )
                 for m in modes:
                     met = (rep.get("results") or {}).get(m) or {}
@@ -746,11 +863,15 @@ def run_once(user_id: int | None = None, *, store: Any = None, fetch_fn: Callabl
                         "max_dd": round(float(met.get("max_dd") or 0.0), 3),
                         "status": met.get("status") or "thin",
                         "error": "", "source": "background replay",
+                        "path": "1m" if int(met.get("fine_n") or 0) > 0 else "bar",
+                        "fine_n": int(met.get("fine_n") or 0),
+                        "fine_bars": int(rep.get("fine_bars") or 0),
                         "window_start": rep.get("window_start", 0.0),
                         "window_end": rep.get("window_end", 0.0),
                     })
                 data["users"][str(uid)]["updated"] = now_ts
                 ran.append({"symbol": sym, "tf": tf, "modes": modes, "bars": int(rep.get("bars") or 0),
+                            "fine_bars": len(fine),
                             "ok": bool(rep.get("bars")), "results": {m: (rep.get("results") or {}).get(m) for m in modes}})
             # log a refinement decision when the picture changed
             try:

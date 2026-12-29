@@ -319,3 +319,79 @@ def test_replay_keeps_structural_targets_and_blocks_unpayable_ones(monkeypatch):
     trades = lv._simulate_mode(up, runner, "volume_breakout_15m", "EURUSD", min_rr=1.5,
                                fee_gate_x=1.5, trail_enabled=True)
     assert len(trades) == 1 and trades[0]["reason"] == "stop" and trades[0]["gross_r"] > 2.0
+
+
+def test_replay_uses_real_1m_path_inside_a_candle(monkeypatch):
+    from bot import live_validation as lv
+
+    monkeypatch.setattr(lv, "_cost_price", lambda symbol, price, overrides=None: 0.0)
+    bars = [
+        {"t": 0, "o": 100.0, "h": 100.0, "l": 100.0, "c": 100.0},
+        {"t": 300, "o": 100.0, "h": 102.0, "l": 98.5, "c": 100.0},   # hits target 101 and stop 99
+        {"t": 600, "o": 100.0, "h": 100.2, "l": 99.8, "c": 100.0},
+    ]
+    signals = [{"i": 0, "side": 1, "stop": 99.0, "target": 101.0, "atr": 1.0}]
+    # Without 1m bars the whole candle is stop-first (the careful guess).
+    coarse = lv._simulate_mode(bars, signals, "rsi2_15m_pullback", "EURUSD",
+                               fee_gate_x=0.0, trail_enabled=False)
+    assert len(coarse) == 1 and coarse[0]["reason"] == "stop" and coarse[0]["fine"] is False
+    # With real 1m bars the target is reached before the stop falls.
+    fine = [
+        {"t": 300, "o": 100.0, "h": 100.4, "l": 99.8, "c": 100.2},
+        {"t": 360, "o": 100.2, "h": 101.2, "l": 100.1, "c": 101.0},
+        {"t": 420, "o": 101.0, "h": 101.0, "l": 100.6, "c": 100.8},
+        {"t": 480, "o": 100.8, "h": 100.9, "l": 98.8, "c": 99.2},
+        {"t": 540, "o": 99.2, "h": 100.0, "l": 99.0, "c": 100.0},
+    ]
+    fmap = lv._fine_map(bars, 300, fine)
+    assert list(fmap) == [1]                  # only the fully covered candle (5 slices)
+    got = lv._simulate_mode(bars, signals, "rsi2_15m_pullback", "EURUSD", fee_gate_x=0.0,
+                            trail_enabled=False, fine_by_bar=fmap)
+    assert len(got) == 1 and got[0]["reason"] == "target" and got[0]["exit"] == 101.0
+    assert got[0]["fine"] is True
+    # A candle missing one minute is not trusted; it stays on the coarse path.
+    assert lv._fine_map(bars, 300, fine[:3] + fine[4:]) == {}
+
+
+def test_fine_history_pages_binance_newest_first(monkeypatch):
+    from bot import tradingview as tv
+
+    now = time.time()
+    end_ms = (int(now * 1000) // 60000) * 60000
+    start_ms = end_ms - 1500 * 60000
+    calls = []
+
+    class _Resp:
+        def __init__(self, data):
+            self._data = data
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._data
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        calls.append(dict(params))
+        rows = []
+        for t in range(params["startTime"], params["endTime"] + 1, 60000):
+            if t + 60000 <= now * 1000:
+                rows.append([t, "1", "2", "0.5", "1.5", "0", 0, "0", 0, "0", "0", "0"])
+        assert len(rows) <= 1000
+        return _Resp(rows)
+
+    monkeypatch.setattr(tv, "requests", SimpleNamespace(get=fake_get))
+    monkeypatch.setattr(tv, "tv_symbol", lambda name: "BINANCE:BTCUSDT")
+    got = tv.fine_history("BTCUSD", start_ms, end_ms, budget_s=5.0)
+    assert len(got) == 1500 and [b["t"] for b in got] == sorted(b["t"] for b in got)
+    assert len(calls) == 2 and calls[0]["startTime"] > calls[1]["startTime"]
+    assert got[0]["t"] == start_ms and got[0]["o"] == 1.0 and got[0]["c"] == 1.5
+
+
+def test_fetch_fine_bars_skips_old_windows_without_network(monkeypatch):
+    from bot import live_validation as lv, tradingview
+
+    called = []
+    monkeypatch.setattr(tradingview, "fine_history", lambda *a, **k: called.append(1) or [])
+    old = [{"t": 1_700_000_000 + i * 900, "o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0} for i in range(10)]
+    assert lv.fetch_fine_bars("BTCUSD", 900, old) == [] and not called
