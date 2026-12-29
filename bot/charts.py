@@ -382,7 +382,10 @@ def register(app, bot) -> None:
         if not file_push.is_authorized(update):
             await q.answer("Not authorized", show_alert=True)
             raise ApplicationHandlerStop
-        await q.answer()
+        try:  # an old button tap must still work
+            await q.answer()
+        except Exception:  # noqa: BLE001 - Telegram drops answers for old taps only
+            pass
         _, step, name, side, ts = q.data.split(":")
         user_id = update.effective_user.id
         bar = _bar()

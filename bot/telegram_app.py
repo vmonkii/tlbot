@@ -2337,7 +2337,10 @@ class TelegramTradingBot:
         if not self._access_allowed(update):
             await q.answer("Not authorized", show_alert=True)
             return
-        await q.answer()
+        try:  # an old button tap must still do its job
+            await q.answer()
+        except Exception:  # noqa: BLE001 - Telegram drops answers for old taps only
+            pass
         parts = str(q.data or "").split(":")
         try:
             cid = int(parts[2]) if len(parts) == 3 and parts[1] == "undo" else 0
@@ -2377,7 +2380,10 @@ class TelegramTradingBot:
         if not self._access_allowed(update):
             await q.answer("Not authorized", show_alert=True)
             return
-        await q.answer()
+        try:  # an old button tap must still do its job
+            await q.answer()
+        except Exception:  # noqa: BLE001 - Telegram drops answers for old taps only
+            pass
         parts = str(q.data or "").split(":")
         approved = parts[1] == "yes" if len(parts) == 3 and parts[1] in ("yes", "no") else None
         try:
@@ -2479,7 +2485,10 @@ class TelegramTradingBot:
         if not file_push.is_authorized(update):
             await q.answer("Not authorized", show_alert=True)
             return
-        await q.answer()
+        try:  # an old button tap must still do its job
+            await q.answer()
+        except Exception:  # noqa: BLE001 - Telegram drops answers for old taps only
+            pass
         if q.data == "ronin_fix:cancel":
             context.user_data.pop("pending_gh_patch", None)
             await q.edit_message_text("❌ *Patch cancelled.* Nothing was pushed to GitHub.", parse_mode="Markdown")
@@ -7289,7 +7298,10 @@ class TelegramTradingBot:
         query = update.callback_query
         if query is None or query.data is None:
             return
-        await query.answer()
+        try:  # an old button tap must still open its menu
+            await query.answer()
+        except Exception:  # noqa: BLE001 - Telegram drops answers for old taps only
+            pass
         data = query.data
         user_id = update.effective_user.id
         if not str(data).startswith("stocklogin:"):
