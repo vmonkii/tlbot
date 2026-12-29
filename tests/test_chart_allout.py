@@ -238,3 +238,93 @@ def test_chart_setup_flips_side_when_big_losses_keep_reversing(tmp_path, monkeyp
     assert p.stop < p.entry < p.target
     assert "opposite-side flip" in p.note and "4/4 big losses reversed" in p.note
     assert said and "took MGC LONG as XAUUSD" in said[0]
+
+
+def test_chart_setup_skips_when_daily_plan_blocks_it(tmp_path, monkeypatch):
+    from bot.brain import Brain
+    from bot.models import UserConfig
+
+    class Client:
+        def get_last_price(self, symbol):
+            return 3760.8
+
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
+    sc = AllOutScanner(1, UserConfig(broker="tradelocker"), Brain(tmp_path / "plan.db"),
+                       {"exec": "paper", "scope": "all"})
+    sc.running = True
+    said = []
+    sc.notify = said.append
+    monkeypatch.setattr(sc.brain, "paper_rank",
+                        lambda *a, **k: (None, 0.0, "daily plan skips chart_setup (setup)"))
+    assert sc.request_chart_entry("MGC", -1, 11.39, 2.0, "MGC", tf=300) == ""
+    asyncio.run(sc._drain_chart_queue(Client()))
+    assert "XAUUSD" not in sc.positions
+    assert said and "daily plan skips chart_setup" in said[-1]
+
+
+def test_chart_setup_still_trades_small_when_rank_has_no_edge(tmp_path, monkeypatch):
+    from bot.brain import Brain
+    from bot.models import UserConfig
+
+    class Client:
+        def get_last_price(self, symbol):
+            return 3760.8
+
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
+    sc = AllOutScanner(1, UserConfig(broker="tradelocker"), Brain(tmp_path / "weak.db"),
+                       {"exec": "paper", "scope": "all"})
+    sc.running = True
+    said = []
+    sc.notify = said.append
+    monkeypatch.setattr(sc.brain, "paper_rank",
+                        lambda *a, **k: (None, 0.0, "weak learned stats: rank last"))
+    assert sc.request_chart_entry("MGC", -1, 11.39, 2.0, "MGC", tf=300) == ""
+    asyncio.run(sc._drain_chart_queue(Client()))
+    assert "XAUUSD" in sc.positions
+    assert sc.positions["XAUUSD"].multiplier == 0.25
+
+
+def test_scaled_percent_risk_sets_the_real_order_size(tmp_path, monkeypatch):
+    from bot.brain import Brain
+    from bot.models import UserConfig
+
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
+    cfg = UserConfig(broker="tradelocker")
+    cfg.strategy.risk_mode = "pct"
+    cfg.strategy.risk_value = 1.25
+    cfg.strategy.min_risk_percent = 1.25
+    cfg.strategy.max_risk_percent = 1.25
+    sc = AllOutScanner(1, cfg, Brain(tmp_path / "size.db"), {"exec": "paper", "scope": "all"})
+    monkeypatch.setattr(sc, "_equity", lambda: 1400.0)
+    sc.net = 0.0
+    # EURUSD: a 1-pip (0.0001) stop is $10 per lot at value 100000.
+    # 0.25x of the 1.25% plan = 0.3125% of $1400 = $4.375 -> 0.44 lots (not 1.75).
+    qty, why = sc._size("EURUSD", 1.10, 1.1001, 0.0, 100000.0, 0.3125)
+    assert abs(qty - 0.44) < 1e-9 and why == ""
+    full, _ = sc._size("EURUSD", 1.10, 1.1001, 0.0, 100000.0, 1.25)
+    assert abs(full - 1.75) < 1e-9
+
+
+def test_scanner_gate_skips_a_setup_losing_on_the_latest_replay(tmp_path, monkeypatch):
+    import time
+
+    from bot import live_validation
+    from bot.brain import Brain
+    from bot.models import UserConfig
+
+    sc = AllOutScanner(1, UserConfig(broker="tradelocker"), Brain(tmp_path / "gate.db"),
+                       {"exec": "paper", "scope": "all"})
+    now = time.time()
+    monkeypatch.setattr(live_validation, "fresh_check",
+                        lambda *a, **k: {"n": 30, "exp_r": -0.4, "recent_exp_r": -0.2, "status": "fail"})
+    why = asyncio.run(sc._replay_gate("BTCUSD", "volume_breakout_15m", 900, now))
+    assert "loses -0.40R over 30 trades" in why
+    # Cached for an hour: no second replay.
+    monkeypatch.setattr(live_validation, "fresh_check",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not replay")))
+    assert asyncio.run(sc._replay_gate("BTCUSD", "volume_breakout_15m", 900, now + 60)) == why
+    monkeypatch.setattr(live_validation, "fresh_check",
+                        lambda *a, **k: {"n": 30, "exp_r": 0.3, "recent_exp_r": 0.1, "status": "strong"})
+    assert asyncio.run(sc._replay_gate("EURUSD", "supertrend_ema200", 3600, now)) == ""
+    monkeypatch.setattr(live_validation, "fresh_check", lambda *a, **k: None)
+    assert asyncio.run(sc._replay_gate("XAUUSD", "turn_of_month", 86400, now)) == ""

@@ -16,6 +16,7 @@ import datetime as _dt
 import io
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -776,40 +777,56 @@ def _fetch_bars_meta(name: str, interval: str = "15", limit: int = 180) -> tuple
         r.raise_for_status()
         return [{"t": int(k[0]), "o": float(k[1]), "h": float(k[2]), "l": float(k[3]),
                  "c": float(k[4]), "v": float(k[5])} for k in r.json()], "Binance"
+    bq_bars: list[dict[str, float]] = []
+    bq_label = ""
     bq = _biquote_symbol(name, tv)
     if bq:
         try:
             bars = _biquote_bars(bq, interval, limit)
             if len(bars) >= 2:
-                label = "MT5 index CFD feed" if bq in ("USTEC", "US500", "US30") else "MT5 spot feed"
-                return bars, label
+                bq_bars = bars
+                bq_label = "MT5 index CFD feed" if bq in ("USTEC", "US500", "US30") else "MT5 spot feed"
+                # Charts (and small requests) keep the spot feed. Long requests
+                # (strategy seeding, validation) also ask Yahoo when the spot
+                # feed is short, so 15m/1h warm-up gets 220+ bars.
+                if int(limit) < 220:
+                    return bars, bq_label
         except Exception as exc:  # noqa: BLE001 - fall back to Yahoo
             log.debug("biquote bars failed for %s (%s)", name, type(exc).__name__)
     ysym = _yahoo_symbol(name, tv)
     if not ysym:
-        return [], ""
+        return (bq_bars, bq_label) if bq_bars else ([], "")
     yint = {"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h",
             "240": "1h", "D": "1d"}.get(str(interval), "15m")
-    rng = {"1m": "1d", "5m": "1mo", "15m": "1mo", "30m": "1mo", "1h": "1mo",
+    rng = {"1m": "1d", "5m": "1mo", "15m": "1mo", "30m": "1mo", "1h": "3mo",
            "1d": "3mo"}.get(yint, "1mo")
     if str(interval) == "240":
         rng = "3mo"                    # 3 months of 1h bars -> resampled to 4h below
-    r = requests.get(YAHOO_CHART + urllib.parse.quote(ysym, safe=""), params={"range": rng, "interval": yint},
-                     headers=headers, timeout=12)
-    r.raise_for_status()
-    res = r.json()["chart"]["result"][0]
-    ts = res.get("timestamp") or []
-    q = res["indicators"]["quote"][0]
-    vols = q.get("volume") or [0] * len(ts)
-    out = []
-    for t, o, h, l, c, v in zip(ts, q["open"], q["high"], q["low"], q["close"], vols):
-        if None in (o, h, l, c):
-            continue
-        out.append({"t": int(t) * 1000, "o": float(o), "h": float(h), "l": float(l),
-                    "c": float(c), "v": float(v or 0)})
-    if str(interval) == "240" and out:
-        out = _resample_bars(out, 4 * 3600)
-    return out[-limit:], "Yahoo Finance"
+    try:
+        r = requests.get(YAHOO_CHART + urllib.parse.quote(ysym, safe=""), params={"range": rng, "interval": yint},
+                         headers=headers, timeout=12)
+        r.raise_for_status()
+        res = r.json()["chart"]["result"][0]
+        ts = res.get("timestamp") or []
+        q = res["indicators"]["quote"][0]
+        vols = q.get("volume") or [0] * len(ts)
+        out = []
+        for t, o, h, l, c, v in zip(ts, q["open"], q["high"], q["low"], q["close"], vols):
+            if None in (o, h, l, c):
+                continue
+            out.append({"t": int(t) * 1000, "o": float(o), "h": float(h), "l": float(l),
+                        "c": float(c), "v": float(v or 0)})
+        if str(interval) == "240" and out:
+            out = _resample_bars(out, 4 * 3600)
+    except Exception as exc:  # noqa: BLE001 - keep spot bars when Yahoo fails
+        if bq_bars:
+            log.debug("yahoo bars failed for %s (%s)", name, type(exc).__name__)
+            return bq_bars, bq_label
+        raise
+    yahoo_bars = out[-limit:]
+    if bq_bars and len(bq_bars) >= len(yahoo_bars):
+        return bq_bars, bq_label
+    return yahoo_bars, "Yahoo Finance"
 
 
 def _fetch_bars(name: str, interval: str = "15", limit: int = 180) -> list[dict[str, float]]:

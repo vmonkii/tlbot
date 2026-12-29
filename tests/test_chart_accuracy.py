@@ -168,3 +168,41 @@ def test_setup_photo_title_dedupes_tf_and_passes_broker_price(monkeypatch):
         "caught": False, "note": "not taken",
     })
     assert seen == {}
+
+
+def test_history_ohlc_filters_bad_rows(monkeypatch):
+    now_ms = int(time.time() * 1000)
+    raw = [
+        {"t": now_ms - 3 * 3600 * 1000, "o": 1.1, "h": 1.2, "l": 1.0, "c": 1.15},
+        {"t": now_ms - 2 * 3600 * 1000, "o": 1.1, "h": 1.2, "l": 1.0, "c": float("nan")},
+        {"t": now_ms - 1 * 3600 * 1000, "o": 1.1, "h": 1.0, "l": 1.2, "c": 1.15},  # high < low
+    ]
+    monkeypatch.setattr(tv, "_fetch_bars", lambda name, interval="15", limit=300: raw)
+    rows = tv.history_ohlc("TEST", "15", 10)
+    assert len(rows) == 1 and rows[0][4] == 1.15
+
+
+def test_long_bar_request_tops_up_short_spot_feed_from_yahoo(monkeypatch):
+    short = [{"t": 1_700_000_000_000, "o": 1.1, "h": 1.2, "l": 1.0, "c": 1.15, "v": 1.0},
+             {"t": 1_700_000_900_000, "o": 1.1, "h": 1.2, "l": 1.0, "c": 1.15, "v": 1.0}]
+
+    class Resp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"chart": {"result": [{
+                "timestamp": [1700000000, 1700000900, 1700001800, 1700002700],
+                "indicators": {"quote": [{
+                    "open": [1.1, 1.1, 1.1, 1.1], "high": [1.2, 1.2, 1.2, 1.2],
+                    "low": [1.0, 1.0, 1.0, 1.0], "close": [1.15, 1.15, 1.15, 1.15],
+                    "volume": [1, 1, 1, 1]}]}}]}}
+
+    monkeypatch.setattr(tv, "_biquote_bars", lambda sym, interval, limit: short)
+    monkeypatch.setattr(tv.requests, "get", lambda *a, **k: Resp())
+    got, source = tv._fetch_bars_meta("EURUSD", "15", 320)
+    assert source == "Yahoo Finance" and len(got) == 4
+    # Short chart requests still keep the spot feed without asking Yahoo.
+    monkeypatch.setattr(tv.requests, "get", lambda *a, **k: (_ for _ in ()).throw(AssertionError("Yahoo should not be called")))
+    got, source = tv._fetch_bars_meta("EURUSD", "15", 180)
+    assert source == "MT5 spot feed" and got == short

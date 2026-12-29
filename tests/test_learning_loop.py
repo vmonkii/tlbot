@@ -232,3 +232,48 @@ def test_freebuff_answer_uses_real_agents_and_records_activity(tmp_path, monkeyp
     assert any(int(n.get("uses") or 0) >= 1 for n in nm["nodes"] if n["id"] == "risk_manager")
     pp = nova.panel_payload(uid=7)
     assert pp["activity"]["runs"] == 1 and pp["neuron"]["nodes"]
+
+
+def test_scaled_risk_anchors_on_the_user_percent_when_risk_mode_is_pct():
+    from bot.allout import _scaled_risk_pct
+
+    manual = SimpleNamespace(min_risk_percent=1.0, max_risk_percent=5.0, risk_mode="pct", risk_value=1.5)
+    assert _scaled_risk_pct(manual, 1.0) == pytest.approx(1.5)
+    assert _scaled_risk_pct(manual, 0.5) == pytest.approx(0.75)
+    assert _scaled_risk_pct(manual, 2.0) == pytest.approx(3.25)
+    assert _scaled_risk_pct(manual, 3.0) == pytest.approx(5.0)
+    plan = SimpleNamespace(min_risk_percent=1.25, max_risk_percent=1.25, risk_mode="pct", risk_value=1.25)
+    assert _scaled_risk_pct(plan, 0.25) == pytest.approx(0.3125)
+    assert _scaled_risk_pct(plan, 2.0) == pytest.approx(1.25)      # the plan risk is also the cap
+
+
+def test_fresh_check_uses_recent_cell_then_replays_without_writing(tmp_path, monkeypatch):
+    import json
+
+    from bot import live_validation as lv
+
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
+    now = time.time()
+    path = tmp_path / "live_backtest.json"
+    stale = {"schema": 1, "users": {"7": {"cells": {
+        lv.cell_key("EURUSD", "alpha", 300): {
+            "symbol": "EURUSD", "mode": "alpha", "tf": 300, "checked_at": 0.0,
+            "n": 5, "exp_r": 0.2, "recent_exp_r": 0.1, "status": "thin", "error": ""}}}}}
+    fresh = {"schema": 1, "users": {"7": {"cells": {
+        lv.cell_key("EURUSD", "alpha", 300): {
+            "symbol": "EURUSD", "mode": "alpha", "tf": 300, "checked_at": now,
+            "n": 5, "exp_r": 0.2, "recent_exp_r": 0.1, "status": "thin", "error": ""}}}}}
+    path.write_text(json.dumps(fresh), encoding="utf-8")
+    cell = lv.fresh_check(7, "EURUSD", "alpha", 300, base_settings=SimpleNamespace())
+    assert cell["n"] == 5 and cell["checked_at"] == now
+    # A stale cell is replayed now; nothing is written to disk.
+    path.write_text(json.dumps(stale), encoding="utf-8")
+    monkeypatch.setattr(lv, "fetch_bars", lambda sym, tf, limit=900: _bars(150, tf))
+    monkeypatch.setattr(lv, "replay_cell", lambda sym, tf, modes, bars, **kw: {
+        "results": {"alpha": {"n": 30, "exp_r": -0.30, "recent_exp_r": -0.20, "recent_n": 10, "status": "fail"}}})
+    cell = lv.fresh_check(7, "EURUSD", "alpha", 300, base_settings=SimpleNamespace())
+    assert cell["n"] == 30 and cell["exp_r"] == -0.30 and cell["status"] == "fail"
+    assert json.loads(path.read_text(encoding="utf-8")) == stale
+    # A feed error returns None, never an exception.
+    monkeypatch.setattr(lv, "fetch_bars", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
+    assert lv.fresh_check(7, "EURUSD", "alpha", 300, base_settings=SimpleNamespace()) is None

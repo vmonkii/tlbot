@@ -54,7 +54,7 @@ RAPID_MODES = tuple(m for m in (
     'breakout_sma_momentum', 'orb_ma_trend',
 ) if m in SUPPORTED_STRATEGY_MODES)
 STYLES = {'rapid', 'classic', 'all'}
-QUOTE_CONCURRENCY = 4         # symbols quoted in parallel per scan cycle (keeps broker rate limits calm)
+QUOTE_CONCURRENCY = 2         # symbols quoted in parallel per scan cycle (keeps broker rate limits calm)
 SYMBOL_DROP_AFTER = 3         # failed quotes (with every alternate tried) before a market is dropped
 MARKET_CLOSED_RETRY_SECONDS = 60    # re-check a closed market after 1 minute
 SYMBOL_SUFFIXES = ('.ecn', '.cash', '.raw', '.pro')
@@ -128,7 +128,7 @@ HISTORY_ATTEMPTS = 3          # candle-seed retries before we fall back to ticki
 TRAIL_SYNC_SECONDS = 1.0      # how often a real account's trailing stop is pushed
 LEVEL_MAP = {'gex_call_wall': 'call_wall', 'gex_put_wall': 'put_wall',
              'gex_flip': 'gamma_flip', 'iv_upper': 'iv_upper', 'iv_lower': 'iv_lower'}
-QUOTE_INTERVAL = 0.75
+QUOTE_INTERVAL = 2.0          # calm polling: 10 markets need far fewer broker calls than 0.75s
 LEVEL_TTL = 900
 ERROR_TTL = 90.0      # an error stays visible this long (longer than a dashboard refresh), unless a position is orphaned
 RATE_LIMIT_MIN_BACKOFF = 30.0   # first broker rate-limit pause before jitter (seconds)
@@ -142,6 +142,11 @@ CHART_TIMEFRAMES: tuple[int, ...] = (60, 300, 900, 1800, 3600, 14400, 86400)
 # Spread guard for real entries. A stop must sit at least this many live
 # spreads away from the entry price, or normal spread would hit it at entry.
 SPREAD_STOP_FACTOR = 2.5
+# Entry gate from a fresh real-bar replay: a setup that is losing on the latest
+# bars does not take another trade until the replay turns (small floor so three
+# bad trades on a thin sample cannot switch a setup off by accident).
+REPLAY_GATE_MIN_TRADES = 3
+REPLAY_GATE_MAX_EXP_R = -0.10
 log = logging.getLogger(__name__)
 
 
@@ -182,6 +187,14 @@ def _scaled_risk_pct(base: Any, mult: float) -> float:
     """
     lo = float(getattr(base, 'min_risk_percent', 0.0) or 0.0)
     hi = float(getattr(base, 'max_risk_percent', 0.0) or 0.0)
+    if str(getattr(base, 'risk_mode', '') or '').lower() == 'pct':
+        # The user's own percent risk is the 1.0x anchor (youpick keeps min/max
+        # equal to it; a manual /risk pct keeps its own level too).
+        rv = float(getattr(base, 'risk_value', 0.0) or 0.0)
+        if math.isfinite(rv) and rv > 0:
+            lo = rv
+            if math.isfinite(hi) and hi < lo:
+                hi = lo
     if not math.isfinite(lo) or lo <= 0:
         return 0.0
     if not math.isfinite(hi) or hi < lo:
@@ -2226,9 +2239,20 @@ class AllOutScanner:
             if equity is not None and not (math.isfinite(equity) and equity > 0):
                 return 0.0, 'Account balance is not readable.'
             from bot.margin import resolve_risk_usd, resolve_daily_limit
-            budget = resolve_risk_usd(equity, base, self.net, risk_pct) if equity is not None else None
             lim = resolve_daily_limit(equity, base)
             room = max(0.0, lim + self.net) if lim > 0 else None
+            mode = str(getattr(base, 'risk_mode', 'auto') or 'auto').lower()
+            if equity is None:
+                budget = None
+            elif mode == 'usd':
+                # Fixed dollars per trade: the user's own setting wins.
+                budget = resolve_risk_usd(equity, base, self.net, risk_pct)
+            else:
+                # Percent risk: risk_pct already carries the learned multiplier
+                # (_scaled_risk_pct), so the dollars risked match the trade card.
+                budget = equity * risk_pct / 100.0
+                if mode == 'auto' and lim > 0 and self.net < 0 and -self.net >= lim / 2:
+                    budget *= 0.5
             if budget is None:                  # balance feed down: fall back to the daily-loss budget
                 if not room:
                     return 0.0, 'Account balance is not readable, so size cannot be risked safely.'
@@ -2371,6 +2395,41 @@ class AllOutScanner:
         if not caught or best is None:
             return
         self._send_trade_photo(symbol, best, note=note)
+
+    async def _replay_gate(self, symbol: str, mode: str, tf: int, now: float) -> str:
+        """Why a scanner setup should wait, from a fresh replay on current bars.
+
+        The daily plan and the brain update slowly; this catches a setup that is
+        losing on the latest real bars before it takes another trade. Returns
+        "" when the setup may trade (a learning error never blocks an entry).
+        """
+        cache = self.__dict__.setdefault('_gate_cache', {})
+        key = (symbol, mode, int(tf))
+        hit = cache.get(key)
+        if hit and now - hit[0] < 3600.0:
+            return hit[1]
+        why = ''
+        try:
+            from bot import live_validation
+            try:
+                fees = self.brain._settings_cached(self.uid).get('fees') or {}
+            except Exception:  # noqa: BLE001
+                fees = {}
+            cell = await asyncio.to_thread(
+                live_validation.fresh_check, self.uid, symbol, mode, int(tf),
+                base_settings=self.config.strategy, cost_overrides=fees,
+                min_rr=self.rr, trail_enabled=self.trail_enabled)
+            if isinstance(cell, dict):
+                n = int(cell.get('n') or 0)
+                exp_r = float(cell.get('exp_r') or 0.0)
+                recent = float(cell.get('recent_exp_r') or 0.0)
+                if n >= REPLAY_GATE_MIN_TRADES and exp_r <= REPLAY_GATE_MAX_EXP_R and recent < 0.0:
+                    why = (f'{symbol} {mode}: latest replay loses {exp_r:+.2f}R over {n} trades; '
+                           'entry skipped until it turns positive.')
+        except Exception:  # noqa: BLE001 - learning must never block trading on an error
+            why = ''
+        cache[key] = (now, why)
+        return why
 
     async def _tick(self, symbol: str, price: float, now: float, bid: float | None = None) -> None:
         from bot.engine import _symbol_meta
@@ -2558,6 +2617,11 @@ class AllOutScanner:
             return
         block_reason = ''
         for tf, mode, s, has_levels in found:
+            gate_why = await self._replay_gate(symbol, mode, tf, now)
+            if gate_why:
+                blocked += 1
+                self.skip = gate_why
+                continue
             always_in = mode in ALWAYS_IN_MODES
             side = int(getattr(s, 'entry_signal', 0) or 0)
             reverse_flip = False
@@ -3157,7 +3221,7 @@ class AllOutScanner:
 
     async def _seed_public(self, symbol: str, price: float = 0.0) -> None:
         """Warm every scanned timeframe from real public candles (1m/5m/15m/30m/1h)."""
-        intervals = {60: '1', 300: '5', 900: '15', 1800: '30', 3600: '60'}
+        intervals = {60: '1', 300: '5', 900: '15', 1800: '30', 3600: '60', 86400: 'D'}
         seed_tfs = sorted(tf for tf in self.tfs if tf in intervals)
         needs_ohlc = (any(m in self.modes for m in ('orb_retest_5m', 'orb_retest_momentum_5m', 'expansion_thrust_15m'))
                       or any(str(m).startswith('pa_') for m in self.modes))
@@ -3203,7 +3267,7 @@ class AllOutScanner:
                         continue
             try:
                 from bot.tradingview import history_closes
-                closes = await asyncio.to_thread(history_closes, symbol, interval, 260)
+                closes = await asyncio.to_thread(history_closes, symbol, interval, 320)
             except Exception:
                 continue
             closes = [float(c) for c in closes if math.isfinite(float(c)) and float(c) > 0]
@@ -3568,6 +3632,17 @@ class AllOutScanner:
                 'real' if self.plan.real else True, side=side,
                 account=self.plan.mode, apply_opposite=False, setup_label=label, now=now,
                 market=market_ctx)
+            if rank_score is None and str(rank_why or '').startswith(('live backtest:', 'daily plan skips')):
+                # A blocked plan or failed live replay skips the entry, the same
+                # way it does for scanner signals. Track it so missed winners can
+                # revive the setup later.
+                try:
+                    from bot import discovery
+                    discovery.record_skip(self.uid, symbol, 'chart_setup', bar_tf, side,
+                                          price, stop, target, 0.0, now, str(rank_why or ''))
+                except Exception:  # noqa: BLE001
+                    pass
+                return str(rank_why or 'setup is blocked by the learned plan.')
             mult = float(rank_mult) if rank_score is not None else 0.25
         except Exception:  # noqa: BLE001 - keep the chart setup alive if learning fails
             mult = 1.0

@@ -125,6 +125,45 @@ def lookup(user_id: Any, symbol: str, mode: str, tf: int) -> dict[str, Any] | No
     return None
 
 
+def fresh_check(user_id: Any, symbol: str, mode: str, tf: int, *,
+                base_settings: Any, cost_overrides: dict[str, Any] | None = None,
+                min_rr: float = 1.5, fee_gate_x: float = 1.5, trail_enabled: bool = True,
+                max_age: float = 6 * 3600.0,
+                fetch_fn: Callable[..., Any] | None = None) -> dict[str, Any] | None:
+    """Verdict for one setup from the latest real bars, without writing state.
+
+    Returns the stored replay cell when it is recent and valid. Otherwise it
+    replays the last BARS_LIMIT real bars for this setup now. Returns None when
+    no replay can be made, so learning errors can never block an entry.
+    """
+    now_ts = time.time()
+    cur = lookup(user_id, symbol, mode, tf)
+    if (isinstance(cur, dict) and not cur.get("error")
+            and now_ts - float(cur.get("checked_at") or 0.0) <= max_age):
+        return cur
+    try:
+        bars = _norm_bars((fetch_fn or fetch_bars)(symbol, int(tf), BARS_LIMIT))
+    except Exception:  # noqa: BLE001
+        return None
+    if len(bars) < 120:
+        return None
+    try:
+        rep = replay_cell(symbol, int(tf), [mode], bars, base_settings=base_settings,
+                          cost_overrides=cost_overrides, min_rr=min_rr,
+                          fee_gate_x=fee_gate_x, trail_enabled=trail_enabled)
+    except Exception:  # noqa: BLE001
+        return None
+    met = (rep.get("results") or {}).get(mode) or {}
+    if not met:
+        return None
+    return {"symbol": symbol, "mode": mode, "tf": int(tf), "checked_at": now_ts,
+            "bars": len(bars), "n": int(met.get("n") or 0),
+            "exp_r": float(met.get("exp_r") or 0.0),
+            "recent_exp_r": float(met.get("recent_exp_r") or 0.0),
+            "recent_n": int(met.get("recent_n") or 0),
+            "status": met.get("status") or "thin", "error": "", "source": "fresh replay"}
+
+
 def cells_for_user(user_id: Any) -> list[dict[str, Any]]:
     """All stored background replay cells for one user (safe, never raises)."""
     try:
