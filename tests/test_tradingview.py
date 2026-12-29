@@ -186,3 +186,22 @@ def test_position_strip_is_drawn():
     img = Image.open(io.BytesIO(out))
     assert img.size == (400, 240)
     assert out != buf.getvalue()
+
+
+def test_chart_signal_target_follows_the_recent_swing_level(monkeypatch):
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"close": 1.071, "close|15": 1.071, "EMA20|15": 1.0699,
+                    "EMA50|15": 1.0691, "RSI|15": 65.0, "ATR|15": 0.0006,
+                    "Recommend.All|15": 0.45, "change": 0.25}
+
+    bars = [(1766000000 + i * 900, 1.07, 1.0712, 1.0695, 1.0705) for i in range(79)]
+    bars.append((1766000000 + 79 * 900, 1.07, 1.073, 1.069, 1.071))   # last swing high 1.073
+    bars.append((1766000000 + 80 * 900, 1.071, 1.0715, 1.070, 1.071))  # live bar, not used
+    monkeypatch.setattr(tradingview.requests, "get", lambda *a, **k: Resp())
+    monkeypatch.setattr(tradingview, "history_ohlc", lambda name, interval="15", limit=80: bars[-limit:])
+    s = tradingview.signal("EURUSD", 15)
+    assert s is not None and s["side"] == 1
+    assert abs(s["target"] - 1.073) < 1e-9      # not the old fixed 2R target

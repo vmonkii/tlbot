@@ -250,10 +250,28 @@ def signal(name: str, tf_min: int = 15) -> dict[str, Any] | None:
     score += 12 if ideal else 4
     score = max(0, min(99, int(round(score))))
     now = int(time.time())
+    target = price + side * 2.0 * dist
+    # Structural target: the nearest swing level from recent real bars (recent
+    # high for longs, recent low for shorts). R:R then follows the chart: under
+    # 1R when the level is close, far when price breaks into open space.
+    try:
+        bars = history_ohlc(name, str(max(1, int(tf_min))), 80)
+        if len(bars) >= 10:
+            prior = bars[:-1]
+            if side > 0:
+                level = max(b[2] for b in prior[-60:])
+                if level >= price + dist * 0.2:
+                    target = level
+            else:
+                level = min(b[3] for b in prior[-60:])
+                if level <= price - dist * 0.2:
+                    target = level
+    except Exception:  # noqa: BLE001 - keep the alert alive without the level
+        pass
     return {
         "name": str(name).upper(), "tv_symbol": snap["tv_symbol"],
         "side": side, "entry": price,
-        "stop": price - side * dist, "target": price + side * 2 * dist,
+        "stop": price - side * dist, "target": target,
         "score": score, "kind": "trend pullback" if abs(price - ema20) <= 0.6 * atr else "trend breakout",
         "tf": int(tf_min) * 60, "tf_min": int(tf_min), "at": now,
         "bucket": now // max(60, int(tf_min) * 60),

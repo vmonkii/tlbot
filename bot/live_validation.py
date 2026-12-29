@@ -338,39 +338,48 @@ def _simulate_mode(bars: list[dict[str, float]], signals: list[dict[str, Any]], 
             else:
                 cost = _cost_price(symbol, entry, cost_overrides)
                 min_reward = min_rr * (risk + cost) + cost
+                gate_reward = fee_gate_x * cost if fee_gate_x > 0 else 0.0
                 target = None
+                usable = bool(always_in)
                 if not always_in:
                     tgt_c = sig.get("target")
-                    if tgt_c is not None and math.isfinite(float(tgt_c)) and side * (float(tgt_c) - entry) > 0:
-                        cand_t = float(tgt_c)
-                        if side * (cand_t - entry) + 1e-12 >= min_reward:
-                            target = cand_t
-                    if target is None:
-                        target = entry + side * max(2.0 * risk, min_reward)
-                    if sig.get("trail_only"):
-                        target = None
-                gate_reward = fee_gate_x * cost if fee_gate_x > 0 else 0.0
-                if target is not None and side * (target - entry) + 1e-12 < gate_reward:
-                    target = entry + side * max(2.0 * risk, min_reward, gate_reward)
-                trail = 0.0
-                act = 0.0
-                if trail_enabled:
-                    if always_in:
-                        trail, act = 0.8 * risk, 1.0 * risk
-                    elif sig.get("trail_distance") and float(sig.get("trail_distance")) > 0:
-                        trail = float(sig["trail_distance"])
-                        act = max(0.0, float(sig.get("trail_activation") or 0.0))
+                    has_setup_target = (tgt_c is not None and math.isfinite(float(tgt_c))
+                                        and side * (float(tgt_c) - entry) > 0)
+                    if has_setup_target:
+                        # The setup's own structural target, whatever its R:R. It
+                        # must clear the fee gate and at least pay the cost.
+                        target = float(tgt_c)
+                        reward = side * (target - entry)
+                        usable = reward + 1e-12 >= gate_reward and reward + 1e-12 > cost
+                    elif sig.get("trail_only"):
+                        target = None              # runner: trailing stop manages the exit
+                        # Same fee check the live bracket applies to its fallback.
+                        usable = max(2.0 * risk, min_reward) + 1e-12 >= gate_reward
                     else:
-                        # live default: 0.8R behind price after +1R
-                        trail, act = 0.8 * risk, 1.0 * risk
-                pos = {
-                    "side": side, "entry": entry, "stop": stop, "target": target,
-                    "risk": risk, "atr": atr, "cost": cost, "entry_i": i, "best": entry,
-                    "trail": trail, "activate": act, "partial_at_r": float(sig.get("partial_at_r") or 0.0),
-                    "partial_fraction": max(0.0, min(0.95, float(sig.get("partial_fraction") or 0.0))),
-                    "partial_done": False, "partial_r": 0.0, "qty_left": 1.0,
-                    "max_hold": int(sig.get("max_hold") or default_hold),
-                }
+                        # No setup target: synthetic target sized from min_rr.
+                        target = entry + side * max(2.0 * risk, min_reward)
+                        usable = side * (target - entry) + 1e-12 >= gate_reward
+                if usable:
+                    trail = 0.0
+                    act = 0.0
+                    if trail_enabled:
+                        if always_in:
+                            trail, act = 0.8 * risk, 1.0 * risk
+                        elif sig.get("trail_distance") and float(sig.get("trail_distance")) > 0:
+                            trail = float(sig["trail_distance"])
+                            act = max(0.0, float(sig.get("trail_activation") or 0.0))
+                        else:
+                            # live default: 0.8R behind price after +1R
+                            trail, act = 0.8 * risk, 1.0 * risk
+                    pos = {
+                        "side": side, "entry": entry, "stop": stop, "target": target,
+                        "risk": risk, "atr": atr, "cost": cost, "entry_i": i, "best": entry,
+                        "trail": trail, "activate": act,
+                        "partial_at_r": float(sig.get("partial_at_r") or 0.0),
+                        "partial_fraction": max(0.0, min(0.95, float(sig.get("partial_fraction") or 0.0))),
+                        "partial_done": False, "partial_r": 0.0, "qty_left": 1.0,
+                        "max_hold": int(sig.get("max_hold") or default_hold),
+                    }
         # 2) manage the open position on this bar (stop first = conservative)
         if pos is not None:
             side = pos["side"]

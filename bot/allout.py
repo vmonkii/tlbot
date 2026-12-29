@@ -389,13 +389,15 @@ def bracket(price: float, side: int, signal: StrategySignal, tick: float,
     if min(stop, target) <= 0 or risk < tick * 0.5:
         return None
     reward = side * (target - price)
-    # Fee gate blocks every entry whose target cannot clear x round-trip cost.
+    # Fee gate: every target must clear the fee gate; a setup target must also
+    # at least cover the round-trip cost, or the trade loses money at target.
     if reward + 1e-12 < gate_reward:
         return None
-    # A setup's own target is skipped when its R:R after costs is below the minimum.
-    # Explicit /settargets points always win; the fee gate still applies.
-    if target_source != "user" and reward + 1e-12 < min_reward:
+    if target_source != "user" and reward + 1e-12 <= total_cost:
         return None
+    # min_rr only sizes the fallback target (a setup that gave none). A setup's
+    # own structural target is taken as it is: a stop-hunt fade can pay less
+    # than 1R, and a runner (trail_only) has no fixed target at all.
     return stop, target
 
 
@@ -3585,7 +3587,9 @@ class AllOutScanner:
         # Yahoo's gold futures and the broker's XAUUSD never quote exactly the same number.
         rnd_stop, rnd_tgt = (math.floor, math.ceil) if side > 0 else (math.ceil, math.floor)
         stop = rnd_stop((price - side * risk) / tick) * tick
-        target = rnd_tgt((price + side * abs(price - stop) * max(1.0, rr)) / tick) * tick
+        # Keep the alert's own R:R: a stop-hunt setup can pay under 1R, and a
+        # runner can aim far. Only the fees still have to be covered (checked below).
+        target = rnd_tgt((price + side * abs(price - stop) * max(0.05, rr)) / tick) * tick
         if stop <= 0 or target <= 0 or abs(price - stop) < tick * 0.5:
             return 'stop distance is smaller than one tick.'
         try:
@@ -3624,6 +3628,8 @@ class AllOutScanner:
         cost = round_trip_cost_price(symbol, price, overrides)
         if spread > cost:
             cost = spread
+        if abs(target - price) + 1e-12 <= cost:
+            return 'target is too close to cover the round-trip cost; no order sent.'
         market_ctx = self._market_ctx(None, symbol, price, spread=spread)
         rank_why = ''
         try:

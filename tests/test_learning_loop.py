@@ -277,3 +277,45 @@ def test_fresh_check_uses_recent_cell_then_replays_without_writing(tmp_path, mon
     # A feed error returns None, never an exception.
     monkeypatch.setattr(lv, "fetch_bars", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
     assert lv.fresh_check(7, "EURUSD", "alpha", 300, base_settings=SimpleNamespace()) is None
+
+
+def test_replay_keeps_structural_targets_and_blocks_unpayable_ones(monkeypatch):
+    from bot import live_validation as lv
+
+    monkeypatch.setattr(lv, "_cost_price", lambda symbol, price, overrides=None: 0.05)
+    bars = [
+        {"t": 0, "o": 100.0, "h": 100.0, "l": 100.0, "c": 100.0},
+        {"t": 60, "o": 100.0, "h": 100.4, "l": 99.8, "c": 100.1},
+        {"t": 120, "o": 100.1, "h": 100.4, "l": 99.9, "c": 100.1},
+        {"t": 180, "o": 100.1, "h": 102.5, "l": 100.0, "c": 101.0},
+        {"t": 240, "o": 101.0, "h": 101.0, "l": 100.9, "c": 101.0},
+        {"t": 300, "o": 101.0, "h": 101.0, "l": 100.9, "c": 101.0},
+    ]
+
+    def sig(target=None, **extra):
+        row = {"i": 0, "side": 1, "stop": 99.0, "target": target, "atr": 1.0}
+        row.update(extra)
+        return [row]
+
+    # 0.5R target is kept even with min_rr 1.5; the trade exits at 100.5.
+    trades = lv._simulate_mode(bars, sig(100.5), "rsi2_15m_pullback", "EURUSD", min_rr=1.5,
+                               fee_gate_x=1.5, trail_enabled=True)
+    assert len(trades) == 1 and trades[0]["exit"] == 100.5 and trades[0]["reason"] == "target"
+    # A target under the fee gate (0.02 < 1.5 x 0.05) does not trade.
+    assert lv._simulate_mode(bars, sig(100.02), "rsi2_15m_pullback", "EURUSD", min_rr=1.5,
+                             fee_gate_x=1.5, trail_enabled=True) == []
+    # No setup target -> synthetic 2R fallback.
+    trades = lv._simulate_mode(bars, sig(None), "rsi2_15m_pullback", "EURUSD", min_rr=1.5,
+                               fee_gate_x=1.5, trail_enabled=True)
+    assert len(trades) == 1 and trades[0]["exit"] == 102.0
+    # Trail-only runner: no target; rides the trail and books more than 2R.
+    up = bars[:2] + [
+        {"t": 120, "o": 100.1, "h": 103.0, "l": 100.1, "c": 102.9},
+        {"t": 180, "o": 102.9, "h": 106.0, "l": 102.5, "c": 105.5},
+        {"t": 240, "o": 105.5, "h": 105.8, "l": 103.0, "c": 103.5},
+        {"t": 300, "o": 103.5, "h": 103.6, "l": 103.0, "c": 103.2},
+    ]
+    runner = sig(None, trail_only=True, trail_distance=0.8, trail_activation=1.0)
+    trades = lv._simulate_mode(up, runner, "volume_breakout_15m", "EURUSD", min_rr=1.5,
+                               fee_gate_x=1.5, trail_enabled=True)
+    assert len(trades) == 1 and trades[0]["reason"] == "stop" and trades[0]["gross_r"] > 2.0

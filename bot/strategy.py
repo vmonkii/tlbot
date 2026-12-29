@@ -49,7 +49,10 @@ ALLDAY_TRAIL_MODES = tuple(sorted(("false_sweep_reversal", "ifvg_inversion", "io
 # Modes judged on a completed bar at the first tick of the new bar. The all-day
 # modes use R trailing; HVN absorption keeps a fixed 3R target and a 48-bar hold.
 BAR_CLOSE_MODES = frozenset(ALLDAY_TRAIL_MODES) | {"hvn_absorption", "expansion_thrust_15m"}
-TRAIL_R_MODES = frozenset(("ny_orb_1m_trail",) + ALLDAY_TRAIL_MODES)
+# Trend runners: no fixed take-profit. The R trailing stop lets a good winner
+# run past 2R (8R+ when the move keeps going) and pay for small losses.
+RUNNER_MODES = ("volume_breakout_15m", "supertrend_ema200")
+TRAIL_R_MODES = frozenset(("ny_orb_1m_trail",) + ALLDAY_TRAIL_MODES + RUNNER_MODES)
 MODE_MAX_HOLD_BARS = {
     "false_sweep_reversal": 36,
     "ifvg_inversion": 48,
@@ -383,10 +386,14 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
         e200 = _ema(200)
         if e200 is None:
             return None
+        rng = hi - lo
+        if rng <= 0:
+            return None
         if prev <= hi < c and c > e200:
-            return _long(lo, 3.0, "ORB15 long: range break above EMA200")
+            # Structural measured move: two range-heights above the breakout level.
+            return 1, lo, hi + 2.0 * rng, "ORB15 long: range break above EMA200, 2x range target"
         if prev >= lo > c and c < e200:
-            return _short(hi, 3.0, "ORB15 short: range break below EMA200")
+            return -1, hi, lo - 2.0 * rng, "ORB15 short: range break below EMA200, 2x range target"
         return None
 
     if mode == "orb5_first_candle":
@@ -422,9 +429,10 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
         e200 = _ema(200)
         if e200 is None or c <= e200:
             return None
-        lower, _mid, _upper = bollinger_bands(prices, 50, 2.5)
-        if c < lower:
-            return _long(c - 1.5 * atr, 2.0, "Bollinger lower-band long")
+        lower, mid, _upper = bollinger_bands(prices, 50, 2.5)
+        if c < lower and mid > c:
+            # Reversion trade: target the middle band, so R:R follows the stretch.
+            return 1, c - 1.5 * atr, mid, "Bollinger lower-band long, target the middle band"
         return None
 
     if mode == "asia_range_sweep":
@@ -436,9 +444,12 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
         alo, ahi = asia
         klo, khi = kz
         if klo < alo and c > alo and c > max(prices[-9:-1]) and c > e200:
-            return _long(klo - 0.25 * atr, 4.0, "Asia range sweep long")
+            # Stop-hunt reclaim: target the other side of the Asia range (often under 1R).
+            target = ahi if ahi > c else None
+            return 1, klo - 0.25 * atr, target, "Asia range sweep long: swept Asia low, target Asia high"
         if khi > ahi and c < ahi and c < min(prices[-9:-1]) and c < e200:
-            return _short(khi + 0.25 * atr, 4.0, "Asia range sweep short")
+            target = alo if alo < c else None
+            return -1, khi + 0.25 * atr, target, "Asia range sweep short: swept Asia high, target Asia low"
         return None
 
     if mode == "silver_bullet_fvg":
@@ -476,9 +487,9 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
         hi60 = max(prices[-61:-1])
         lo60 = min(prices[-61:-1])
         if c > hi60 and c > s200:
-            return _long(c - 1.5 * atr, 3.0, "60-bar breakout long (price-only live)")
+            return 1, c - 1.5 * atr, None, "60-bar breakout long (price-only live, trailing exit)"
         if c < lo60 and c < s200:
-            return _short(c + 1.5 * atr, 3.0, "60-bar breakout short (price-only live)")
+            return -1, c + 1.5 * atr, None, "60-bar breakout short (price-only live, trailing exit)"
         return None
 
     if mode == "macd_ema200":
@@ -751,7 +762,10 @@ def _desk_close_signal(mode: str, prices: list[float], atr_value: float | None, 
             return None
         r4 = rsi(prices, 4)
         if r4 is not None and r4 < 10 and c > e100:
-            return _long(c - 2.0 * atr, 2.0, "RSI(2) pullback long: RSI(4) below 10 above EMA100")
+            # Mean-reversion bounce: target the recent 20-bar high, not a fixed 2R.
+            swing_hi = max(prices[-21:-1]) if len(prices) >= 21 else None
+            target = swing_hi if swing_hi and swing_hi > c else None
+            return 1, c - 2.0 * atr, target, "RSI(2) pullback long: RSI(4) below 10 above EMA100, target the recent high"
         return None
 
     if mode == "vwap_sd2_reversion":

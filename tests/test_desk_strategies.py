@@ -618,3 +618,42 @@ def test_expansion_thrust_fires_with_honest_fields_and_warmup_analog():
                                event_timestamp=ets(2026, 12, 15, 11, 45) + 10,
                                once_per_bucket=True, tick_size=0.1).get("expansion_thrust_15m")
     assert again is None or again.entry_signal == 0
+
+
+def test_structural_targets_and_runners_are_not_fixed_1_to_2():
+    from bot.indicators import bollinger_bands
+    from bot.strategy import TRAIL_R_MODES, ema
+
+    st = StrategySettings()
+
+    # Stop-hunt reclaim: target the other side of the Asia range. Here that is
+    # only 0.22R, and it is kept because the level is what the trade is for.
+    prices = [100.0] * 250 + [100.5] * 9 + [101.5]
+    sig = _desk_close_signal("asia_range_sweep", prices, 1.0, _ts(2026, 12, 17, 8, 0), st,
+                             asia=(100.0, 102.0), kz=(99.5, 102.5))
+    assert sig is not None and sig[0] == 1 and sig[2] == 102.0
+    assert 0 < (sig[2] - prices[-1]) / (prices[-1] - sig[1]) < 1.0
+
+    # Bollinger reversion: target the middle band, not a fixed 2R.
+    bb = [100 + 0.04 * i for i in range(250)] + [107.0]
+    _low, mid, _up = bollinger_bands(bb, 50, 2.5)
+    assert bb[-1] > ema(bb, 200) and bb[-1] < _low
+    sig = _desk_close_signal("bollinger_5m_reversion", bb, 0.5, _ts(2026, 12, 17, 14, 0), st)
+    assert sig is not None and sig[0] == 1 and abs(sig[2] - mid) < 1e-9
+    assert (sig[2] - bb[-1]) / (bb[-1] - sig[1]) > 2.0
+
+    # RSI(2) pullback: target the recent 20-bar high.
+    rsi_path = [100 + 0.05 * i for i in range(120)] + [105.5, 105.0, 104.7, 104.8]
+    sig = _desk_close_signal("rsi2_15m_pullback", rsi_path, 0.5, _ts(2026, 12, 17, 15, 0), st)
+    assert sig is not None and sig[0] == 1 and abs(sig[2] - max(rsi_path[-21:-1])) < 1e-9
+
+    # ORB15: measured move, two range-heights above the breakout level.
+    sig = _desk_close_signal("orb15_breakout", [90.0] * 250 + [100.0, 101.0], 1.0,
+                             _ts(2026, 12, 17, 14, 0), st, orb=(99.0, 100.0))
+    assert sig is not None and sig[1] == 99.0 and sig[2] == 102.0
+
+    # Trend runners carry no fixed take-profit: the R trail lets a winner run.
+    assert {"volume_breakout_15m", "supertrend_ema200"} <= set(TRAIL_R_MODES)
+    vol = [100 + 0.02 * i for i in range(250)] + [106.5]
+    sig = _desk_close_signal("volume_breakout_15m", vol, 0.5, _ts(2026, 12, 17, 14, 0), st)
+    assert sig is not None and sig[0] == 1 and sig[2] is None

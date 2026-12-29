@@ -102,9 +102,17 @@ def test_allout_bracket_enforces_fee_gate_and_rr_after_costs():
     sig = StrategySignal(entry_signal=1, estimated_stop_price=4995.0, target_price=5001.0, atr=5.0)
     assert bracket(5000.0, 1, sig, 0.25, 5.0, 1.5, 1.5, symbol="MESM6") is None
 
-    # Risk 5, cost 0.5, min R:R 1.5 after costs needs 1.5*(5.5)+0.5 = 8.75 pts.
-    sig_low = StrategySignal(entry_signal=1, estimated_stop_price=4995.0, target_price=5008.0, atr=5.0)
-    assert bracket(5000.0, 1, sig_low, 0.25, 0.5, 1.5, 1.0, symbol="MESM6") is None
+    # A setup's own target is taken whatever its R:R, as long as it pays the fees:
+    # 0.4R (risk 5, reward 2) clears a 0.1 cost and its 1.5x fee gate.
+    sig_small = StrategySignal(entry_signal=1, estimated_stop_price=4995.0, target_price=5002.0, atr=5.0)
+    stop, target = bracket(5000.0, 1, sig_small, 0.25, 0.1, 1.5, 1.5, symbol="MESM6")
+    assert stop == 4995.0 and target == 5002.0
+    # Target below the round-trip cost is still refused (reward 0.25, cost 0.5).
+    sig_tiny = StrategySignal(entry_signal=1, estimated_stop_price=4995.0, target_price=5000.05, atr=5.0)
+    assert bracket(5000.0, 1, sig_tiny, 0.25, 0.5, 1.5, 0.0, symbol="MESM6") is None
+    # Below the fee gate (1.5 x 0.5 = 0.75) is refused too.
+    sig_nofee = StrategySignal(entry_signal=1, estimated_stop_price=4995.0, target_price=5000.5, atr=5.0)
+    assert bracket(5000.0, 1, sig_nofee, 0.25, 0.5, 1.5, 1.5, symbol="MESM6") is None
     sig_ok = StrategySignal(entry_signal=1, estimated_stop_price=4995.0, target_price=5010.0, atr=5.0)
     stop, target = bracket(5000.0, 1, sig_ok, 0.25, 0.5, 1.5, 1.0, symbol="MESM6")
     assert stop == 4995.0 and target == 5010.0

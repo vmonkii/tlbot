@@ -328,3 +328,21 @@ def test_scanner_gate_skips_a_setup_losing_on_the_latest_replay(tmp_path, monkey
     assert asyncio.run(sc._replay_gate("EURUSD", "supertrend_ema200", 3600, now)) == ""
     monkeypatch.setattr(live_validation, "fresh_check", lambda *a, **k: None)
     assert asyncio.run(sc._replay_gate("XAUUSD", "turn_of_month", 86400, now)) == ""
+
+
+def test_chart_entry_keeps_sub_one_r_target(tmp_path):
+    from bot.brain import Brain
+    from bot.models import UserConfig
+
+    class Client:
+        def get_last_price(self, symbol):
+            return 3760.8
+
+    sc = AllOutScanner(1, UserConfig(broker="tradelocker"), Brain(tmp_path / "sub1r.db"),
+                       {"exec": "paper", "scope": "all"})
+    sc.running = True
+    assert sc.request_chart_entry("XAUUSD", 1, 10.0, 0.5, "stop hunt") == ""
+    asyncio.run(sc._drain_chart_queue(Client()))
+    p = sc.positions["XAUUSD"]
+    rr = abs(p.target - p.entry) / abs(p.entry - p.stop)
+    assert 0.4 < rr < 0.6

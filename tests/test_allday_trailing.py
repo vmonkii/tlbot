@@ -100,7 +100,12 @@ def test_trailing_units_and_parser():
     assert parse("off") == ("points", 0.0)
 
 
-def test_allout_uses_dynamic_r_trail_and_no_fixed_target():
+def test_allout_uses_dynamic_r_trail_and_no_fixed_target(monkeypatch):
+    from bot import live_validation
+
+    # No fresh replay stored for this test: the entry gate stays open.
+    monkeypatch.setattr(live_validation, "fresh_check", lambda *a, **k: None)
+
     class _FakeEngine:
         def update_settings(self, st):
             pass
