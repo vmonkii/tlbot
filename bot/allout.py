@@ -126,6 +126,9 @@ def _trim_instrument_row(row: dict[str, Any]) -> dict[str, Any]:
 
 HISTORY_ATTEMPTS = 3          # candle-seed retries before we fall back to ticking
 TRAIL_SYNC_SECONDS = 1.0      # how often a real account's trailing stop is pushed
+HOT_FADE_CHASE_ATR = 2.0      # hot spike already stretched this far -> fade other side
+HOT_PROTECT_ACT_R = 0.50      # move stop to lock-in once a trade reaches +0.5R
+HOT_PROTECT_LOCK_R = 0.15     # locked profit floor (in R) after activation
 LEVEL_MAP = {'gex_call_wall': 'call_wall', 'gex_put_wall': 'put_wall',
              'gex_flip': 'gamma_flip', 'iv_upper': 'iv_upper', 'iv_lower': 'iv_lower'}
 QUOTE_INTERVAL = 2.0          # calm polling: 10 markets need far fewer broker calls than 0.75s
@@ -2824,6 +2827,17 @@ class AllOutScanner:
                 plan = {}
                 target = base_target
                 tp_mult, tp_note = 1.0, ''
+            try:
+                _rpx = abs(price - stop)
+                if (not always_in) and self.trail_enabled and _rpx > 0:
+                    if trail <= 0 and target is not None:
+                        trail = 0.8 * _rpx
+                    if trail > 0:
+                        if act <= 0 or act > HOT_PROTECT_ACT_R * _rpx:
+                            act = HOT_PROTECT_ACT_R * _rpx
+                        lock = max(lock, HOT_PROTECT_LOCK_R * _rpx)
+            except Exception:  # noqa: BLE001
+                pass
             score, mult, reason = self.brain.paper_rank(
                 self.uid, symbol, mode, tf, time.gmtime(now).tm_hour,
                 'real' if self.plan.real else True,
@@ -3662,6 +3676,21 @@ class AllOutScanner:
         value = await self._point_value(symbol, tick, tick_value)
         if value is None:
             return 'no contract value yet.'
+        # Volume/volatility reading first: a hot alert that is already stretched
+        # far from its prior 5 bars is faded to the other side, not chased.
+        tp_regime: dict[str, Any] = await self._tp_regime(symbol, bar_tf)
+        try:
+            from bot import tp_sizing
+            _chase = tp_sizing.stretch_atr(price, side, tp_regime)
+            if _chase is not None:
+                tp_regime['chase_atr'] = round(_chase, 3)
+            if (flip_from_side == 0 and str(tp_regime.get('bucket') or '') == 'hot'
+                    and _chase is not None and _chase >= HOT_FADE_CHASE_ATR):
+                flip_from_side = side
+                side = -side
+                flip_note = f'hot spike already stretched {_chase:.1f} ATR: opposite-side fade'
+        except Exception:  # noqa: BLE001 - the sizing read must never block an entry
+            pass
         # Take the setup's stop DISTANCE and R:R, applied to the broker's own live price.
         # Yahoo's gold futures and the broker's XAUUSD never quote exactly the same number.
         rnd_stop, rnd_tgt = (math.floor, math.ceil) if side > 0 else (math.ceil, math.floor)
@@ -3690,7 +3719,6 @@ class AllOutScanner:
                     target = price + side * _reward * (1.0 + _buf)
                     target = rnd_tgt(target / tick) * tick
                 slip_note = f"slippage buffer +{_buf:.2f}R"
-        tp_regime: dict[str, Any] = await self._tp_regime(symbol, bar_tf)
         spread = 0.0
         if self.plan.real:
             supported, spread_val = await self._spread_for(client, symbol, price)
@@ -3786,6 +3814,18 @@ class AllOutScanner:
             plan = {}
             target = base_target
             tp_mult, tp_note = 1.0, ''
+        try:
+            _rpx = abs(price - stop)
+            if self.trail_enabled and _rpx > 0:
+                # Protect every chart trade: once it reaches +0.5R the stop moves
+                # to +0.15R, and it trails 0.8R behind the best price.
+                if trail <= 0:
+                    trail = 0.8 * _rpx
+                if act <= 0 or act > HOT_PROTECT_ACT_R * _rpx:
+                    act = HOT_PROTECT_ACT_R * _rpx
+                lock = max(lock, HOT_PROTECT_LOCK_R * _rpx)
+        except Exception:  # noqa: BLE001
+            pass
         per_unit_risk = (abs(price - stop) + cost) * value
         note_txt = f'chart setup {label}'
         if flip_note:

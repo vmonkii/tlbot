@@ -777,7 +777,8 @@ def _resample_bars(bars: list[dict[str, float]], seconds: int) -> list[dict[str,
     return [buckets[k] for k in order]
 
 
-def _fetch_bars_meta(name: str, interval: str = "15", limit: int = 180) -> tuple[list[dict[str, float]], str]:
+def _fetch_bars_meta(name: str, interval: str = "15", limit: int = 180, *,
+                     prefer_broker: bool = False) -> tuple[list[dict[str, float]], str]:
     """Real OHLC bars for charts/seeding plus the data source label.
 
     Crypto uses Binance; spot metals, FX and index CFDs use the biquote MT5 feed
@@ -806,8 +807,9 @@ def _fetch_bars_meta(name: str, interval: str = "15", limit: int = 180) -> tuple
                 bq_label = "MT5 index CFD feed" if bq in ("USTEC", "US500", "US30") else "MT5 spot feed"
                 # Charts (and small requests) keep the spot feed. Long requests
                 # (strategy seeding, validation) also ask Yahoo when the spot
-                # feed is short, so 15m/1h warm-up gets 220+ bars.
-                if int(limit) < 220:
+                # feed is short, so 15m/1h warm-up gets 220+ bars. Trade reviews
+                # pass prefer_broker so they never get Yahoo futures/indices.
+                if int(limit) < 220 or prefer_broker:
                     return bars, bq_label
         except Exception as exc:  # noqa: BLE001 - fall back to Yahoo
             log.debug("biquote bars failed for %s (%s)", name, type(exc).__name__)
@@ -847,9 +849,10 @@ def _fetch_bars_meta(name: str, interval: str = "15", limit: int = 180) -> tuple
     return yahoo_bars, "Yahoo Finance"
 
 
-def _fetch_bars(name: str, interval: str = "15", limit: int = 180) -> list[dict[str, float]]:
+def _fetch_bars(name: str, interval: str = "15", limit: int = 180, *,
+                prefer_broker: bool = False) -> list[dict[str, float]]:
     """Real OHLC bars for the fallback chart (see _fetch_bars_meta)."""
-    return _fetch_bars_meta(name, interval, limit)[0]
+    return _fetch_bars_meta(name, interval, limit, prefer_broker=prefer_broker)[0]
 
 
 def _apply_live_price(bars: list[dict[str, float]], price: Any, interval: str) -> list[dict[str, float]]:
@@ -881,11 +884,15 @@ def _apply_live_price(bars: list[dict[str, float]], price: Any, interval: str) -
     return out[-160:]
 
 
-def history_bars(name: str, interval: str = "15", limit: int = 300) -> list[dict[str, float]]:
+def history_bars(name: str, interval: str = "15", limit: int = 300, *,
+                 prefer_broker: bool = False) -> list[dict[str, float]]:
     """Completed real OHLCV bars as dicts: epoch-ms 't', o/h/l/c and volume 'v'."""
     tf_sec = {"1": 60, "5": 300, "15": 900, "30": 1800, "60": 3600, "240": 14400,
               "D": 86400}.get(str(interval), 0)
-    bars = _fetch_bars(name, interval, int(limit) + 1)
+    if prefer_broker:
+        bars = _fetch_bars(name, interval, int(limit) + 1, prefer_broker=True)
+    else:
+        bars = _fetch_bars(name, interval, int(limit) + 1)
     if not bars:
         return []
     if tf_sec > 0:
@@ -909,10 +916,11 @@ def history_bars(name: str, interval: str = "15", limit: int = 300) -> list[dict
     return out[-int(limit):]
 
 
-def history_ohlc(name: str, interval: str = "15", limit: int = 300) -> list[tuple[float, float, float, float, float]]:
+def history_ohlc(name: str, interval: str = "15", limit: int = 300, *,
+                 prefer_broker: bool = False) -> list[tuple[float, float, float, float, float]]:
     """Completed real OHLC bars as (epoch_seconds, open, high, low, close)."""
     return [(b["t"] / 1000.0, b["o"], b["h"], b["l"], b["c"])
-            for b in history_bars(name, interval, limit)]
+            for b in history_bars(name, interval, limit, prefer_broker=prefer_broker)]
 
 
 def history_closes(name: str, interval: str = "15", limit: int = 260) -> list[float]:

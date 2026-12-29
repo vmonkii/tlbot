@@ -561,10 +561,11 @@ def _write_json(path: Path, data: Any) -> None:
         pass
 
 
-def _default_fetch(symbol: str, tf: int, limit: int = DEFAULT_BARS_LIMIT) -> list[dict[str, float]]:
+def _default_fetch(symbol: str, tf: int, limit: int = DEFAULT_BARS_LIMIT, *,
+                   prefer_broker: bool = False) -> list[dict[str, float]]:
     try:
         from bot import live_validation
-        return live_validation.fetch_bars(symbol, int(tf), int(limit))
+        return live_validation.fetch_bars(symbol, int(tf), int(limit), prefer_broker=prefer_broker)
     except Exception:  # noqa: BLE001
         return []
 
@@ -2499,6 +2500,10 @@ def reflect_trade(trade: dict[str, Any], bars: list[dict[str, float]], tf: int, 
         closed = float(trade.get("closed_at") or opened)
         if side not in (1, -1) or entry <= 0 or exit_px <= 0 or not bars:
             return None
+        # Bars that start after the entry cannot measure this trade (e.g. a
+        # short 1m/spot history). Skip it instead of inventing a path.
+        if float(bars[0].get("t", 0.0)) > opened + 1e-6:
+            return None
         tf_sec = int(trade.get("tf") or tf or 300)
         ind = indicators(bars)
         # index of the bar that contains the entry
@@ -3500,11 +3505,18 @@ def reflect_cycle(store: Any = None, fetch_fn: Callable[..., Any] | None = None,
             sym_key = str(t.get("symbol") or "").upper()
             ts = float(t.get("opened_at") or t.get("closed_at") or now_ts)
             oldest_by_sym[sym_key] = min(oldest_by_sym.get(sym_key, ts), ts)
+
+        def _review_fetch(sym_: str, tf_: int, lim_: int) -> Any:
+            """Trade reviews use the broker-matching spot feed, not Yahoo futures."""
+            if fetch_fn is not None:
+                return fetch_fn(sym_, tf_, lim_)
+            return _default_fetch(sym_, tf_, lim_, prefer_broker=True)
+
         for (sym, tf), rows in by_pair.items():
             key = (sym, tf)
             if key not in fetch_cache:
                 try:
-                    fetch_cache[key] = _norm_bars((fetch_fn or _default_fetch)(sym, tf, 500))
+                    fetch_cache[key] = _norm_bars(_review_fetch(sym, tf, 500))
                 except Exception:  # noqa: BLE001
                     fetch_cache[key] = []
             bars = fetch_cache[key]
@@ -3512,7 +3524,7 @@ def reflect_cycle(store: Any = None, fetch_fn: Callable[..., Any] | None = None,
                 need_bars = int(max(0.0, (now_ts - oldest_by_sym.get(sym, now_ts)) / 60.0)) + 180
                 limit_1m = max(500, min(2000, need_bars))
                 try:
-                    one_min_cache[sym] = _norm_bars((fetch_fn or _default_fetch)(sym, 60, limit_1m))
+                    one_min_cache[sym] = _norm_bars(_review_fetch(sym, 60, limit_1m))
                 except Exception:  # noqa: BLE001
                     one_min_cache[sym] = []
             one_min = one_min_cache.get(sym) or []

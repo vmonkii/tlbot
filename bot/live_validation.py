@@ -255,13 +255,17 @@ def _norm_bars(rows: Any) -> list[dict[str, float]]:
     return dedup
 
 
-def fetch_bars(symbol: str, tf: int, limit: int = BARS_LIMIT) -> list[dict[str, float]]:
+def fetch_bars(symbol: str, tf: int, limit: int = BARS_LIMIT, *,
+               prefer_broker: bool = False) -> list[dict[str, float]]:
     interval = INTERVAL_FOR_TF.get(int(tf or 0))
     if not interval:
         return []
     try:
         from bot import tradingview
-        rows = tradingview.history_ohlc(symbol, interval, limit=int(limit))
+        if prefer_broker:
+            rows = tradingview.history_ohlc(symbol, interval, limit=int(limit), prefer_broker=True)
+        else:
+            rows = tradingview.history_ohlc(symbol, interval, limit=int(limit))
         return _norm_bars(rows)[-int(limit):]
     except Exception as exc:  # noqa: BLE001
         log.info("live validation fetch failed %s %s: %s", symbol, tf, type(exc).__name__)

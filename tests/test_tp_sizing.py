@@ -25,18 +25,18 @@ HOT = _regime_bars(wide_last=4, last_range=2.4, last_vol=200.0)
 QUIET = _regime_bars(wide_last=6, last_range=0.3, last_vol=40.0)
 
 
-def test_hot_volume_and_volatility_widen_the_target():
+def test_hot_volume_and_volatility_shorten_the_target():
     reg = tp_sizing.read_regime(HOT)
     assert reg["rel_volume"] == pytest.approx(2.0)
     assert reg["atr_ratio"] == pytest.approx(1.4, abs=0.05)
     mult, bucket, reason = tp_sizing.target_multiplier(reg)
-    assert mult == pytest.approx(1.30)
+    assert mult == pytest.approx(0.65)
     assert bucket == "hot"
-    assert "fuel" in reason and "volume 2.0x normal" in reason
+    assert "spike" in reason and "volume 2.0x normal" in reason
     # The full reading returned by regime_for carries the same decision.
     full = tp_sizing.regime_for("XAUUSD", 300, bars=HOT)
     assert full["bucket"] == "hot" and full["tp_bucket"] == "hot"
-    assert full["tp_mult"] == pytest.approx(1.30)
+    assert full["tp_mult"] == pytest.approx(0.65)
 
 
 def test_thin_volume_or_quiet_volatility_shorten_the_target():
@@ -44,7 +44,7 @@ def test_thin_volume_or_quiet_volatility_shorten_the_target():
     assert reg["rel_volume"] == pytest.approx(0.4)
     assert reg["atr_ratio"] == pytest.approx(0.7, abs=0.05)
     mult, bucket, reason = tp_sizing.target_multiplier(reg)
-    assert mult == pytest.approx(0.75)
+    assert mult == pytest.approx(0.80)
     assert bucket == "quiet"
     assert "nearer" in reason and "volume 0.4x normal" in reason
 
@@ -53,8 +53,9 @@ def test_missing_volume_uses_volatility_only_and_missing_data_is_neutral():
     no_vol = [dict(b, v=0.0) for b in HOT]
     reg = tp_sizing.read_regime(no_vol)
     assert reg["rel_volume"] is None
-    mult, bucket, _ = tp_sizing.target_multiplier(reg)
-    assert mult == pytest.approx(1.15) and bucket == "hot"
+    mult, bucket, reason = tp_sizing.target_multiplier(reg)
+    assert mult == pytest.approx(0.65) and bucket == "hot"
+    assert "volatility spike" in reason
 
     short = tp_sizing.regime_for("XAUUSD", 300, bars=HOT[:5])
     assert short["tp_mult"] == 1.0 and short["bucket"] == "unknown"
@@ -67,25 +68,28 @@ def test_missing_volume_uses_volatility_only_and_missing_data_is_neutral():
     assert mult == 1.0 and bucket == "normal"
 
 
-def test_apply_target_widens_and_shortens_both_directions():
+def test_apply_target_shortens_both_directions_and_respects_bounds():
     hot = tp_sizing.regime_for("XAUUSD", 300, bars=HOT)
     quiet = tp_sizing.regime_for("XAUUSD", 300, bars=QUIET)
     tg, mult, note = tp_sizing.apply_target(110.0, side=1, entry=100.0, stop=95.0, regime=hot)
-    assert tg == pytest.approx(113.0) and mult == pytest.approx(1.30) and "fuel" in note
+    assert tg == pytest.approx(106.5) and mult == pytest.approx(0.65) and "spike" in note
     tg, mult, _ = tp_sizing.apply_target(90.0, side=-1, entry=100.0, stop=105.0, regime=hot)
-    assert tg == pytest.approx(87.0) and mult == pytest.approx(1.30)
+    assert tg == pytest.approx(93.5) and mult == pytest.approx(0.65)
     tg, mult, note = tp_sizing.apply_target(110.0, side=1, entry=100.0, stop=95.0, regime=quiet)
-    assert tg == pytest.approx(107.5) and mult == pytest.approx(0.75) and "nearer" in note
+    assert tg == pytest.approx(108.0) and mult == pytest.approx(0.80) and "nearer" in note
     tg, mult, _ = tp_sizing.apply_target(90.0, side=-1, entry=100.0, stop=105.0, regime=quiet)
-    assert tg == pytest.approx(92.5) and mult == pytest.approx(0.75)
+    assert tg == pytest.approx(92.0) and mult == pytest.approx(0.80)
     # Learned correction from trade reviews scales the prior, inside safe bounds.
     tg, mult, note = tp_sizing.apply_target(110.0, side=1, entry=100.0, stop=95.0,
                                             regime=hot, learned=0.80)
-    assert tg == pytest.approx(110.4) and mult == pytest.approx(1.04)
+    assert tg == pytest.approx(105.2) and mult == pytest.approx(0.52)
     assert "trade reviews" in note
     tg, mult, _ = tp_sizing.apply_target(110.0, side=1, entry=100.0, stop=95.0,
                                          regime=hot, learned=5.0)
-    assert mult == pytest.approx(1.50) and tg == pytest.approx(115.0)
+    assert mult == pytest.approx(0.845) and tg == pytest.approx(108.45)
+    tg, mult, _ = tp_sizing.apply_target(110.0, side=1, entry=100.0, stop=95.0,
+                                         regime=hot, learned=0.01)
+    assert mult == pytest.approx(0.50) and tg == pytest.approx(105.0)
     # Nothing to size: target stays exactly as it was.
     assert tp_sizing.apply_target(None, side=1, entry=100.0, stop=95.0, regime=hot) == (None, 1.0, "")
     assert tp_sizing.apply_target(110.0, side=1, entry=100.0, stop=95.0, regime=None) == (110.0, 1.0, "")
@@ -102,7 +106,7 @@ def test_regime_for_caches_and_falls_back_when_bars_fail(monkeypatch):
     monkeypatch.setattr(tp_sizing, "_fetch_bars", fake_fetch)
     first = tp_sizing.regime_for("XAUUSD", 300, now=1000.0)
     second = tp_sizing.regime_for("XAUUSD", 300, now=1010.0)
-    assert first["tp_mult"] == pytest.approx(1.30) and second["tp_mult"] == pytest.approx(1.30)
+    assert first["tp_mult"] == pytest.approx(0.65) and second["tp_mult"] == pytest.approx(0.65)
     assert len(calls) == 1
     tp_sizing.regime_for("XAUUSD", 300, now=1200.0)
     assert len(calls) == 2
@@ -153,19 +157,25 @@ def test_chart_setup_target_follows_volume_and_volatility(tmp_path, monkeypatch)
         return sc.positions["XAUUSD"]
 
     hot = run(HOT)
-    assert hot.target == pytest.approx(3760.8 + 20.0 * 1.30, abs=0.011)
+    assert hot.side == 1
+    assert hot.target == pytest.approx(3760.8 + 20.0 * 0.65, abs=0.011)
     assert hot.context["market"]["tp_bucket"] == "hot"
     assert hot.context["market"]["rel_volume"] == pytest.approx(2.0)
-    assert "target 1.30x" in hot.note
+    assert hot.context["market"]["chase_atr"] < 2.0
+    assert "target 0.65x" in hot.note
     assert "take profit:" in hot.context["narrative"]["risk"]
-    assert "target 1.30x" in hot.context["narrative"]["risk"]
-    assert abs(hot.target - hot.entry) / abs(hot.entry - hot.stop) == pytest.approx(2.6, abs=0.02)
+    assert "target 0.65x" in hot.context["narrative"]["risk"]
+    assert abs(hot.target - hot.entry) / abs(hot.entry - hot.stop) == pytest.approx(1.3, abs=0.02)
+    risk = abs(hot.entry - hot.stop)
+    assert hot.trail > 0
+    assert hot.activate == pytest.approx(0.5 * risk, abs=1e-6)
+    assert hot.lock == pytest.approx(0.15 * risk, abs=1e-6)
 
     quiet = run(QUIET)
-    assert quiet.target == pytest.approx(3760.8 + 20.0 * 0.75, abs=0.011)
+    assert quiet.target == pytest.approx(3760.8 + 20.0 * 0.80, abs=0.011)
     assert quiet.context["market"]["tp_bucket"] == "quiet"
-    assert abs(quiet.target - quiet.entry) / abs(quiet.entry - quiet.stop) == pytest.approx(1.5, abs=0.02)
-    assert "target 0.75x" in quiet.note
+    assert abs(quiet.target - quiet.entry) / abs(quiet.entry - quiet.stop) == pytest.approx(1.6, abs=0.02)
+    assert "target 0.80x" in quiet.note
 
 
 def test_scanner_entry_target_follows_volume_and_volatility(monkeypatch):
@@ -210,11 +220,11 @@ def test_scanner_entry_target_follows_volume_and_volatility(monkeypatch):
         return sc.positions[sym]
 
     hot = run(HOT, "hot")
-    assert hot.target == pytest.approx(2004.0 + 4.0 * 0.30, abs=0.02)
+    assert hot.target == pytest.approx(2004.0 - 4.0 * 0.35, abs=0.02)
     assert hot.context["market"]["tp_bucket"] == "hot"
-    assert "target 1.30x" in hot.note
+    assert "target 0.65x" in hot.note
     quiet = run(QUIET, "quiet")
-    assert quiet.target == pytest.approx(2004.0 - 4.0 * 0.25, abs=0.02)
+    assert quiet.target == pytest.approx(2004.0 - 4.0 * 0.20, abs=0.02)
     assert quiet.context["market"]["tp_bucket"] == "quiet"
 
 
@@ -252,3 +262,121 @@ def test_review_keeps_regime_fields_and_plan_learns_from_them(tmp_path, monkeypa
 
     few = discovery.build_exit_plan(fade[:5] + fade[6:10])
     assert few["regime_scales"]["hot"] == pytest.approx(1.0)
+
+
+def _stretched_hot_bars() -> list[dict[str, float]]:
+    """Quiet base, then a fast 5-bar ramp with a volume spike: hot and stretched."""
+    bars = []
+    for i in range(90):
+        t = 1_700_000_000_000 + i * 300_000
+        if i < 85:
+            o = c = 94.0
+            rng = 0.4
+        else:
+            o = c = 94.0 + (i - 84) * 1.2
+            rng = 0.5
+        v = 200.0 if i == 89 else 100.0
+        bars.append({"t": t, "o": o, "h": o + rng / 2.0, "l": o - rng / 2.0, "c": c, "v": v})
+    return bars
+
+
+def test_stretch_atr_aligns_feed_basis_to_live_price():
+    reg = tp_sizing.regime_for("XAUUSD", 300, bars=_stretched_hot_bars())
+    assert reg["bucket"] == "hot"
+    chase = tp_sizing.stretch_atr(3760.8, 1, reg)
+    assert chase is not None and chase >= 2.0
+    # Same bars quoted 12 points lower (feed basis) must give the same reading.
+    basis = dict(reg)
+    basis["last_close"] = reg["last_close"] - 12.0
+    basis["prev_high"] = reg["prev_high"] - 12.0
+    basis["prev_low"] = reg["prev_low"] - 12.0
+    assert tp_sizing.stretch_atr(3760.8, 1, basis) == pytest.approx(chase, abs=1e-6)
+    assert tp_sizing.stretch_atr(3760.8, 1, {}) is None
+
+
+def test_hot_stretched_chart_alert_fades_to_the_other_side(tmp_path, monkeypatch):
+    from bot.allout import AllOutScanner
+    from bot.brain import Brain
+    from bot.models import UserConfig
+
+    class Client:
+        def get_last_price(self, symbol):
+            return 3760.8
+
+    bars = _stretched_hot_bars()
+    tp_sizing.clear_cache()
+    monkeypatch.setattr(tp_sizing, "_fetch_bars", lambda symbol, tf, limit=140: bars)
+    sc = AllOutScanner(1, UserConfig(broker="tradelocker"), Brain(tmp_path / "fade.db"),
+                       {"exec": "paper", "scope": "all"})
+    sc.running = True
+    assert sc.request_chart_entry("XAUUSD", 1, 10.0, 2.0, "trend breakout", tf=300) == ""
+    asyncio.run(sc._drain_chart_queue(Client()))
+    p = sc.positions["XAUUSD"]
+    assert p.side == -1 and p.flip_from_side == 1
+    assert p.stop == pytest.approx(3770.8, abs=0.011)
+    assert p.target == pytest.approx(3760.8 - 20.0 * 0.65, abs=0.011)
+    assert "opposite-side fade" in p.note and "target 0.65x" in p.note
+    assert p.context["market"]["tp_bucket"] == "hot"
+    assert p.context["market"]["chase_atr"] >= 2.0
+    risk = abs(p.entry - p.stop)
+    assert p.activate == pytest.approx(0.5 * risk, abs=1e-6)
+    assert p.lock == pytest.approx(0.15 * risk, abs=1e-6)
+
+
+def test_review_bars_use_broker_feed_not_yahoo(monkeypatch):
+    from bot import live_validation, tradingview
+
+    rows = [{"t": 1_700_000_000_000 + i * 300_000, "o": 100.0, "h": 101.0,
+             "l": 99.0, "c": 100.5, "v": 10.0} for i in range(4)]
+    monkeypatch.setattr(tradingview, "_biquote_bars", lambda sym, interval, limit: rows)
+    monkeypatch.setattr(tradingview.requests, "get",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("Yahoo must not be called")))
+    bars = tradingview.history_bars("XAUUSD", "5", 500, prefer_broker=True)
+    assert bars and bars[-1]["c"] == 100.5
+    seen = {}
+    monkeypatch.setattr(live_validation, "fetch_bars",
+                        lambda symbol, tf, limit=500, prefer_broker=False:
+                        seen.update(symbol=symbol, tf=tf, limit=limit, pb=prefer_broker) or [])
+    assert discovery._default_fetch("XAUUSD", 300, 500, prefer_broker=True) == []
+    assert seen == {"symbol": "XAUUSD", "tf": 300, "limit": 500, "pb": True}
+
+
+def test_reflect_skips_bars_that_start_after_entry(tmp_path, monkeypatch):
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
+    t0 = 1_700_000_000.0
+    late = [{"t": t0 + 60 + k * 300.0, "o": 100.0, "h": 100.5, "l": 99.5, "c": 100.0}
+            for k in range(10)]
+    trade = {"id": 3, "symbol": "XAUUSD", "mode": "chart_setup", "tf": 300, "side": 1,
+             "entry": 100.0, "exit": 100.2, "opened_at": t0, "closed_at": t0 + 600,
+             "r": 0.1, "net": 1.0, "stop_price": 99.5}
+    assert discovery.reflect_trade(trade, late, 300, t0 + 4000) is None
+
+
+def test_reflect_cycle_asks_for_broker_bars_by_default(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from bot import live_validation as lv
+    from bot.brain import Brain
+
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
+    t0 = 1_700_000_000.0
+    bars = [{"t": t0 + i * 300.0, "o": 100.0, "h": 100.3, "l": 99.7, "c": 100.0}
+            for i in range(40)]
+    brain = Brain(tmp_path / "brain.db")
+    brain.record_trade(user_id=9, opened_at=bars[10]["t"], closed_at=bars[20]["t"],
+                       symbol="XAUUSD", broker="paper", is_paper=True, mode="chart_setup", tf=300,
+                       side=1, qty=1.0, entry=100.0, exit=100.0, gross=0.0, fees=0.0,
+                       net=0.0, risk_money=10.0, r=0.0, exit_reason="broker_exit",
+                       quality=0.0, risk_mult=1.0, allout=True, executed=False)
+    monkeypatch.setattr(lv, "_user_ids", lambda store=None: [9])
+    calls = []
+
+    def fake_fetch(symbol, tf, limit=500, prefer_broker=False):
+        calls.append((symbol, tf, int(limit), bool(prefer_broker)))
+        return bars
+
+    monkeypatch.setattr(discovery, "_default_fetch", fake_fetch)
+    res = discovery.reflect_cycle(store=SimpleNamespace(_db_path=str(tmp_path / "bot.db")),
+                                  now=bars[-1]["t"] + 600)
+    assert res["reviewed"] >= 1
+    assert calls and all(c[3] for c in calls)

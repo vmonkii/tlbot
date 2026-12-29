@@ -1,8 +1,9 @@
 """Size the take-profit target by volume and volatility.
 
-Wide target when the move has fuel: volume above its normal and volatility
-(ATR) expanding. Short target when volume is thin or volatility is quiet.
-The reading is taken from real bars just before entry:
+A volume/volatility spike at entry ("hot") usually means the move is already
+stretched, so the target is shortened and profit is banked sooner. A thin or
+quiet market ("quiet") also gets a shorter target. Normal conditions keep the
+setup's own target. The reading is taken from real bars just before entry:
 
   rel_volume  last closed bar volume / median of the 20 bars before it
   atr_ratio   ATR(14) / median ATR(14) of the 50 bars before it
@@ -25,8 +26,8 @@ VOL_LOOKBACK = 20
 ATR_LOOKBACK = 50
 BARS_LIMIT = 140
 CACHE_TTL = 90.0
-MIN_MULT = 0.60
-MAX_MULT = 1.50
+MIN_MULT = 0.50
+MAX_MULT = 1.35
 
 _CACHE: dict[tuple[str, int], tuple[dict[str, Any], float]] = {}
 _LOCK = threading.Lock()
@@ -52,6 +53,7 @@ def clear_cache() -> None:
 
 def _empty() -> dict[str, Any]:
     return {"rel_volume": None, "atr_ratio": None, "atr_pct": None, "atr": None,
+            "prev_high": None, "prev_low": None, "last_close": None,
             "bars": 0, "tp_mult": 1.0, "tp_reason": "", "bucket": "unknown",
             "tp_bucket": "unknown"}
 
@@ -91,6 +93,10 @@ def read_regime(bars: list[dict[str, Any]] | None) -> dict[str, Any]:
             atrs.append(run / ATR_PERIOD)
         atr = atrs[-1]
         close = clean[-1][2]
+        recent = clean[-min(5, n):]
+        out["prev_high"] = round(max(h for h, _l, _c, _v in recent), 8)
+        out["prev_low"] = round(min(l for _h, l, _c, _v in recent), 8)
+        out["last_close"] = round(close, 8)
         if atr > 0 and close > 0:
             out["atr"] = round(atr, 8)
             out["atr_pct"] = round(atr / close * 100.0, 4)
@@ -113,7 +119,8 @@ def read_regime(bars: list[dict[str, Any]] | None) -> dict[str, Any]:
 def target_multiplier(regime: dict[str, Any] | None) -> tuple[float, str, str]:
     """Return (target multiplier, bucket, plain-language reason).
 
-    bucket: 'hot' (widened), 'quiet' (shortened), 'normal' or 'unknown'.
+    bucket: 'hot' (volume/volatility spike, shortened so profit is banked
+    sooner), 'quiet' (thin or quiet, shortened), 'normal' or 'unknown'.
     """
     reg = regime if isinstance(regime, dict) else {}
     rv = _num(reg.get("rel_volume"))
@@ -121,21 +128,19 @@ def target_multiplier(regime: dict[str, Any] | None) -> tuple[float, str, str]:
     if rv is None and ar is None:
         return 1.0, "unknown", ""
     vol_hi = rv is not None and rv >= 1.4
-    vol_ok = rv is not None and rv >= 1.15
     vol_low = rv is not None and rv <= 0.80
     atr_hi = ar is not None and ar >= 1.20
-    atr_ok = ar is not None and ar >= 1.05
     atr_low = ar is not None and ar <= 0.85
-    if vol_hi and atr_ok:
-        mult = 1.30 if atr_hi else 1.15
-    elif atr_hi and (rv is None or vol_ok):
-        mult = 1.15
-    elif vol_hi and ar is None:
-        mult = 1.15
+    if vol_hi and atr_hi:
+        mult, bucket, why = 0.65, "hot", "spike, bank sooner"
+    elif vol_hi:
+        mult, bucket, why = 0.65, "hot", "volume spike, bank sooner"
+    elif atr_hi:
+        mult, bucket, why = 0.65, "hot", "volatility spike, bank sooner"
     elif vol_low or atr_low:
-        mult = 0.75 if (vol_low and atr_low) else 0.80
+        mult, bucket, why = 0.80, "quiet", "thin fuel, bank nearer"
     else:
-        mult = 1.0
+        mult, bucket, why = 1.0, "normal", "target unchanged"
     mult = round(_clamp(mult, MIN_MULT, MAX_MULT), 3)
     bits: list[str] = []
     if rv is not None:
@@ -143,11 +148,33 @@ def target_multiplier(regime: dict[str, Any] | None) -> tuple[float, str, str]:
     if ar is not None:
         bits.append(f"volatility {ar:.1f}x normal")
     detail = ", ".join(bits)
-    if mult > 1.0:
-        return mult, "hot", f"{detail}: target {mult:.2f}x (move has fuel)"
-    if mult < 1.0:
-        return mult, "quiet", f"{detail}: target {mult:.2f}x (thin fuel, bank nearer)"
-    return 1.0, "normal", f"{detail}: target unchanged"
+    return mult, bucket, f"{detail}: target {mult:.2f}x ({why})"
+
+
+def stretch_atr(price: Any, side: int, regime: dict[str, Any] | None) -> float | None:
+    """How far price already ran from the prior 5 bars, in ATR units.
+
+    The bars are shifted to the live price first, so a feed with a small basis
+    (index CFDs) still gives a true distance. None when data is missing.
+    """
+    try:
+        px = _num(price)
+        s = 1 if int(side) > 0 else (-1 if int(side) < 0 else 0)
+        reg = regime if isinstance(regime, dict) else {}
+        atr = _num(reg.get("atr"))
+        last_close = _num(reg.get("last_close"))
+        prev_high = _num(reg.get("prev_high"))
+        prev_low = _num(reg.get("prev_low"))
+        if s == 0 or px is None or px <= 0 or atr is None or atr <= 0:
+            return None
+        if last_close is None or prev_high is None or prev_low is None:
+            return None
+        shift = px - last_close
+        if s > 0:
+            return max(0.0, (px - (prev_low + shift)) / atr)
+        return max(0.0, ((prev_high + shift) - px) / atr)
+    except Exception:  # noqa: BLE001 - keep the entry path alive
+        return None
 
 
 def _regime_from_bars(bars: list[dict[str, Any]] | None) -> dict[str, Any]:
@@ -210,8 +237,8 @@ def apply_target(target: float | None, *, side: int, entry: float, stop: float,
         if s == 0 or px is None or px <= 0:
             return tg, 1.0, ""
         reg = regime if isinstance(regime, dict) else {}
-        prior = _clamp(_num(reg.get("tp_mult")) or 1.0, 0.70, 1.40)
-        learn = _clamp(_num(learned) or 1.0, 0.75, 1.25)
+        prior = _clamp(_num(reg.get("tp_mult")) or 1.0, 0.55, 1.30)
+        learn = _clamp(_num(learned) or 1.0, 0.75, 1.30)
         mult = _clamp(prior * learn, MIN_MULT, MAX_MULT)
         if abs(mult - 1.0) < 1e-9:
             return tg, 1.0, ""
@@ -245,6 +272,9 @@ def context_fields(regime: dict[str, Any] | None) -> dict[str, Any]:
         out["atr_ratio"] = round(ar, 3)
     if ap is not None:
         out["atr_pct"] = round(ap, 4)
+    chase = _num(reg.get("chase_atr"))
+    if chase is not None:
+        out["chase_atr"] = round(chase, 3)
     bucket = str(reg.get("bucket") or "").strip().lower()
     if bucket and bucket != "unknown":
         out["tp_bucket"] = bucket
