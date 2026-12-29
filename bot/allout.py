@@ -1014,10 +1014,14 @@ class AllOutScanner:
         self._stop.set()
 
     async def pause_for_settings(self) -> None:
-        """Turn new trading off while settings change; open trades stay open."""
+        """Turn new trading off while settings change; open trades stay open.
+
+        Never waits for a running scan to finish: a scan over all markets can
+        take minutes, and waiting froze Telegram replies (approval taps, /start)
+        behind the scan lock. The gate stops new scans at once, and each tick
+        checks the gate again before any new entry.
+        """
         self._scan_gate.clear()
-        async with self._scan_lock:
-            pass
 
     def resume_after_settings(self) -> None:
         """Turn trading back on after the settings change."""
@@ -2532,6 +2536,10 @@ class AllOutScanner:
         # These gates decide whether a NEW setup may be taken. They apply even
         # when other markets already hold a position (slots): open trades are
         # managed on their own tick before this point, never blocked here.
+        gate = getattr(self, '_scan_gate', None)
+        if gate is not None and not gate.is_set():
+            self.skip = 'Paused for a settings change; no new entry.'
+            return
         if now - self.last_exit_time < max(0, base.cooldown_seconds):
             return
         daily_cap = int(getattr(base, 'max_trades_per_day', 0) or 0)
@@ -3450,6 +3458,9 @@ class AllOutScanner:
 
     async def _drain_chart_queue(self, client: Any) -> None:
         while self.chart_queue:
+            gate = getattr(self, '_scan_gate', None)
+            if gate is not None and not gate.is_set():
+                return                      # paused for a settings change; keep the queue
             item = self.chart_queue.popleft()
             symbol, side, risk, rr, label, queued = item[:6]
             tf = int(item[6]) if len(item) > 6 else 900

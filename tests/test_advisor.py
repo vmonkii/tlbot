@@ -201,6 +201,21 @@ class TestSettingsChangePause(unittest.TestCase):
 
         self.assertEqual(asyncio.run(scenario()), (False, True))
 
+    def test_pause_returns_at_once_even_when_a_scan_is_still_running(self):
+        async def scenario():
+            scanner = AllOutScanner.__new__(AllOutScanner)
+            scanner._scan_gate = asyncio.Event()
+            scanner._scan_gate.set()
+            scanner._scan_lock = asyncio.Lock()
+            await scanner._scan_lock.acquire()      # a long scan holds the lock
+            try:
+                await asyncio.wait_for(scanner.pause_for_settings(), timeout=0.5)
+                return scanner._scan_gate.is_set()
+            finally:
+                scanner._scan_lock.release()
+
+        self.assertFalse(asyncio.run(scenario()))
+
 
 class TestDailyJournalBrokerTruth(unittest.TestCase):
     def setUp(self):

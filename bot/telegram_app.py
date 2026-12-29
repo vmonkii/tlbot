@@ -1368,7 +1368,9 @@ class TelegramTradingBot:
     def __init__(self, token: str, store: UserConfigStore, manager: EngineManager) -> None:
         self._store = store
         self._manager = manager
-        self._app = Application.builder().token(token).build()
+        # Handle updates side by side: a slow command must never hold /start and
+        # approval taps behind it.
+        self._app = Application.builder().token(token).concurrent_updates(True).build()
         self._live_dashboards: dict[tuple[int, int], asyncio.Task] = {}
         # user id -> (account id, expiry): a LIVE AllOut start is only valid for the account the user was shown.
         self._live_pending: dict[int, tuple[str, float]] = {}
