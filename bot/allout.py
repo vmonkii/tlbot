@@ -126,9 +126,13 @@ def _trim_instrument_row(row: dict[str, Any]) -> dict[str, Any]:
 
 HISTORY_ATTEMPTS = 3          # candle-seed retries before we fall back to ticking
 TRAIL_SYNC_SECONDS = 1.0      # how often a real account's trailing stop is pushed
-HOT_FADE_CHASE_ATR = 2.0      # hot spike already stretched this far -> fade other side
-HOT_PROTECT_ACT_R = 0.50      # move stop to lock-in once a trade reaches +0.5R
-HOT_PROTECT_LOCK_R = 0.15     # locked profit floor (in R) after activation
+FADE_CHASE_ATR = 0.8          # alert already stretched this far from its prior 5 bars -> fade other side
+PROTECT_ACT_R = 0.10          # arm protection once a trade reaches +0.10R
+PROTECT_LOCK_R = 0.05         # locked profit floor (in R) after activation
+PROTECT_TRAIL_R = 0.25        # trail behind the best price once armed (in R)
+ADOPT_PROTECT_ACT_R = 0.05    # adopted positions: arm protection at +0.05R
+ADOPT_PROTECT_LOCK_R = 0.05   # adopted positions: lock +0.05R
+ADOPT_PROTECT_TRAIL_R = 0.15  # adopted positions: trail 0.15R behind the best price
 LEVEL_MAP = {'gex_call_wall': 'call_wall', 'gex_put_wall': 'put_wall',
              'gex_flip': 'gamma_flip', 'iv_upper': 'iv_upper', 'iv_lower': 'iv_lower'}
 QUOTE_INTERVAL = 2.0          # calm polling: 10 markets need far fewer broker calls than 0.75s
@@ -1362,6 +1366,16 @@ class AllOutScanner:
                 lock = float(adj.get('lock') or 0.0)
         except Exception:  # noqa: BLE001 - learning must never block adoption
             plan = {}
+        try:
+            _rpx = abs(entry - stop)
+            if self.trail_enabled and _rpx > 0:
+                # Bank small gains early on adopted positions: arm at +0.05R,
+                # lock +0.05R, trail 0.15R behind the best price.
+                trail = ADOPT_PROTECT_TRAIL_R * _rpx
+                activate = ADOPT_PROTECT_ACT_R * _rpx
+                lock = max(lock, ADOPT_PROTECT_LOCK_R * _rpx)
+        except Exception:  # noqa: BLE001 - protection must never block adoption
+            pass
         base = self.config.strategy
         risk_pct = min(float(getattr(base, 'max_risk_percent', 0.0) or 0.0),
                        float(getattr(base, 'min_risk_percent', 0.0) or 0.0))
@@ -2677,6 +2691,8 @@ class AllOutScanner:
             reverse_flip = False
             reverse_why = ""
             flip_from_side = 0
+            fade_note = ""
+            fade_regime: dict[str, Any] = {}
             slip_note = ""
             if not always_in and side in (-1, 1):
                 try:
@@ -2706,8 +2722,36 @@ class AllOutScanner:
                     side = -side
                     s.entry_signal = side
                     reverse_flip = True
+            if not always_in and side in (-1, 1) and flip_from_side == 0:
+                # A signal that already ran far from its prior 5 bars is late:
+                # take the other side with the same stop distance and R:R.
+                try:
+                    from bot import tp_sizing
+                    fade_regime = await self._tp_regime(symbol, tf)
+                    _fade_chase = tp_sizing.stretch_atr(price, side, fade_regime)
+                    if _fade_chase is not None and _fade_chase >= FADE_CHASE_ATR:
+                        flip_from_side = side
+                        s = copy.copy(s)
+                        try:
+                            _risk = side * (price - float(getattr(s, 'estimated_stop_price')))
+                            s.estimated_stop_price = price - (-side) * _risk if _risk > 0 else None
+                        except (TypeError, ValueError):
+                            s.estimated_stop_price = None
+                        try:
+                            _reward = side * (float(getattr(s, 'target_price')) - price)
+                            s.target_price = price + (-side) * _reward if _reward > 0 else None
+                        except (TypeError, ValueError):
+                            s.target_price = None
+                        side = -side
+                        s.entry_signal = side
+                        fade_regime['chase_atr'] = round(_fade_chase, 3)
+                        fade_note = f"stretched {_fade_chase:.1f} ATR: opposite-side fade"
+                    else:
+                        fade_regime = {}
+                except Exception:  # noqa: BLE001 - the sizing read must never block an entry
+                    fade_regime = {}
             trail = act = lock = 0.0
-            tp_regime: dict[str, Any] = {}
+            tp_regime: dict[str, Any] = dict(fade_regime) if fade_note else {}
             if always_in:
                 built = flip_levels(price, side, s, tick, cost, base, fee_gate)
                 if built is None:
@@ -2830,12 +2874,11 @@ class AllOutScanner:
             try:
                 _rpx = abs(price - stop)
                 if (not always_in) and self.trail_enabled and _rpx > 0:
-                    if trail <= 0 and target is not None:
-                        trail = 0.8 * _rpx
-                    if trail > 0:
-                        if act <= 0 or act > HOT_PROTECT_ACT_R * _rpx:
-                            act = HOT_PROTECT_ACT_R * _rpx
-                        lock = max(lock, HOT_PROTECT_LOCK_R * _rpx)
+                    # Bank small gains and cut losers early on every entry:
+                    # arm at +0.10R, lock +0.05R, trail 0.25R behind the best.
+                    trail = PROTECT_TRAIL_R * _rpx
+                    act = PROTECT_ACT_R * _rpx
+                    lock = max(lock, PROTECT_LOCK_R * _rpx)
             except Exception:  # noqa: BLE001
                 pass
             score, mult, reason = self.brain.paper_rank(
@@ -2878,6 +2921,8 @@ class AllOutScanner:
             note_txt = str(getattr(s, 'note', '') or '')
             if reverse_flip:
                 note_txt = (f"{note_txt} | {reverse_why}" if note_txt else reverse_why)
+            if fade_note:
+                note_txt = (f"{note_txt} | {fade_note}" if note_txt else fade_note)
             if slip_note:
                 note_txt = (f"{note_txt} | {slip_note}" if note_txt else slip_note)
             if tp_note:
@@ -3676,7 +3721,7 @@ class AllOutScanner:
         value = await self._point_value(symbol, tick, tick_value)
         if value is None:
             return 'no contract value yet.'
-        # Volume/volatility reading first: a hot alert that is already stretched
+        # Volume/volatility reading first: an alert that is already stretched
         # far from its prior 5 bars is faded to the other side, not chased.
         tp_regime: dict[str, Any] = await self._tp_regime(symbol, bar_tf)
         try:
@@ -3684,11 +3729,10 @@ class AllOutScanner:
             _chase = tp_sizing.stretch_atr(price, side, tp_regime)
             if _chase is not None:
                 tp_regime['chase_atr'] = round(_chase, 3)
-            if (flip_from_side == 0 and str(tp_regime.get('bucket') or '') == 'hot'
-                    and _chase is not None and _chase >= HOT_FADE_CHASE_ATR):
+            if flip_from_side == 0 and _chase is not None and _chase >= FADE_CHASE_ATR:
                 flip_from_side = side
                 side = -side
-                flip_note = f'hot spike already stretched {_chase:.1f} ATR: opposite-side fade'
+                flip_note = f'alert already stretched {_chase:.1f} ATR: opposite-side fade'
         except Exception:  # noqa: BLE001 - the sizing read must never block an entry
             pass
         # Take the setup's stop DISTANCE and R:R, applied to the broker's own live price.
@@ -3817,13 +3861,11 @@ class AllOutScanner:
         try:
             _rpx = abs(price - stop)
             if self.trail_enabled and _rpx > 0:
-                # Protect every chart trade: once it reaches +0.5R the stop moves
-                # to +0.15R, and it trails 0.8R behind the best price.
-                if trail <= 0:
-                    trail = 0.8 * _rpx
-                if act <= 0 or act > HOT_PROTECT_ACT_R * _rpx:
-                    act = HOT_PROTECT_ACT_R * _rpx
-                lock = max(lock, HOT_PROTECT_LOCK_R * _rpx)
+                # Protect every chart trade: once it reaches +0.10R the stop moves
+                # to +0.05R, and it trails 0.25R behind the best price.
+                trail = PROTECT_TRAIL_R * _rpx
+                act = PROTECT_ACT_R * _rpx
+                lock = max(lock, PROTECT_LOCK_R * _rpx)
         except Exception:  # noqa: BLE001
             pass
         per_unit_risk = (abs(price - stop) + cost) * value

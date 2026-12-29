@@ -373,7 +373,7 @@ def test_chart_setup_with_atr_trail_config_still_gets_a_trail(tmp_path):
     p = sc.positions["XAUUSD"]
     risk = abs(p.entry - p.initial_stop)
     assert risk > 0 and p.trail > 0 and p.activate > 0
-    assert abs(p.trail - 0.8 * risk) < 1e-6
-    # Every chart trade now protects gains: arm at +0.5R, lock +0.15R.
-    assert abs(p.activate - 0.5 * risk) < 1e-6
-    assert abs(p.lock - 0.15 * risk) < 1e-6
+    assert abs(p.trail - 0.25 * risk) < 1e-6
+    # Every chart trade protects gains: arm at +0.10R, lock +0.05R, trail 0.25R.
+    assert abs(p.activate - 0.10 * risk) < 1e-6
+    assert abs(p.lock - 0.05 * risk) < 1e-6

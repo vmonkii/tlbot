@@ -976,5 +976,9 @@ def test_adopted_position_gets_r_trail_when_config_uses_atr(tmp_path):
     sc._client = client
     asyncio.run(sc._adopt_open_positions(client, time.time()))
     trade = sc.positions["EURUSD"]
-    assert trade.trail > 0 and trade.activate > 0
+    risk = abs(trade.entry - trade.initial_stop)
+    assert risk > 0
+    assert trade.trail == pytest.approx(0.15 * risk, rel=1e-6)
+    assert trade.activate == pytest.approx(0.05 * risk, rel=1e-6)
+    assert trade.lock == pytest.approx(0.05 * risk, rel=1e-6)
     assert trade.sent_stop == 0.0

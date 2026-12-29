@@ -25,6 +25,15 @@ HOT = _regime_bars(wide_last=4, last_range=2.4, last_vol=200.0)
 QUIET = _regime_bars(wide_last=6, last_range=0.3, last_vol=40.0)
 
 
+def _hot_spike_near_low() -> list[dict[str, float]]:
+    """Hot volume spike that closed near its low: hot bucket, not stretched long."""
+    bars = _regime_bars(90)
+    last = bars[-1]
+    o = last["o"]
+    bars[-1] = {"t": last["t"], "o": o, "h": o + 0.05, "l": o - 2.35, "c": o - 2.30, "v": 200.0}
+    return bars
+
+
 def test_hot_volume_and_volatility_shorten_the_target():
     reg = tp_sizing.read_regime(HOT)
     assert reg["rel_volume"] == pytest.approx(2.0)
@@ -156,7 +165,7 @@ def test_chart_setup_target_follows_volume_and_volatility(tmp_path, monkeypatch)
         asyncio.run(sc._drain_chart_queue(Client()))
         return sc.positions["XAUUSD"]
 
-    hot = run(HOT)
+    hot = run(_hot_spike_near_low())
     assert hot.side == 1
     assert hot.target == pytest.approx(3760.8 + 20.0 * 0.65, abs=0.011)
     assert hot.context["market"]["tp_bucket"] == "hot"
@@ -167,9 +176,9 @@ def test_chart_setup_target_follows_volume_and_volatility(tmp_path, monkeypatch)
     assert "target 0.65x" in hot.context["narrative"]["risk"]
     assert abs(hot.target - hot.entry) / abs(hot.entry - hot.stop) == pytest.approx(1.3, abs=0.02)
     risk = abs(hot.entry - hot.stop)
-    assert hot.trail > 0
-    assert hot.activate == pytest.approx(0.5 * risk, abs=1e-6)
-    assert hot.lock == pytest.approx(0.15 * risk, abs=1e-6)
+    assert hot.trail == pytest.approx(0.25 * risk, abs=1e-6)
+    assert hot.activate == pytest.approx(0.10 * risk, abs=1e-6)
+    assert hot.lock == pytest.approx(0.05 * risk, abs=1e-6)
 
     quiet = run(QUIET)
     assert quiet.target == pytest.approx(3760.8 + 20.0 * 0.80, abs=0.011)
@@ -219,13 +228,62 @@ def test_scanner_entry_target_follows_volume_and_volatility(monkeypatch):
         asyncio.run(sc._tick(sym, 2000.0, time.time()))
         return sc.positions[sym]
 
-    hot = run(HOT, "hot")
+    hot = run(_hot_spike_near_low(), "hot")
     assert hot.target == pytest.approx(2004.0 - 4.0 * 0.35, abs=0.02)
     assert hot.context["market"]["tp_bucket"] == "hot"
     assert "target 0.65x" in hot.note
     quiet = run(QUIET, "quiet")
     assert quiet.target == pytest.approx(2004.0 - 4.0 * 0.20, abs=0.02)
     assert quiet.context["market"]["tp_bucket"] == "quiet"
+
+
+def test_scanner_signal_stretched_from_its_bars_fades_to_the_other_side(tmp_path, monkeypatch):
+    from bot import live_validation
+    from bot.allout import AllOutScanner
+    from bot.brain import Brain
+    from bot.models import UserConfig
+    from bot.strategy import StrategySignal
+
+    monkeypatch.setattr(live_validation, "fresh_check", lambda *a, **k: None)
+    tp_sizing.clear_cache()
+    monkeypatch.setattr(tp_sizing, "_fetch_bars", lambda symbol, tf, limit=140: _stretched_hot_bars())
+
+    class _FakeEngine:
+        def update_settings(self, st):
+            pass
+
+        def bars_ready(self):
+            return 260
+
+        def update_modes(self, price, modes, event_timestamp=None, once_per_bucket=False, **kw):
+            return {"false_sweep_reversal": StrategySignal(
+                entry_signal=1, estimated_stop_price=price - 2.0, target_price=None,
+                atr=1.0, note="test")}
+
+        def seed(self, closes):
+            pass
+
+    cfg = UserConfig(broker="tradelocker")
+    cfg.strategy.symbol = "XAUUSD"
+    cfg.strategy.strategy_mode = "false_sweep_reversal"
+    cfg.strategy.asset_class = "metals"
+    cfg.strategy.take_profit_points = 0.0
+    sc = AllOutScanner(1, cfg, Brain(str(tmp_path / "fade_scan.db")),
+                       {"exec": "paper", "scope": "market",
+                        "setups": ["false_sweep_reversal"], "style": "all"})
+    sym = next(iter(sc.markets))
+    sc._engines[(sym, 300)] = _FakeEngine()
+    sc._client = object()
+    asyncio.run(sc._tick(sym, 2004.0, time.time()))
+    p = sc.positions[sym]
+    assert p.side == -1 and p.flip_from_side == 1
+    assert "opposite-side fade" in p.note and "stretched" in p.note
+    assert p.stop == pytest.approx(2006.0, abs=0.02)
+    assert p.target == pytest.approx(2004.0 - 4.0 * 0.65, abs=0.02)
+    risk = abs(p.entry - p.stop)
+    assert p.trail == pytest.approx(0.25 * risk, abs=1e-6)
+    assert p.activate == pytest.approx(0.10 * risk, abs=1e-6)
+    assert p.lock == pytest.approx(0.05 * risk, abs=1e-6)
 
 
 def test_review_keeps_regime_fields_and_plan_learns_from_them(tmp_path, monkeypatch):
@@ -319,8 +377,9 @@ def test_hot_stretched_chart_alert_fades_to_the_other_side(tmp_path, monkeypatch
     assert p.context["market"]["tp_bucket"] == "hot"
     assert p.context["market"]["chase_atr"] >= 2.0
     risk = abs(p.entry - p.stop)
-    assert p.activate == pytest.approx(0.5 * risk, abs=1e-6)
-    assert p.lock == pytest.approx(0.15 * risk, abs=1e-6)
+    assert p.trail == pytest.approx(0.25 * risk, abs=1e-6)
+    assert p.activate == pytest.approx(0.10 * risk, abs=1e-6)
+    assert p.lock == pytest.approx(0.05 * risk, abs=1e-6)
 
 
 def test_review_bars_use_broker_feed_not_yahoo(monkeypatch):
