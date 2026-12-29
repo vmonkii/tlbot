@@ -2566,6 +2566,11 @@ def reflect_trade(trade: dict[str, Any], bars: list[dict[str, float]], tf: int, 
         strategy_ctx = raw_context.get("strategy") if isinstance(raw_context.get("strategy"), dict) else {}
         market_ctx = raw_context.get("market") if isinstance(raw_context.get("market"), dict) else {}
         edge_ctx = raw_context.get("edge") if isinstance(raw_context.get("edge"), dict) else {}
+        tp_bucket = str(market_ctx.get("tp_bucket") or "").strip().lower()
+        rel_volume = _num(market_ctx.get("rel_volume"), float("nan"))
+        rel_volume = round(rel_volume, 3) if math.isfinite(rel_volume) else None
+        atr_ratio = _num(market_ctx.get("atr_ratio"), float("nan"))
+        atr_ratio = round(atr_ratio, 3) if math.isfinite(atr_ratio) else None
         if not setup_label:
             setup_label = str(strategy_ctx.get("setup_label") or "")[:64]
         asset_class = str(market_ctx.get("asset_class") or market_type or "unknown")
@@ -2636,6 +2641,7 @@ def reflect_trade(trade: dict[str, Any], bars: list[dict[str, float]], tf: int, 
             "account": account, "session": session, "hour_utc": hour,
             "asset_class": asset_class, "setup_label": setup_label,
             "trend": trend, "volatility": volatility, "context": context,
+            "rel_volume": rel_volume, "atr_ratio": atr_ratio, "tp_bucket": tp_bucket,
             "stop_price": stop_price, "risk_px": round(risk_px, 8), "exit_reason": exit_reason,
             "is_stop_exit": is_stop_exit, "slippage_r": slippage_r,
             "measure_v": 2,
@@ -2692,13 +2698,44 @@ def _risk_fit_flags(r: dict[str, Any]) -> dict[str, Any]:
             "overrun": overrun, "fade": fade}
 
 
+def _regime_target_scales(rows: list[dict[str, Any]]) -> tuple[dict[str, float], list[str]]:
+    """Learn whether widened (hot) or shortened (quiet) targets worked.
+
+    Reviews carry the volume/volatility bucket measured at entry. With enough
+    reviewed trades in a bucket: winners that keep running after the exit ask
+    for a wider target (1.15x); trades that fade before target ask for a
+    shorter one (0.80x). The entry rule already picks wide or short; this
+    corrects it from real outcomes instead of trusting the rule forever.
+    """
+    scales = {"hot": 1.0, "quiet": 1.0}
+    notes: list[str] = []
+    for bucket in ("hot", "quiet"):
+        br = [r for r in rows if str(r.get("tp_bucket") or "").strip().lower() == bucket]
+        if len(br) < 6:
+            continue
+        flags = [_risk_fit_flags(r) for r in br]
+        wins = [r for r, f in zip(br, flags) if f["win"]]
+        nw = len(wins)
+        fade = sum(1 for f in flags if f["fade"]) / len(br)
+        cont = (sum(1 for r in wins if r.get("continued_after_exit")) / nw) if nw else 0.0
+        left = (sum(_num(r.get("left_on_table_r"), 0.0) for r in wins) / nw) if nw else 0.0
+        if nw >= 2 and cont >= 0.60 and left >= 0.25:
+            scales[bucket] = 1.15
+            notes.append(f"{bucket} entries keep running after exit (target 1.15x)")
+        elif fade >= 0.60:
+            scales[bucket] = 0.80
+            notes.append(f"{bucket} entries fade before target (target 0.80x)")
+    return scales, notes
+
+
 def build_exit_plan(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """Turn reviewed trade paths into one exit + risk plan.
 
     Holds winners longer only when they keep running after the exit. Protects
     gains when winners fade or losers give back a real open profit. Risk size
     goes up only where winners had spare room, and down where trades gave back
-    or overran the planned stop risk.
+    or overran the planned stop risk. Volume/volatility target buckets learn
+    from their own outcomes too (regime_scales).
     """
     rows = [r for r in rows if isinstance(r, dict)]
     n = len(rows)
@@ -2707,6 +2744,7 @@ def build_exit_plan(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "trail_scale": 1.0, "risk_scale": 1.0, "risk_action": "same",
         "risk_more_share": 0.0, "risk_less_share": 0.0, "fade_share": 0.0,
         "continued_share": 0.0, "avg_left_wins_r": 0.0,
+        "regime_scales": {"hot": 1.0, "quiet": 1.0},
         "reason": "not enough trade reviews yet",
     }
     if not rows:
@@ -2739,13 +2777,14 @@ def build_exit_plan(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
         elif more_share >= 0.45 and less_share <= 0.25 and avg_r > 0.05:
             risk_scale = 1.20 if (more_share >= 0.60 and less_share <= 0.15) else 1.10
             risk_action = "more"
+    regime_scales, regime_notes = _regime_target_scales(rows)
     out.update({
         "target_scale": round(scale, 3), "protect": protect,
         "breakeven_at_r": 0.5 if protect else 0.0, "trail_scale": round(trail_scale, 3),
         "risk_scale": round(risk_scale, 3), "risk_action": risk_action,
         "risk_more_share": round(more_share, 3), "risk_less_share": round(less_share, 3),
         "fade_share": round(fade_share, 3), "continued_share": round(continued, 3),
-        "avg_left_wins_r": round(left_wins, 3),
+        "avg_left_wins_r": round(left_wins, 3), "regime_scales": regime_scales,
     })
     if n >= 8:
         parts: list[str] = []
@@ -2765,6 +2804,8 @@ def build_exit_plan(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
                          f"(target {scale:.2f}x, trail {trail_scale:.2f}x)")
         else:
             parts.append("hold winners: no clear extension yet")
+        if regime_notes:
+            parts.extend(regime_notes)
         out["reason"] = "; ".join(parts)
     return out
 

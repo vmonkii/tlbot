@@ -881,8 +881,8 @@ def _apply_live_price(bars: list[dict[str, float]], price: Any, interval: str) -
     return out[-160:]
 
 
-def history_ohlc(name: str, interval: str = "15", limit: int = 300) -> list[tuple[float, float, float, float, float]]:
-    """Completed real OHLC bars as (epoch_seconds, open, high, low, close)."""
+def history_bars(name: str, interval: str = "15", limit: int = 300) -> list[dict[str, float]]:
+    """Completed real OHLCV bars as dicts: epoch-ms 't', o/h/l/c and volume 'v'."""
     tf_sec = {"1": 60, "5": 300, "15": 900, "30": 1800, "60": 3600, "240": 14400,
               "D": 86400}.get(str(interval), 0)
     bars = _fetch_bars(name, interval, int(limit) + 1)
@@ -893,16 +893,26 @@ def history_ohlc(name: str, interval: str = "15", limit: int = 300) -> list[tupl
         done = [b for b in bars if float(b.get("t", 0)) <= cutoff]
         if done:
             bars = done
-    out: list[tuple[float, float, float, float, float]] = []
+    out: list[dict[str, float]] = []
     for b in bars:
         try:
-            t = float(b["t"]) / 1000.0
+            t = float(b["t"])
             o, h, l, c = float(b["o"]), float(b["h"]), float(b["l"]), float(b["c"])
+            v = float(b.get("v") or 0.0)
         except (KeyError, TypeError, ValueError):
             continue
-        if all(math.isfinite(x) and x > 0 for x in (t, o, h, l, c)) and h >= l:
-            out.append((t, o, h, l, c))
+        if not all(math.isfinite(x) and x > 0 for x in (t, o, h, l, c)) or h < l:
+            continue
+        if not (math.isfinite(v) and v >= 0):
+            v = 0.0
+        out.append({"t": t, "o": o, "h": h, "l": l, "c": c, "v": v})
     return out[-int(limit):]
+
+
+def history_ohlc(name: str, interval: str = "15", limit: int = 300) -> list[tuple[float, float, float, float, float]]:
+    """Completed real OHLC bars as (epoch_seconds, open, high, low, close)."""
+    return [(b["t"] / 1000.0, b["o"], b["h"], b["l"], b["c"])
+            for b in history_bars(name, interval, limit)]
 
 
 def history_closes(name: str, interval: str = "15", limit: int = 260) -> list[float]:

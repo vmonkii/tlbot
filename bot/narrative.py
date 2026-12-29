@@ -145,6 +145,10 @@ def _risk_text(ctx: dict[str, Any], risk_pct: Any = None) -> str:
     reason = _clean(edge.get("reason") or "", 180)
     if reason:
         parts.append(reason)
+    market = ctx.get("market") if isinstance(ctx.get("market"), dict) else {}
+    tp_reason = _clean(market.get("tp_reason") or "", 140)
+    if tp_reason and abs(_num(market.get("tp_mult"), 1.0) - 1.0) > 0.005:
+        parts.append(f"take profit: {tp_reason}")
     plan = ctx.get("plan") if isinstance(ctx.get("plan"), dict) else {}
     plan_reason = _clean(plan.get("reason") or "", 200)
     if plan_reason and int(_num(plan.get("n"), 0)) >= 8:

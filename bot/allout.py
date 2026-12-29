@@ -655,6 +655,15 @@ class AllOutScanner:
         except Exception:
             return True
 
+    async def _tp_regime(self, symbol: str, tf: int) -> dict[str, Any]:
+        """Volume + volatility reading for target sizing. Never blocks an entry."""
+        try:
+            from bot import tp_sizing
+            return await asyncio.wait_for(
+                asyncio.to_thread(tp_sizing.regime_for, symbol, int(tf or 0)), timeout=4.0)
+        except Exception:  # noqa: BLE001 - keep the setup's own target
+            return {}
+
     @staticmethod
     def _is_rate_limit(exc: object) -> bool:
         text = str(exc or '').lower()
@@ -2695,6 +2704,7 @@ class AllOutScanner:
                     s.entry_signal = side
                     reverse_flip = True
             trail = act = lock = 0.0
+            tp_regime: dict[str, Any] = {}
             if always_in:
                 built = flip_levels(price, side, s, tick, cost, base, fee_gate)
                 if built is None:
@@ -2732,6 +2742,8 @@ class AllOutScanner:
                     continue
                 if getattr(s, 'trail_only', False) and tp_points <= 0:
                     target = None          # trailing-only exit; let the winner run
+                elif tp_points <= 0:       # an explicit user target is never resized
+                    tp_regime = await self._tp_regime(symbol, tf)
                 rules = (self._trail_rules(symbol, price, stop_price=stop, atr=getattr(s, 'atr', None))
                          if self.trail_enabled else None)
                 if rules:      # /settrailing or preset trailing rules
@@ -2768,12 +2780,31 @@ class AllOutScanner:
                 continue
             setup_label = str(getattr(s, 'setup_label', '') or '')[:64]
             market_ctx = self._market_ctx(s, symbol, price, spread=spread)
+            try:
+                from bot import tp_sizing
+                fields = tp_sizing.context_fields(tp_regime)
+                if market_ctx.get('atr_pct'):
+                    fields.pop('atr_pct', None)
+                market_ctx.update(fields)
+            except Exception:  # noqa: BLE001 - market detail must never block an entry
+                pass
             plan: dict[str, Any] = {}
+            tp_mult = 1.0
+            tp_note = ''
+            base_target = target
             try:          # learned exit/risk plan: hold winners, protect giveback, fit size
-                from bot import discovery
+                from bot import discovery, tp_sizing
                 plan = discovery.exit_plan(
                     self.uid, symbol, mode, tf, account=self.plan.mode,
                     setup_label=setup_label or None, hour=time.gmtime(now).tm_hour)
+                if target is not None and tp_regime:
+                    learned = (plan.get('regime_scales') or {}).get(str(tp_regime.get('bucket') or ''), 1.0)
+                    adjusted, tp_mult, tp_note = tp_sizing.apply_target(
+                        target, side=side, entry=price, stop=stop, regime=tp_regime, learned=learned)
+                    if adjusted is not None and abs(adjusted - price) + 1e-12 > cost:
+                        target = adjusted
+                    else:
+                        tp_mult, tp_note = 1.0, ''
                 if int(plan.get('n') or 0) >= 8:
                     adj = discovery.apply_exit_plan(
                         plan, side=side, entry=price, stop=stop, target=target,
@@ -2782,10 +2813,17 @@ class AllOutScanner:
                     trail = float(adj.get('trail') or 0.0)
                     act = float(adj.get('activate') or 0.0)
                     lock = float(adj.get('lock') or 0.0)
-                    if target is not None:
-                        target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
+                if target is not None:
+                    target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
+                    if side * (target - price) <= 0 or abs(target - price) + 1e-12 <= cost:
+                        target = base_target
+                        tp_mult, tp_note = 1.0, ''
+                        if target is not None:
+                            target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
             except Exception:  # noqa: BLE001
                 plan = {}
+                target = base_target
+                tp_mult, tp_note = 1.0, ''
             score, mult, reason = self.brain.paper_rank(
                 self.uid, symbol, mode, tf, time.gmtime(now).tm_hour,
                 'real' if self.plan.real else True,
@@ -2828,6 +2866,8 @@ class AllOutScanner:
                 note_txt = (f"{note_txt} | {reverse_why}" if note_txt else reverse_why)
             if slip_note:
                 note_txt = (f"{note_txt} | {slip_note}" if note_txt else slip_note)
+            if tp_note:
+                note_txt = (f"{note_txt} | {tp_note}" if note_txt else tp_note)
             planned_rr = None
             if target is not None and price > 0 and abs(price - stop) > 0:
                 planned_rr = abs(float(target) - price) / abs(price - stop)
@@ -3650,6 +3690,7 @@ class AllOutScanner:
                     target = price + side * _reward * (1.0 + _buf)
                     target = rnd_tgt(target / tick) * tick
                 slip_note = f"slippage buffer +{_buf:.2f}R"
+        tp_regime: dict[str, Any] = await self._tp_regime(symbol, bar_tf)
         spread = 0.0
         if self.plan.real:
             supported, spread_val = await self._spread_for(client, symbol, price)
@@ -3670,6 +3711,17 @@ class AllOutScanner:
         if abs(target - price) + 1e-12 <= cost:
             return 'target is too close to cover the round-trip cost; no order sent.'
         market_ctx = self._market_ctx(None, symbol, price, spread=spread)
+        try:
+            from bot import neural, tp_sizing
+            fields = tp_sizing.context_fields(tp_regime)
+            if market_ctx.get('atr_pct'):
+                fields.pop('atr_pct', None)
+            market_ctx.update(fields)
+            if tp_regime.get('atr_pct') and str(market_ctx.get('volatility') or 'unknown') == 'unknown':
+                market_ctx['volatility'] = neural.vol_bucket(market_ctx.get('asset_class'),
+                                                             tp_regime.get('atr_pct'))
+        except Exception:  # noqa: BLE001 - market detail must never block an entry
+            pass
         rank_why = ''
         try:
             rank_score, rank_mult, rank_why = self.brain.paper_rank(
@@ -3702,11 +3754,21 @@ class AllOutScanner:
         if rules:
             trail, act, lock = rules
         plan: dict[str, Any] = {}
+        tp_mult = 1.0
+        tp_note = ''
+        base_target = target
         try:
-            from bot import discovery
+            from bot import discovery, tp_sizing
             plan = discovery.exit_plan(
                 self.uid, symbol, 'chart_setup', bar_tf, account=self.plan.mode,
                 setup_label=label, hour=time.gmtime(now).tm_hour)
+            learned = (plan.get('regime_scales') or {}).get(str(tp_regime.get('bucket') or ''), 1.0)
+            adjusted, tp_mult, tp_note = tp_sizing.apply_target(
+                target, side=side, entry=price, stop=stop, regime=tp_regime, learned=learned)
+            if adjusted is not None and abs(adjusted - price) + 1e-12 > cost:
+                target = adjusted
+            else:
+                tp_mult, tp_note = 1.0, ''
             if self.trail_enabled and int(plan.get('n') or 0) >= 8:
                 adj = discovery.apply_exit_plan(
                     plan, side=side, entry=price, stop=stop, target=target,
@@ -3715,16 +3777,23 @@ class AllOutScanner:
                 trail = float(adj.get('trail') or 0.0)
                 act = float(adj.get('activate') or 0.0)
                 lock = float(adj.get('lock') or 0.0)
-                if target is not None:
-                    target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
+            if target is not None:
+                target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
+                if side * (target - price) <= 0 or abs(target - price) + 1e-12 <= cost:
+                    target = base_target
+                    tp_mult, tp_note = 1.0, ''
         except Exception:  # noqa: BLE001
             plan = {}
+            target = base_target
+            tp_mult, tp_note = 1.0, ''
         per_unit_risk = (abs(price - stop) + cost) * value
         note_txt = f'chart setup {label}'
         if flip_note:
             note_txt = f'{note_txt} | {flip_note}'
         if slip_note:
             note_txt = f'{note_txt} | {slip_note}'
+        if tp_note:
+            note_txt = f'{note_txt} | {tp_note}'
         planned_rr = None
         if target is not None and abs(price - stop) > 0:
             planned_rr = abs(float(target) - price) / abs(price - stop)
