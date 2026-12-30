@@ -1116,11 +1116,12 @@ def apply_update(store: Any, brain: Any, user_id: int, plan: dict[str, Any],
         try:
             st = config.strategy
             st.risk_mode = "pct"
-            st.risk_value = float(plan.get("risk_pct") or 1.0)
-            # AllOut shows and records risk from min/max_risk_percent: keep them
-            # equal to the plan risk (no 1-5% clamp here, the plan sets the level).
-            st.min_risk_percent = float(plan.get("risk_pct") or 1.0)
-            st.max_risk_percent = float(plan.get("risk_pct") or 1.0)
+            base_risk = float(plan.get("risk_pct") or 1.0)
+            st.risk_value = base_risk
+            # The plan risk is the base (1.0x). Weak or untested setups risk
+            # less, proven winners can climb to 2x (the cap stays within 5%).
+            st.min_risk_percent = round(base_risk * 0.25, 2)
+            st.max_risk_percent = min(5.0, round(base_risk * 2.0, 2))
             st.daily_loss_mode = "pct"
             st.daily_loss_value = float(plan.get("daily_loss_pct") or 2.0)
             st.daily_target_mode = "pct"

@@ -131,16 +131,22 @@ def test_allout_bracket_enforces_fee_gate_and_rr_after_costs():
     assert stop == 4990.0 and target == 5020.0
 
 
-def test_allout_bracket_skips_trades_whose_fee_is_over_thirty_percent_of_risk():
-    from bot.allout import bracket
-    from bot.strategy import StrategySignal
+def test_scaled_risk_pct_risks_more_only_on_strong_setups():
+    from types import SimpleNamespace
+    from bot.allout import _scaled_risk_pct
 
-    sig = StrategySignal(entry_signal=1, estimated_stop_price=4997.0, target_price=5010.0, atr=3.0)
-    # Round-trip cost 1.0 on risk 3.0 = 33% of risk -> refused.
-    assert bracket(5000.0, 1, sig, 0.25, 1.0, 1.5, 1.0, symbol="MESM6") is None
-    # Round-trip cost 0.9 on risk 3.0 = 30% of risk -> kept.
-    stop, target = bracket(5000.0, 1, sig, 0.25, 0.9, 1.5, 1.0, symbol="MESM6")
-    assert stop == 4997.0 and target == 5010.0
+    # Old flat config (min=max=plan risk) still climbs to 2x for a strong edge.
+    flat = SimpleNamespace(risk_mode="pct", risk_value=1.25,
+                           min_risk_percent=1.25, max_risk_percent=1.25)
+    assert _scaled_risk_pct(flat, 0.5) == pytest.approx(0.625)
+    assert _scaled_risk_pct(flat, 1.0) == pytest.approx(1.25)
+    assert _scaled_risk_pct(flat, 3.0) == pytest.approx(2.5)
+    # New range config: weak setups shrink, strong setups climb to the cap.
+    ranged = SimpleNamespace(risk_mode="pct", risk_value=1.25,
+                             min_risk_percent=0.31, max_risk_percent=2.5)
+    assert _scaled_risk_pct(ranged, 0.5) == pytest.approx(0.625)
+    assert _scaled_risk_pct(ranged, 2.0) == pytest.approx(1.875)
+    assert _scaled_risk_pct(ranged, 3.0) == pytest.approx(2.5)
 
 
 def test_flip_levels_respect_fee_gate_and_max_trail():

@@ -149,11 +149,6 @@ CHART_TIMEFRAMES: tuple[int, ...] = (60, 300, 900, 1800, 3600, 14400, 86400)
 # Spread guard for real entries. A stop must sit at least this many live
 # spreads away from the entry price, or normal spread would hit it at entry.
 SPREAD_STOP_FACTOR = 2.5
-# Fee-to-risk cap: a trade whose round-trip fee is more than this share of the
-# stop risk is refused. On 263 closed trades the fee-heavy trades (fee > 30% of
-# risk) lost 72% of the money while the rest were close to break-even; a 2R
-# target still passes the old fee gate when fees eat a third of the risk.
-MAX_FEE_TO_RISK = 0.30
 # Entry gate from a fresh real-bar replay: a setup that is losing on the latest
 # bars does not take another trade until the replay turns (small floor so three
 # bad trades on a thin sample cannot switch a setup off by accident).
@@ -193,20 +188,34 @@ def _max_spread_pct(symbol: str) -> float:
 def _scaled_risk_pct(base: Any, mult: float) -> float:
     """Risk % of equity for a learned multiplier: more risk where it wins.
 
-    mult 1.0 = the user's min risk (the old default). Below 1 it shrinks toward
-    0.25x min risk. Above 1 it climbs toward max_risk_percent and never passes
-    it; mult 3.0 (a strong, smooth edge) uses the full max risk.
+    mult 1.0 = the plan's percent risk (the anchor). Below 1 it shrinks toward
+    the floor (min_risk_percent, or 0.25x the anchor). Above 1 it climbs toward
+    max_risk_percent and never passes it; a strong, smooth edge (mult 3.0) can
+    use up to 2x the anchor even when an old flat config still says min=max.
     """
     lo = float(getattr(base, 'min_risk_percent', 0.0) or 0.0)
     hi = float(getattr(base, 'max_risk_percent', 0.0) or 0.0)
     if str(getattr(base, 'risk_mode', '') or '').lower() == 'pct':
-        # The user's own percent risk is the 1.0x anchor (youpick keeps min/max
-        # equal to it; a manual /risk pct keeps its own level too).
+        # The plan's percent risk is the 1.0x anchor, not a hard ceiling: a
+        # flat min=max config still scales up to 2x for proven winners and
+        # down toward 0.25x for untested or weak setups.
         rv = float(getattr(base, 'risk_value', 0.0) or 0.0)
         if math.isfinite(rv) and rv > 0:
-            lo = rv
-            if math.isfinite(hi) and hi < lo:
-                hi = lo
+            anchor = rv
+            if not (math.isfinite(lo) and lo > 0 and lo < anchor):
+                lo = anchor * 0.25
+            if not math.isfinite(hi) or hi <= anchor:
+                hi = min(5.0, anchor * 2.0)
+            if not math.isfinite(hi) or hi < lo:
+                hi = anchor
+            m = float(mult or 0.0)
+            if not math.isfinite(m) or m <= 0:
+                m = 0.25
+            m = max(0.25, min(3.0, m))
+            if m <= 1.0:
+                return max(lo, anchor * m)
+            span = max(0.0, hi - anchor)
+            return min(hi, anchor + span * min(1.0, (m - 1.0) / 2.0))
     if not math.isfinite(lo) or lo <= 0:
         return 0.0
     if not math.isfinite(hi) or hi < lo:
@@ -381,8 +390,6 @@ def bracket(price: float, side: int, signal: StrategySignal, tick: float,
     if risk <= 0:
         return None
     total_cost = max(0.0, float(cost))
-    if fee_gate_x > 0 and total_cost > MAX_FEE_TO_RISK * risk + 1e-12:
-        return None
     # Min R:R AFTER costs: (reward - cost) / (risk + cost) must be >= min_rr.
     min_reward = min_rr * (risk + total_cost) + total_cost
     gate_reward = (float(fee_gate_x) * total_cost) if fee_gate_x > 0 else 0.0
