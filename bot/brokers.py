@@ -41,6 +41,14 @@ _TL_BUCKET_INTERVAL = {
     "default": 0.25,
 }
 
+# The broker's instrument list is reused for a short time so a scan of many
+# markets does not fetch it once per market.
+_TL_INSTRUMENT_LIST_TTL = 60.0
+# A symbol the broker does not list is remembered this long. Without this a
+# missing market (for example SOLUSD on a server that does not offer it) made
+# every scan probe every spelling over the network and flooded the broker API.
+_TL_SYMBOL_MISS_TTL = 900.0
+
 
 def _reset_tradelocker_rate_limit_state() -> None:
     """Test helper: clear the shared TradeLocker gate state."""
@@ -882,6 +890,8 @@ class TradeLockerBrokerClient:
         self._account_acc_num: dict[str, int] = {}
         self._symbol_cache: dict[str, int] = {}
         self._symbol_specs_cache: dict[str, dict[str, Any]] = {}
+        self._symbol_fail_until: dict[str, float] = {}
+        self._instrument_list_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._selected_acc_num = credentials.get("selected_acc_num")
         self._instrument_map_raw = credentials.get("instrument_map_json")
 
@@ -1549,10 +1559,11 @@ class TradeLockerBrokerClient:
         every lookup uses the active account only.
         """
         for name in ("_symbol_cache", "_symbol_specs_cache", "_details_cache", "_fx_usd_cache",
-                     "_instrument_names_cache", "_session_cache"):
+                     "_instrument_names_cache", "_session_cache", "_symbol_fail_until"):
             cache = self.__dict__.get(name)
             if isinstance(cache, dict):
                 cache.clear()
+        self.__dict__["_instrument_list_cache"] = None
         tl = self._tl
         key = str(getattr(tl, "_cache_key", "") or "")
         if account_id is not None and "|" in key:
@@ -1740,13 +1751,31 @@ class TradeLockerBrokerClient:
             "max": _first_float(spec, ("maxLot", "maxQty")) or 0.0,
         }
 
+    def _instrument_records(self) -> list[dict[str, Any]]:
+        """Broker instrument list, cached briefly so all markets share one call."""
+        cached = self.__dict__.get("_instrument_list_cache")
+        now = time.monotonic()
+        if isinstance(cached, tuple) and len(cached) == 2 and now - cached[0] < _TL_INSTRUMENT_LIST_TTL:
+            return cached[1]
+        payload = self._call_first(["get_all_instruments"])
+        records = _records_from_any(payload)
+        if records:
+            self.__dict__["_instrument_list_cache"] = (now, records)
+        return records
+
+    def _symbol_is_missing(self, normalized: str) -> bool:
+        fails = self.__dict__.setdefault("_symbol_fail_until", {})
+        until = fails.get(normalized)
+        return bool(until and time.monotonic() < until)
+
     def _lookup_symbol_row(self, symbol: str) -> dict[str, Any]:
         normalized = symbol.upper()
         if normalized in self._symbol_specs_cache:
             return self._symbol_specs_cache[normalized]
+        if self._symbol_is_missing(normalized):
+            return {}
 
-        instruments_payload = self._call_first(["get_all_instruments"])
-        records = _records_from_any(instruments_payload)
+        records = self._instrument_records()
 
         # Try every reasonable symbol variant (e.g. SPX500 -> SPX500.pro,
         # US500, US500.pro, SPX500.x). The broker only exposes ONE canonical
@@ -1806,7 +1835,6 @@ class TradeLockerBrokerClient:
                     self._symbol_specs_cache[normalized] = payload
                     return payload
 
-        self._symbol_specs_cache[normalized] = {}
         return {}
 
     def quantity_for_risk(
@@ -1901,23 +1929,20 @@ class TradeLockerBrokerClient:
         if normalized in self._symbol_cache:
             return self._symbol_cache[normalized]
 
-        finder = getattr(self._tl, "get_instrument_id_from_symbol_name", None)
+        fails = self.__dict__.setdefault("_symbol_fail_until", {})
+        now = time.monotonic()
+        until = fails.get(normalized)
+        if until and now < until:
+            raise BrokerApiError(
+                f"TradeLocker instrument not found for symbol: {symbol}. "
+                f"Skipped for {int(until - now)}s to avoid rate limits."
+            )
 
-        # ---- Pass 1: direct lookup via the SDK's own resolver for each variant ----
-        if callable(finder):
-            for variant in self._symbol_variants(symbol):
-                try:
-                    instrument_id = int(self._call_with_retry(finder, variant))
-                    if instrument_id:
-                        self._symbol_cache[normalized] = instrument_id
-                        self._symbol_cache[variant] = instrument_id
-                        return instrument_id
-                except Exception:  # noqa: BLE001
-                    continue
-
-        # ---- Pass 2: scan the full instrument list ----
-        instruments_payload = self._call_first(["get_all_instruments"])
-        records = _records_from_any(instruments_payload)
+        # One instrument list fetch, then match every spelling locally. Do not
+        # call the SDK resolver once per variant: a missing market then turns
+        # into 100+ network calls, hits the broker rate limit and freezes the
+        # scan for every other market.
+        records = self._instrument_records()
 
         # Build an index: symbol_upper -> id
         symbol_index: dict[str, int] = {}
@@ -1957,6 +1982,29 @@ class TradeLockerBrokerClient:
                     self._symbol_cache[normalized] = indexed_id
                     self._symbol_cache[indexed_symbol] = indexed_id
                     return indexed_id
+
+        # When the list endpoint gave nothing at all, one direct lookup of the
+        # plain names is still allowed (never the whole variant list).
+        if not records:
+            finder = getattr(self._tl, "get_instrument_id_from_symbol_name", None)
+            if callable(finder):
+                for variant in self._symbol_variants(symbol)[:2]:
+                    try:
+                        instrument_id = int(self._call_with_retry(finder, variant))
+                    except BrokerApiError as exc:
+                        if "rate limit" in str(exc).lower():
+                            raise
+                        instrument_id = 0
+                    except Exception:  # noqa: BLE001
+                        instrument_id = 0
+                    if instrument_id:
+                        self._symbol_cache[normalized] = instrument_id
+                        self._symbol_cache[variant] = instrument_id
+                        return instrument_id
+
+        # Remember this miss so every later scan skips the symbol without a
+        # single broker call until the cooldown ends.
+        fails[normalized] = time.monotonic() + _TL_SYMBOL_MISS_TTL
 
         # ---- Failure: helpful error showing what IS available ----
         # Pull a short list of similar symbols so the user can spot the right one.

@@ -566,3 +566,37 @@ def test_sdk_builtin_retry_is_disabled_on_client():
     seen = []
     assert tl._retry_request(lambda value: seen.append(value) or value * 2, 21) == 42
     assert seen == [21]
+
+
+def test_missing_market_is_cached_and_never_probed_variant_by_variant():
+    """A market the broker does not list must not flood the API with probes."""
+    calls = {"list": 0, "finder": []}
+
+    class TL:
+        def get_all_instruments(self):
+            calls["list"] += 1
+            return [{"tradableInstrumentId": 4663, "symbol": "SPX500"}]
+
+        def get_instrument_id_from_symbol_name(self, name):
+            calls["finder"].append(name)
+            return 0
+
+    client = object.__new__(TradeLockerBrokerClient)
+    client._tl = TL()
+    client._instrument_map_raw = None
+    client._symbol_cache = {}
+    client._symbol_specs_cache = {}
+    client._symbol_fail_until = {}
+    client._instrument_list_cache = None
+    client._call_with_retry = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+
+    with pytest.raises(BrokerApiError, match="instrument not found"):
+        client._resolve_instrument_id("SOLUSD")
+    with pytest.raises(BrokerApiError, match="Skipped for"):
+        client._resolve_instrument_id("SOLUSD")
+    assert calls["list"] == 1
+    assert calls["finder"] == []
+
+    # A listed market still resolves and reuses the same cached list.
+    assert client._resolve_instrument_id("SPX500") == 4663
+    assert calls["list"] == 1
