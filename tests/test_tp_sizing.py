@@ -167,24 +167,19 @@ def test_chart_setup_target_follows_volume_and_volatility(tmp_path, monkeypatch)
 
     hot = run(_hot_spike_near_low())
     assert hot.side == 1
-    assert hot.target == pytest.approx(3760.8 + 20.0 * 0.65, abs=0.011)
+    # Chart setups keep their own full R:R; no volatility target shrink.
+    assert hot.target == pytest.approx(3760.8 + 20.0, abs=0.011)
     assert hot.context["market"]["tp_bucket"] == "hot"
     assert hot.context["market"]["rel_volume"] == pytest.approx(2.0)
     assert hot.context["market"]["chase_atr"] < 2.0
-    assert "target 0.65x" in hot.note
-    assert "take profit:" in hot.context["narrative"]["risk"]
-    assert "target 0.65x" in hot.context["narrative"]["risk"]
-    assert abs(hot.target - hot.entry) / abs(hot.entry - hot.stop) == pytest.approx(1.3, abs=0.02)
-    risk = abs(hot.entry - hot.stop)
-    assert hot.trail == pytest.approx(0.25 * risk, abs=1e-6)
-    assert hot.activate == pytest.approx(0.10 * risk, abs=1e-6)
-    assert hot.lock == pytest.approx(0.05 * risk, abs=1e-6)
+    assert "target 0.65x" not in hot.note
+    assert abs(hot.target - hot.entry) / abs(hot.entry - hot.stop) == pytest.approx(2.0, abs=0.02)
 
     quiet = run(QUIET)
-    assert quiet.target == pytest.approx(3760.8 + 20.0 * 0.80, abs=0.011)
+    assert quiet.target == pytest.approx(3760.8 + 20.0, abs=0.011)
     assert quiet.context["market"]["tp_bucket"] == "quiet"
-    assert abs(quiet.target - quiet.entry) / abs(quiet.entry - quiet.stop) == pytest.approx(1.6, abs=0.02)
-    assert "target 0.80x" in quiet.note
+    assert abs(quiet.target - quiet.entry) / abs(quiet.entry - quiet.stop) == pytest.approx(2.0, abs=0.02)
+    assert "target 0.80x" not in quiet.note
 
 
 def test_scanner_entry_target_follows_volume_and_volatility(monkeypatch):
@@ -352,7 +347,7 @@ def test_stretch_atr_aligns_feed_basis_to_live_price():
     assert tp_sizing.stretch_atr(3760.8, 1, {}) is None
 
 
-def test_hot_stretched_chart_alert_fades_to_the_other_side(tmp_path, monkeypatch):
+def test_hot_stretched_chart_alert_keeps_the_alert_side(tmp_path, monkeypatch):
     from bot.allout import AllOutScanner
     from bot.brain import Brain
     from bot.models import UserConfig
@@ -370,16 +365,12 @@ def test_hot_stretched_chart_alert_fades_to_the_other_side(tmp_path, monkeypatch
     assert sc.request_chart_entry("XAUUSD", 1, 10.0, 2.0, "trend breakout", tf=300) == ""
     asyncio.run(sc._drain_chart_queue(Client()))
     p = sc.positions["XAUUSD"]
-    assert p.side == -1 and p.flip_from_side == 1
-    assert p.stop == pytest.approx(3770.8, abs=0.011)
-    assert p.target == pytest.approx(3760.8 - 20.0 * 0.65, abs=0.011)
-    assert "opposite-side fade" in p.note and "target 0.65x" in p.note
+    assert p.side == 1 and p.flip_from_side == 0
+    assert p.stop == pytest.approx(3750.8, abs=0.011)
+    assert p.target == pytest.approx(3780.8, abs=0.011)
+    assert "opposite-side fade" not in p.note and "target 0.65x" not in p.note
     assert p.context["market"]["tp_bucket"] == "hot"
     assert p.context["market"]["chase_atr"] >= 2.0
-    risk = abs(p.entry - p.stop)
-    assert p.trail == pytest.approx(0.25 * risk, abs=1e-6)
-    assert p.activate == pytest.approx(0.10 * risk, abs=1e-6)
-    assert p.lock == pytest.approx(0.05 * risk, abs=1e-6)
 
 
 def test_review_bars_use_broker_feed_not_yahoo(monkeypatch):

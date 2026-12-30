@@ -130,6 +130,7 @@ FADE_CHASE_ATR = 0.8          # alert already stretched this far from its prior 
 PROTECT_ACT_R = 0.10          # arm protection once a trade reaches +0.10R
 PROTECT_LOCK_R = 0.05         # locked profit floor (in R) after activation
 PROTECT_TRAIL_R = 0.25        # trail behind the best price once armed (in R)
+PROVEN_HOLD_HOURS = {14400: 336.0, 86400: 1440.0}  # proven trades: 14d on 4h, 60d on 1d
 ADOPT_PROTECT_ACT_R = 0.05    # adopted positions: arm protection at +0.05R
 ADOPT_PROTECT_LOCK_R = 0.05   # adopted positions: lock +0.05R
 ADOPT_PROTECT_TRAIL_R = 0.15  # adopted positions: trail 0.15R behind the best price
@@ -2543,8 +2544,13 @@ class AllOutScanner:
                 from zoneinfo import ZoneInfo
                 et_now = datetime.fromtimestamp(now, ZoneInfo('America/New_York'))
                 eod_hit = et_now.weekday() >= 5 or (et_now.hour * 60 + et_now.minute) >= 960
-            if stop_hit or target_hit or eod_hit:
-                reason = 'target' if target_hit else ('stop' if stop_hit else 'eod_flat')
+            hold_hit = False
+            if str(getattr(p, 'setup_label', '') or '').startswith('proven '):
+                limit_h = PROVEN_HOLD_HOURS.get(int(p.tf or 0), 0.0)
+                hold_hit = limit_h > 0 and (now - p.opened_at) >= limit_h * 3600.0
+            if stop_hit or target_hit or eod_hit or hold_hit:
+                reason = ('target' if target_hit else ('stop' if stop_hit
+                          else ('time_exit' if hold_hit else 'eod_flat')))
                 level = p.target if target_hit else None
                 closed = await self._close(p, exit_px, now, reason, level)
                 if closed and p.flip and reason == 'stop' and not self._stop.is_set():
@@ -3665,6 +3671,7 @@ class AllOutScanner:
         now = time.time()
         base = self.config.strategy
         bar_tf = self._normalize_chart_tf(tf)
+        proven_trade = str(label or '').startswith('proven ')
         if symbol not in self.markets:
             return 'that market is no longer on the AllOut list.'
         if symbol in self.positions:
@@ -3702,23 +3709,8 @@ class AllOutScanner:
             brain_rows = self.brain.trades(self.uid)
         except Exception:  # noqa: BLE001
             brain_rows = []
-        try:
-            from bot import discovery
-            _opp = discovery.opposite_side_plan(
-                self.uid, symbol, 'chart_setup', side, bar_tf, now=now,
-                account=self.plan.mode, setup_label=label)
-            _action = str(_opp.get('action') or '')
-            if _action == 'flip':
-                flip_from_side = side
-                side = -side
-                flip_note = (f"opposite-side flip ({int(_opp.get('hits') or 0)}/"
-                             f"{int(_opp.get('n') or 0)} big losses reversed)")
-            elif _action == 'trim':
-                trim_mult = 0.6
-                flip_note = (f"opposite side won {int(_opp.get('hits') or 0)}/"
-                             f"{int(_opp.get('n') or 0)} big losses: risk cut")
-        except Exception:  # noqa: BLE001
-            pass
+        # Never flip or trim a chart setup's side. The live books showed those
+        # "opposite side" flips bought tops and sold bottoms against the trend.
         try:
             from bot import discovery
             _cd = discovery.same_day_big_loss_plan(
@@ -3735,19 +3727,16 @@ class AllOutScanner:
         value = await self._point_value(symbol, tick, tick_value)
         if value is None:
             return 'no contract value yet.'
-        # Volume/volatility reading first: an alert that is already stretched
-        # far from its prior 5 bars is faded to the other side, not chased.
-        tp_regime: dict[str, Any] = await self._tp_regime(symbol, bar_tf)
+        # Volatility reading for context only. Never fade the side of a chart
+        # setup: the alert direction must stay aligned with price.
+        tp_regime: dict[str, Any] = {} if proven_trade else await self._tp_regime(symbol, bar_tf)
         try:
-            from bot import tp_sizing
-            _chase = tp_sizing.stretch_atr(price, side, tp_regime)
-            if _chase is not None:
-                tp_regime['chase_atr'] = round(_chase, 3)
-            if flip_from_side == 0 and _chase is not None and _chase >= FADE_CHASE_ATR:
-                flip_from_side = side
-                side = -side
-                flip_note = f'alert already stretched {_chase:.1f} ATR: opposite-side fade'
-        except Exception:  # noqa: BLE001 - the sizing read must never block an entry
+            if tp_regime:
+                from bot import tp_sizing
+                _chase = tp_sizing.stretch_atr(price, side, tp_regime)
+                if _chase is not None:
+                    tp_regime['chase_atr'] = round(_chase, 3)
+        except Exception:  # noqa: BLE001 - the volatility read must never block an entry
             pass
         # Take the setup's stop DISTANCE and R:R, applied to the broker's own live price.
         # Yahoo's gold futures and the broker's XAUUSD never quote exactly the same number.
@@ -3809,79 +3798,46 @@ class AllOutScanner:
         except Exception:  # noqa: BLE001 - market detail must never block an entry
             pass
         rank_why = ''
-        try:
-            rank_score, rank_mult, rank_why = self.brain.paper_rank(
-                self.uid, symbol, 'chart_setup', bar_tf, time.gmtime(now).tm_hour,
-                'real' if self.plan.real else True, side=side,
-                account=self.plan.mode, apply_opposite=False, setup_label=label, now=now,
-                market=market_ctx)
-            if rank_score is None and str(rank_why or '').startswith(('live backtest:', 'daily plan skips')):
-                # A blocked plan or failed live replay skips the entry, the same
-                # way it does for scanner signals. Track it so missed winners can
-                # revive the setup later.
-                try:
-                    from bot import discovery
-                    discovery.record_skip(self.uid, symbol, 'chart_setup', bar_tf, side,
-                                          price, stop, target, 0.0, now, str(rank_why or ''))
-                except Exception:  # noqa: BLE001
-                    pass
-                return str(rank_why or 'setup is blocked by the learned plan.')
-            mult = float(rank_mult) if rank_score is not None else 0.25
-        except Exception:  # noqa: BLE001 - keep the chart setup alive if learning fails
-            mult = 1.0
+        if proven_trade:
+            mult = 1.0       # validated pair: use the planned risk, not chart_setup stats
+        else:
+            try:
+                rank_score, rank_mult, rank_why = self.brain.paper_rank(
+                    self.uid, symbol, 'chart_setup', bar_tf, time.gmtime(now).tm_hour,
+                    'real' if self.plan.real else True, side=side,
+                    account=self.plan.mode, apply_opposite=False, setup_label=label, now=now,
+                    market=market_ctx)
+                if rank_score is None and str(rank_why or '').startswith(('live backtest:', 'daily plan skips')):
+                    # A blocked plan or failed live replay skips the entry, the same
+                    # way it does for scanner signals. Track it so missed winners can
+                    # revive the setup later.
+                    try:
+                        from bot import discovery
+                        discovery.record_skip(self.uid, symbol, 'chart_setup', bar_tf, side,
+                                              price, stop, target, 0.0, now, str(rank_why or ''))
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return str(rank_why or 'setup is blocked by the learned plan.')
+                mult = float(rank_mult) if rank_score is not None else 0.25
+            except Exception:  # noqa: BLE001 - keep the chart setup alive if learning fails
+                mult = 1.0
         mult *= trim_mult
         risk_pct = _scaled_risk_pct(base, mult)
         qty, sizing_why = self._size(symbol, price, stop, cost, value, risk_pct)
         if qty <= 0:
             return sizing_why or 'risk budget cannot cover the minimum size.'
         trail = act = lock = 0.0
-        rules = (self._trail_rules(symbol, price, stop_price=stop)
-                 if self.trail_enabled else None)
-        if rules:
-            trail, act, lock = rules
+        if not proven_trade and self.trail_enabled:
+            rules = self._trail_rules(symbol, price, stop_price=stop)
+            if rules:
+                trail, act, lock = rules
         plan: dict[str, Any] = {}
         tp_mult = 1.0
         tp_note = ''
-        base_target = target
-        try:
-            from bot import discovery, tp_sizing
-            plan = discovery.exit_plan(
-                self.uid, symbol, 'chart_setup', bar_tf, account=self.plan.mode,
-                setup_label=label, hour=time.gmtime(now).tm_hour)
-            learned = (plan.get('regime_scales') or {}).get(str(tp_regime.get('bucket') or ''), 1.0)
-            adjusted, tp_mult, tp_note = tp_sizing.apply_target(
-                target, side=side, entry=price, stop=stop, regime=tp_regime, learned=learned)
-            if adjusted is not None and abs(adjusted - price) + 1e-12 > cost:
-                target = adjusted
-            else:
-                tp_mult, tp_note = 1.0, ''
-            if self.trail_enabled and int(plan.get('n') or 0) >= 8:
-                adj = discovery.apply_exit_plan(
-                    plan, side=side, entry=price, stop=stop, target=target,
-                    trail=trail, activate=act, lock=lock)
-                target = adj.get('target')
-                trail = float(adj.get('trail') or 0.0)
-                act = float(adj.get('activate') or 0.0)
-                lock = float(adj.get('lock') or 0.0)
-            if target is not None:
-                target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
-                if side * (target - price) <= 0 or abs(target - price) + 1e-12 <= cost:
-                    target = base_target
-                    tp_mult, tp_note = 1.0, ''
-        except Exception:  # noqa: BLE001
-            plan = {}
-            target = base_target
-            tp_mult, tp_note = 1.0, ''
-        try:
-            _rpx = abs(price - stop)
-            if self.trail_enabled and _rpx > 0:
-                # Protect every chart trade: once it reaches +0.10R the stop moves
-                # to +0.05R, and it trails 0.25R behind the best price.
-                trail = PROTECT_TRAIL_R * _rpx
-                act = PROTECT_ACT_R * _rpx
-                lock = max(lock, PROTECT_LOCK_R * _rpx)
-        except Exception:  # noqa: BLE001
-            pass
+        # Chart setups keep the alert's own R:R: no volatility shrink and no
+        # forced tight protection trail. That tight trail cut winners at +0.10R
+        # and stopped the setup's own target from ever being reached. Proven
+        # trades also skip trailing so they keep their fixed 8R/10R bracket.
         per_unit_risk = (abs(price - stop) + cost) * value
         note_txt = f'chart setup {label}'
         if flip_note:

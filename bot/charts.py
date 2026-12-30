@@ -1,8 +1,9 @@
 """TradingView chart pictures: /chart, /setups, /alerts.
 
 Signals come from TradingView's public scanner data and screenshots are real
-TradingView chart pages (Playwright). With AllOut or the engine running, fresh
-setups auto-trade through the same limits and broker path as /run.
+TradingView chart pages (Playwright). Fresh 5m chart alerts are pictures only:
+the bot never auto-trades them. Tap the button to confirm one trade. Proven
+higher-timeframe setups (bot/proven.py) are queued separately.
 """
 from __future__ import annotations
 
@@ -286,10 +287,8 @@ def fresh_alerts() -> list[tuple[str, bytes, dict | None]]:
         _state["sent"].add(key)
         rows = _collect_positions(uid)
         markup = _chart_buttons(name, s, bar=bar)
-        if markup and engine_running() and _setup_buttons(name, s, bar=bar):  # engine / AllOut on = auto-trade on, no tap
-            auto_enter(name, s)
-            # Only trades AllOut really takes get a photo; it sends that itself.
-            continue
+        # Never auto-trade a 5m TradingView alert: they lost on every tested
+        # slice. The picture keeps its confirm button for a manual entry.
         caption = "👀 Here's a nice one\n" + _tv_caption(name, s, rows, fallback=bool(meta.get("fallback")), bar=bar)
         found.append((caption[:1000], png, markup))
     return found
@@ -352,6 +351,11 @@ def _loop() -> None:
                               files={"photo": ("setup.png", png, "image/png")}, timeout=30).raise_for_status()
         except Exception as exc:  # noqa: BLE001 - never log the URL, it holds the token
             log.warning("chart alert failed (%s)", type(exc).__name__)
+        try:
+            from bot import proven
+            proven.poll(_state["bot"], _uid())
+        except Exception as exc:  # noqa: BLE001 - a proven scan must not stop alerts
+            log.warning("proven scan failed (%s)", type(exc).__name__)
 
 
 def register(app, bot) -> None:

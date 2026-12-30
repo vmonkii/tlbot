@@ -202,7 +202,7 @@ def test_chart_signals_and_pictures_use_the_strategy_timeframe(monkeypatch):
         charts._state["bot"] = None
 
 
-def test_chart_setup_flips_side_when_big_losses_keep_reversing(tmp_path, monkeypatch):
+def test_chart_setup_keeps_its_side_after_reversing_losses(tmp_path, monkeypatch):
     import time
 
     from bot import discovery
@@ -217,7 +217,7 @@ def test_chart_setup_flips_side_when_big_losses_keep_reversing(tmp_path, monkeyp
             "opposite_side": "LONG", "opposite_r": 1.5, "opposite_mfe_r": 1.8,
             "opposite_hit_1r": True, "opposite_target_hit": True,
             "opposite_stop_hit": False, "opposite_note": "Opposite LONG would hit +1.5R.",
-            "closed_at": now - 3600 - k * 300, "reflected_at": now,
+            "closed_at": now - 3 * 86400 - k * 300, "reflected_at": now,
         }
     discovery._write_json(discovery.reflection_path(),
                           {"schema": 1, "users": {"1": {"trades": rows, "updated": now}}})
@@ -234,10 +234,11 @@ def test_chart_setup_flips_side_when_big_losses_keep_reversing(tmp_path, monkeyp
     assert sc.request_chart_entry("MGC", -1, 11.39, 2.0, "MGC", tf=300) == ""
     asyncio.run(sc._drain_chart_queue(Client()))
     p = sc.positions["XAUUSD"]
-    assert p.side == 1                      # the short kept failing, so take the long
-    assert p.stop < p.entry < p.target
-    assert "opposite-side flip" in p.note and "4/4 big losses reversed" in p.note
-    assert said and "took MGC LONG as XAUUSD" in said[0]
+    assert p.side == -1                     # never fade or flip a chart setup
+    assert p.stop > p.entry > p.target
+    assert p.flip_from_side == 0
+    assert "opposite-side flip" not in p.note
+    assert said and "took MGC SHORT as XAUUSD" in said[0]
 
 
 def test_chart_setup_skips_when_daily_plan_blocks_it(tmp_path, monkeypatch):
@@ -373,7 +374,42 @@ def test_chart_setup_with_atr_trail_config_still_gets_a_trail(tmp_path):
     p = sc.positions["XAUUSD"]
     risk = abs(p.entry - p.initial_stop)
     assert risk > 0 and p.trail > 0 and p.activate > 0
-    assert abs(p.trail - 0.25 * risk) < 1e-6
-    # Every chart trade protects gains: arm at +0.10R, lock +0.05R, trail 0.25R.
-    assert abs(p.activate - 0.10 * risk) < 1e-6
-    assert abs(p.lock - 0.05 * risk) < 1e-6
+    # Normal R trail, never the old tight +0.10R protection that cut winners.
+    assert abs(p.trail - 0.8 * risk) < 1e-6
+    assert p.activate >= risk - 1e-6
+    assert p.lock == 0
+
+
+def test_fresh_alerts_never_auto_trade(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from bot import charts
+
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "123")
+    charts._state["sent"].clear()
+    charts._state["bot"] = SimpleNamespace(_store=SimpleNamespace(
+        get_user_config=lambda uid: SimpleNamespace(strategy=SimpleNamespace(timeframe_seconds=300))))
+    called = []
+    monkeypatch.setattr(charts, "active_watchlist", lambda: ["BTC"])
+    monkeypatch.setattr(charts, "market_is_open", lambda name: True)
+    monkeypatch.setattr(charts, "_safe_signal", lambda name: {
+        "name": name, "side": 1, "kind": "trend pullback", "score": 90,
+        "tf": 300, "tf_min": 5, "bucket": int(time.time() // 300),
+        "at": int(time.time()), "tv_symbol": "BINANCE:BTCUSDT",
+        "price": 100.0, "entry": 100.0, "stop": 98.0, "target": 104.0,
+        "rating": 0.5, "rsi": 55.0, "atr": 1.0,
+    })
+    monkeypatch.setattr(charts, "chart_picture", lambda *a, **k: b"png")
+    monkeypatch.setattr(charts, "_collect_positions", lambda uid: [])
+    monkeypatch.setattr(charts, "_chart_buttons", lambda *a, **k: {"inline_keyboard": []})
+    monkeypatch.setattr(charts, "_tv_caption", lambda *a, **k: "caption")
+    monkeypatch.setattr(charts, "engine_running", lambda: True)
+    monkeypatch.setattr(charts, "_setup_buttons", lambda *a, **k: {"inline_keyboard": [[{"text": "x"}]]})
+    monkeypatch.setattr(charts, "auto_enter", lambda *a, **k: called.append(a) or "")
+    try:
+        found = charts.fresh_alerts()
+        assert len(found) == 1
+        assert called == []
+    finally:
+        charts._state["bot"] = None
