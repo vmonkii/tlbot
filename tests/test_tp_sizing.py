@@ -182,7 +182,7 @@ def test_chart_setup_target_follows_volume_and_volatility(tmp_path, monkeypatch)
     assert "target 0.80x" not in quiet.note
 
 
-def test_scanner_entry_target_follows_volume_and_volatility(monkeypatch):
+def test_scanner_entry_keeps_side_and_target_not_faded_or_shrunk(monkeypatch):
     from bot import live_validation
     from bot.allout import AllOutScanner
     from bot.brain import Brain
@@ -199,7 +199,7 @@ def test_scanner_entry_target_follows_volume_and_volatility(monkeypatch):
             return 260
 
         def update_modes(self, price, modes, event_timestamp=None, once_per_bucket=False, **kw):
-            return {"false_sweep_reversal": StrategySignal(
+            return {"rsi2_15m_pullback": StrategySignal(
                 entry_signal=1, estimated_stop_price=price - 2.0, target_price=None,
                 atr=1.0, note="test")}
 
@@ -210,29 +210,39 @@ def test_scanner_entry_target_follows_volume_and_volatility(monkeypatch):
         tp_sizing.clear_cache()
         monkeypatch.setattr(tp_sizing, "_fetch_bars", lambda symbol, tf, limit=140: bars)
         cfg = UserConfig(broker="tradelocker")
-        cfg.strategy.symbol = "XAUUSD"
-        cfg.strategy.strategy_mode = "false_sweep_reversal"
-        cfg.strategy.asset_class = "metals"
+        cfg.strategy.symbol = "NAS100"
+        cfg.strategy.strategy_mode = "rsi2_15m_pullback"
+        cfg.strategy.asset_class = "indices"
         cfg.strategy.take_profit_points = 0.0
         settings = {"exec": "paper", "scope": "market",
-                    "setups": ["false_sweep_reversal"], "style": "all"}
+                    "setups": ["rsi2_15m_pullback"], "style": "all"}
         sc = AllOutScanner(1, cfg, Brain(f"/tmp/test_tp_sizing_{name}.db"), settings)
         sym = next(iter(sc.markets))
-        sc._engines[(sym, 300)] = _FakeEngine()
+        sc._engines[(sym, 900)] = _FakeEngine()
         sc._client = object()
         asyncio.run(sc._tick(sym, 2000.0, time.time()))
         return sc.positions[sym]
 
     hot = run(_hot_spike_near_low(), "hot")
-    assert hot.target == pytest.approx(2004.0 - 4.0 * 0.35, abs=0.02)
+    assert hot.side == 1 and hot.flip_from_side == 0
+    risk = abs(hot.entry - hot.stop)
+    # Fallback 2R target kept, only rounded up to the tick (no 0.65x shrink).
+    assert hot.target == pytest.approx(hot.entry + 2.0 * risk, abs=0.3)
     assert hot.context["market"]["tp_bucket"] == "hot"
-    assert "target 0.65x" in hot.note
+    assert hot.context["market"]["rel_volume"] == pytest.approx(2.0)
+    assert hot.context["market"]["chase_atr"] < 2.0
+    assert "target 0.65x" not in hot.note and "opposite-side fade" not in hot.note
+    assert hot.trail == pytest.approx(0.8 * risk, abs=1e-6)
+    assert hot.activate == pytest.approx(risk, abs=1e-6)
+    assert hot.lock == pytest.approx(0.0, abs=1e-6)
     quiet = run(QUIET, "quiet")
-    assert quiet.target == pytest.approx(2004.0 - 4.0 * 0.20, abs=0.02)
+    assert quiet.side == 1
+    assert quiet.target == pytest.approx(quiet.entry + 2.0 * abs(quiet.entry - quiet.stop), abs=0.3)
     assert quiet.context["market"]["tp_bucket"] == "quiet"
+    assert "target 0.80x" not in quiet.note
 
 
-def test_scanner_signal_stretched_from_its_bars_fades_to_the_other_side(tmp_path, monkeypatch):
+def test_scanner_stretched_signal_keeps_its_side_without_tight_trail(tmp_path, monkeypatch):
     from bot import live_validation
     from bot.allout import AllOutScanner
     from bot.brain import Brain
@@ -251,7 +261,7 @@ def test_scanner_signal_stretched_from_its_bars_fades_to_the_other_side(tmp_path
             return 260
 
         def update_modes(self, price, modes, event_timestamp=None, once_per_bucket=False, **kw):
-            return {"false_sweep_reversal": StrategySignal(
+            return {"rsi2_15m_pullback": StrategySignal(
                 entry_signal=1, estimated_stop_price=price - 2.0, target_price=None,
                 atr=1.0, note="test")}
 
@@ -259,26 +269,28 @@ def test_scanner_signal_stretched_from_its_bars_fades_to_the_other_side(tmp_path
             pass
 
     cfg = UserConfig(broker="tradelocker")
-    cfg.strategy.symbol = "XAUUSD"
-    cfg.strategy.strategy_mode = "false_sweep_reversal"
-    cfg.strategy.asset_class = "metals"
+    cfg.strategy.symbol = "NAS100"
+    cfg.strategy.strategy_mode = "rsi2_15m_pullback"
+    cfg.strategy.asset_class = "indices"
     cfg.strategy.take_profit_points = 0.0
     sc = AllOutScanner(1, cfg, Brain(str(tmp_path / "fade_scan.db")),
                        {"exec": "paper", "scope": "market",
-                        "setups": ["false_sweep_reversal"], "style": "all"})
+                        "setups": ["rsi2_15m_pullback"], "style": "all"})
     sym = next(iter(sc.markets))
-    sc._engines[(sym, 300)] = _FakeEngine()
+    sc._engines[(sym, 900)] = _FakeEngine()
     sc._client = object()
     asyncio.run(sc._tick(sym, 2004.0, time.time()))
     p = sc.positions[sym]
-    assert p.side == -1 and p.flip_from_side == 1
-    assert "opposite-side fade" in p.note and "stretched" in p.note
-    assert p.stop == pytest.approx(2006.0, abs=0.02)
-    assert p.target == pytest.approx(2004.0 - 4.0 * 0.65, abs=0.02)
+    assert p.side == 1 and p.flip_from_side == 0
+    assert "opposite-side fade" not in p.note and "stretched" not in p.note
+    assert p.stop == pytest.approx(2002.0, abs=0.02)
     risk = abs(p.entry - p.stop)
-    assert p.trail == pytest.approx(0.25 * risk, abs=1e-6)
-    assert p.activate == pytest.approx(0.10 * risk, abs=1e-6)
-    assert p.lock == pytest.approx(0.05 * risk, abs=1e-6)
+    assert p.target == pytest.approx(p.entry + 2.0 * risk, abs=0.6)
+    assert "target 0.65x" not in p.note
+    assert p.trail == pytest.approx(0.8 * risk, abs=1e-6)
+    assert p.activate == pytest.approx(risk, abs=1e-6)
+    assert p.lock == pytest.approx(0.0, abs=1e-6)
+    assert p.context["market"]["chase_atr"] >= 2.0
 
 
 def test_review_keeps_regime_fields_and_plan_learns_from_them(tmp_path, monkeypatch):

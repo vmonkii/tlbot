@@ -2495,12 +2495,8 @@ class AllOutScanner:
                 base_settings=self.config.strategy, cost_overrides=fees,
                 min_rr=self.rr, trail_enabled=self.trail_enabled)
             if isinstance(cell, dict):
-                n = int(cell.get('n') or 0)
-                exp_r = float(cell.get('exp_r') or 0.0)
-                recent = float(cell.get('recent_exp_r') or 0.0)
-                if n >= REPLAY_GATE_MIN_TRADES and exp_r <= REPLAY_GATE_MAX_EXP_R and recent < 0.0:
-                    why = (f'{symbol} {mode}: latest replay loses {exp_r:+.2f}R over {n} trades; '
-                           'entry skipped until it turns positive.')
+                from bot import profit_gate
+                why = profit_gate.live_cell_reason(symbol, mode, cell)
         except Exception:  # noqa: BLE001 - learning must never block trading on an error
             why = ''
         cache[key] = (now, why)
@@ -2701,77 +2697,34 @@ class AllOutScanner:
             return
         block_reason = ''
         for tf, mode, s, has_levels in found:
+            try:
+                from bot import profit_gate
+                profit_why = profit_gate.block_reason(symbol, mode, tf)
+            except Exception:  # noqa: BLE001 - keep the scan alive
+                profit_why = ''
+            if profit_why:
+                blocked += 1
+                block_reason = block_reason or profit_why
+                self.skip = profit_why
+                continue
             gate_why = await self._replay_gate(symbol, mode, tf, now)
             if gate_why:
                 blocked += 1
+                block_reason = block_reason or gate_why
                 self.skip = gate_why
                 continue
             always_in = mode in ALWAYS_IN_MODES
             side = int(getattr(s, 'entry_signal', 0) or 0)
+            # Validated setups keep their own side (no opposite-side flip or
+            # stretch fade): their backtest edge is measured on this side only.
             reverse_flip = False
             reverse_why = ""
             flip_from_side = 0
             fade_note = ""
             fade_regime: dict[str, Any] = {}
             slip_note = ""
-            if not always_in and side in (-1, 1):
-                try:
-                    from bot import discovery
-                    _opp = discovery.opposite_side_plan(
-                        self.uid, symbol, mode, side, tf, now=now,
-                        account=self.plan.mode)
-                except Exception:  # noqa: BLE001
-                    _opp = {}
-                if str(_opp.get('action') or '') == 'flip':
-                    # Big losses on this side kept reversing: take the other side
-                    # with the same risk distance and reward-to-risk.
-                    reverse_why = (f"opposite-side flip ({int(_opp.get('hits') or 0)}/"
-                                   f"{int(_opp.get('n') or 0)} big losses reversed)")
-                    flip_from_side = side
-                    s = copy.copy(s)
-                    try:
-                        _risk = side * (price - float(getattr(s, 'estimated_stop_price')))
-                        s.estimated_stop_price = price - (-side) * _risk if _risk > 0 else None
-                    except (TypeError, ValueError):
-                        s.estimated_stop_price = None
-                    try:
-                        _reward = side * (float(getattr(s, 'target_price')) - price)
-                        s.target_price = price + (-side) * _reward if _reward > 0 else None
-                    except (TypeError, ValueError):
-                        s.target_price = None
-                    side = -side
-                    s.entry_signal = side
-                    reverse_flip = True
-            if not always_in and side in (-1, 1) and flip_from_side == 0:
-                # A signal that already ran far from its prior 5 bars is late:
-                # take the other side with the same stop distance and R:R.
-                try:
-                    from bot import tp_sizing
-                    fade_regime = await self._tp_regime(symbol, tf)
-                    _fade_chase = tp_sizing.stretch_atr(price, side, fade_regime)
-                    if _fade_chase is not None and _fade_chase >= FADE_CHASE_ATR:
-                        flip_from_side = side
-                        s = copy.copy(s)
-                        try:
-                            _risk = side * (price - float(getattr(s, 'estimated_stop_price')))
-                            s.estimated_stop_price = price - (-side) * _risk if _risk > 0 else None
-                        except (TypeError, ValueError):
-                            s.estimated_stop_price = None
-                        try:
-                            _reward = side * (float(getattr(s, 'target_price')) - price)
-                            s.target_price = price + (-side) * _reward if _reward > 0 else None
-                        except (TypeError, ValueError):
-                            s.target_price = None
-                        side = -side
-                        s.entry_signal = side
-                        fade_regime['chase_atr'] = round(_fade_chase, 3)
-                        fade_note = f"stretched {_fade_chase:.1f} ATR: opposite-side fade"
-                    else:
-                        fade_regime = {}
-                except Exception:  # noqa: BLE001 - the sizing read must never block an entry
-                    fade_regime = {}
             trail = act = lock = 0.0
-            tp_regime: dict[str, Any] = dict(fade_regime) if fade_note else {}
+            tp_regime: dict[str, Any] = {}
             if always_in:
                 built = flip_levels(price, side, s, tick, cost, base, fee_gate)
                 if built is None:
@@ -2847,6 +2800,14 @@ class AllOutScanner:
                 continue
             setup_label = str(getattr(s, 'setup_label', '') or '')[:64]
             market_ctx = self._market_ctx(s, symbol, price, spread=spread)
+            try:          # volatility reading for context only; never flips or resizes
+                from bot import tp_sizing
+                if tp_regime:
+                    _chase = tp_sizing.stretch_atr(price, side, tp_regime)
+                    if _chase is not None:
+                        tp_regime['chase_atr'] = round(_chase, 3)
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 from bot import tp_sizing
                 fields = tp_sizing.context_fields(tp_regime)
@@ -2858,49 +2819,8 @@ class AllOutScanner:
             plan: dict[str, Any] = {}
             tp_mult = 1.0
             tp_note = ''
-            base_target = target
-            try:          # learned exit/risk plan: hold winners, protect giveback, fit size
-                from bot import discovery, tp_sizing
-                plan = discovery.exit_plan(
-                    self.uid, symbol, mode, tf, account=self.plan.mode,
-                    setup_label=setup_label or None, hour=time.gmtime(now).tm_hour)
-                if target is not None and tp_regime:
-                    learned = (plan.get('regime_scales') or {}).get(str(tp_regime.get('bucket') or ''), 1.0)
-                    adjusted, tp_mult, tp_note = tp_sizing.apply_target(
-                        target, side=side, entry=price, stop=stop, regime=tp_regime, learned=learned)
-                    if adjusted is not None and abs(adjusted - price) + 1e-12 > cost:
-                        target = adjusted
-                    else:
-                        tp_mult, tp_note = 1.0, ''
-                if int(plan.get('n') or 0) >= 8:
-                    adj = discovery.apply_exit_plan(
-                        plan, side=side, entry=price, stop=stop, target=target,
-                        trail=trail, activate=act, lock=lock)
-                    target = adj.get('target')
-                    trail = float(adj.get('trail') or 0.0)
-                    act = float(adj.get('activate') or 0.0)
-                    lock = float(adj.get('lock') or 0.0)
-                if target is not None:
-                    target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
-                    if side * (target - price) <= 0 or abs(target - price) + 1e-12 <= cost:
-                        target = base_target
-                        tp_mult, tp_note = 1.0, ''
-                        if target is not None:
-                            target = (math.ceil if side > 0 else math.floor)(target / tick) * tick
-            except Exception:  # noqa: BLE001
-                plan = {}
-                target = base_target
-                tp_mult, tp_note = 1.0, ''
-            try:
-                _rpx = abs(price - stop)
-                if (not always_in) and self.trail_enabled and _rpx > 0:
-                    # Bank small gains and cut losers early on every entry:
-                    # arm at +0.10R, lock +0.05R, trail 0.25R behind the best.
-                    trail = PROTECT_TRAIL_R * _rpx
-                    act = PROTECT_ACT_R * _rpx
-                    lock = max(lock, PROTECT_LOCK_R * _rpx)
-            except Exception:  # noqa: BLE001
-                pass
+            # Keep the setup's own bracket and normal trailing: no learned target
+            # shrink, no forced tight protection trail (those cut validated winners).
             score, mult, reason = self.brain.paper_rank(
                 self.uid, symbol, mode, tf, time.gmtime(now).tm_hour,
                 'real' if self.plan.real else True,

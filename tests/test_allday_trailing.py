@@ -114,7 +114,7 @@ def test_allout_uses_dynamic_r_trail_and_no_fixed_target(monkeypatch):
             return 260
 
         def update_modes(self, price, modes, event_timestamp=None, once_per_bucket=False):
-            return {"false_sweep_reversal": StrategySignal(
+            return {"rsi2_15m_pullback": StrategySignal(
                 entry_signal=1, estimated_stop_price=price - 2.0, target_price=None,
                 trail_distance=1.6, trail_activation=2.0, trail_lock_in=0.0,
                 trail_only=True, atr=1.0, note="test")}
@@ -123,17 +123,17 @@ def test_allout_uses_dynamic_r_trail_and_no_fixed_target(monkeypatch):
             pass
 
     cfg = UserConfig(broker="tradelocker")
-    cfg.strategy.symbol = "XAUUSD"
-    cfg.strategy.strategy_mode = "false_sweep_reversal"
-    cfg.strategy.asset_class = "metals"
+    cfg.strategy.symbol = "NAS100"
+    cfg.strategy.strategy_mode = "rsi2_15m_pullback"
+    cfg.strategy.asset_class = "indices"
     cfg.strategy.take_profit_points = 0.0
     settings = {"exec": "paper", "scope": "market",
-                "setups": ["false_sweep_reversal"], "style": "all"}
+                "setups": ["rsi2_15m_pullback"], "style": "all"}
     sc = AllOutScanner(1, cfg, Brain("/tmp/test_allday_trailing.db"), settings,
                        plan=resolve_execution(cfg, settings))
-    assert sc.modes == ("false_sweep_reversal",) and sc.tfs == [300]
+    assert sc.modes == ("rsi2_15m_pullback",) and sc.tfs == [900]
     sym = next(iter(sc.markets))
-    sc._engines[(sym, 300)] = _FakeEngine()
+    sc._engines[(sym, 900)] = _FakeEngine()
     sc._client = object()
     asyncio.run(sc._tick(sym, 2000.0, time.time()))
     assert sym in sc.positions
