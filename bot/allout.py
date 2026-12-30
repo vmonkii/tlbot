@@ -149,6 +149,11 @@ CHART_TIMEFRAMES: tuple[int, ...] = (60, 300, 900, 1800, 3600, 14400, 86400)
 # Spread guard for real entries. A stop must sit at least this many live
 # spreads away from the entry price, or normal spread would hit it at entry.
 SPREAD_STOP_FACTOR = 2.5
+# Fee-to-risk cap: a trade whose round-trip fee is more than this share of the
+# stop risk is refused. On 263 closed trades the fee-heavy trades (fee > 30% of
+# risk) lost 72% of the money while the rest were close to break-even; a 2R
+# target still passes the old fee gate when fees eat a third of the risk.
+MAX_FEE_TO_RISK = 0.30
 # Entry gate from a fresh real-bar replay: a setup that is losing on the latest
 # bars does not take another trade until the replay turns (small floor so three
 # bad trades on a thin sample cannot switch a setup off by accident).
@@ -376,6 +381,8 @@ def bracket(price: float, side: int, signal: StrategySignal, tick: float,
     if risk <= 0:
         return None
     total_cost = max(0.0, float(cost))
+    if fee_gate_x > 0 and total_cost > MAX_FEE_TO_RISK * risk + 1e-12:
+        return None
     # Min R:R AFTER costs: (reward - cost) / (risk + cost) must be >= min_rr.
     min_reward = min_rr * (risk + total_cost) + total_cost
     gate_reward = (float(fee_gate_x) * total_cost) if fee_gate_x > 0 else 0.0

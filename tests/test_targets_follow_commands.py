@@ -131,6 +131,18 @@ def test_allout_bracket_enforces_fee_gate_and_rr_after_costs():
     assert stop == 4990.0 and target == 5020.0
 
 
+def test_allout_bracket_skips_trades_whose_fee_is_over_thirty_percent_of_risk():
+    from bot.allout import bracket
+    from bot.strategy import StrategySignal
+
+    sig = StrategySignal(entry_signal=1, estimated_stop_price=4997.0, target_price=5010.0, atr=3.0)
+    # Round-trip cost 1.0 on risk 3.0 = 33% of risk -> refused.
+    assert bracket(5000.0, 1, sig, 0.25, 1.0, 1.5, 1.0, symbol="MESM6") is None
+    # Round-trip cost 0.9 on risk 3.0 = 30% of risk -> kept.
+    stop, target = bracket(5000.0, 1, sig, 0.25, 0.9, 1.5, 1.0, symbol="MESM6")
+    assert stop == 4997.0 and target == 5010.0
+
+
 def test_flip_levels_respect_fee_gate_and_max_trail():
     from bot.allout import flip_levels
     from bot.models import StrategySettings
