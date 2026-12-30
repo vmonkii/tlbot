@@ -541,3 +541,44 @@ def test_big_loss_opposite_side_review_and_capitalize_plan(tmp_path, monkeypatch
     plan = discovery.opposite_side_plan(7, "TREND", "alpha", -1, 300)
     assert plan["action"] == "flip" and plan["flip"] is True and plan["side"] == 1
     assert plan["n"] == 4 and plan["hits"] == 4
+
+
+def test_inversion_killer_sweeps_shifts_and_takes_the_gap_retest():
+    from bot import discovery
+
+    assert "inversion_killer" in discovery.TEMPLATES
+    assert "inversion_killer" in discovery._EXTRA_PATTERNS
+    assert "inversion_killer" in discovery.TEMPLATE_TITLES
+    assert "inversion_killer" in discovery.TEMPLATE_RULES
+    assert discovery.PARAM_GRID.get("inversion_killer")
+
+    t0 = 1_700_000_000.0
+    pad = [(100.0, 100.2, 99.9, 100.1), (100.1, 100.2, 100.0, 100.1), (100.1, 100.3, 100.0, 100.2),
+           (100.2, 100.3, 100.0, 100.1), (100.1, 100.2, 99.9, 100.0), (100.0, 100.1, 99.9, 100.0)]
+    spec = pad + [
+        (100.0, 100.1, 99.9, 100.0), (100.0, 100.3, 100.0, 100.2), (100.2, 100.5, 100.1, 100.4),
+        (100.4, 100.7, 100.3, 100.6), (100.6, 101.0, 100.5, 100.7), (100.7, 100.8, 100.5, 100.6),
+        (100.5, 100.6, 100.0, 100.1), (100.1, 100.2, 99.4, 99.5), (99.5, 99.6, 99.0, 99.6),
+        (99.6, 99.8, 99.5, 99.7), (99.7, 100.1, 99.6, 100.0), (100.0, 100.2, 99.9, 100.1),
+        (100.1, 100.1, 99.8, 99.9), (99.9, 99.9, 99.0, 99.2), (99.2, 99.7, 98.5, 99.4),
+        (99.4, 99.9, 99.3, 99.8), (99.8, 101.3, 100.5, 101.2), (100.9, 101.1, 100.3, 101.0),
+        (101.0, 101.2, 100.8, 101.1),
+    ]
+    bars = [{"t": t0 + k * 300.0, "o": o, "h": h, "l": l, "c": c}
+            for k, (o, h, l, c) in enumerate(spec)]
+    params = {"lookback": 20, "rr": 2.0}
+    ind = discovery.indicators(bars)
+    sig = discovery.template_signal("inversion_killer", params, bars, 23, ind)
+    assert sig is not None and sig["side"] == 1
+    assert sig["stop"] < 98.5 and sig["target"] == pytest.approx(bars[23]["c"] + 2.0 * (bars[23]["c"] - sig["stop"]))
+    assert "swept 99" in sig["note"] and "gap 99.7-100.5" in sig["note"]
+
+    # The retest must happen: the bar before the gap is touched gives no signal.
+    assert discovery.template_signal("inversion_killer", params, bars, 22, ind) is None
+
+    mirror = [(200.0 - o, 200.0 - l, 200.0 - h, 200.0 - c) for (o, h, l, c) in spec]
+    bars_s = [{"t": t0 + k * 300.0, "o": o, "h": h, "l": l, "c": c}
+              for k, (o, h, l, c) in enumerate(mirror)]
+    sig_s = discovery.template_signal("inversion_killer", params, bars_s, 23, discovery.indicators(bars_s))
+    assert sig_s is not None and sig_s["side"] == -1
+    assert sig_s["stop"] > 101.5 and sig_s["stop"] > bars_s[23]["c"]

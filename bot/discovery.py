@@ -103,6 +103,7 @@ TEMPLATES: tuple[str, ...] = (
     "ict_turtle_soup",
     "ict_2022_model",
     "ict_new_day_gap",
+    "inversion_killer",
 )
 
 TEMPLATE_TITLES: dict[str, str] = {
@@ -151,6 +152,7 @@ TEMPLATE_TITLES: dict[str, str] = {
     "ict_turtle_soup": "ICT Turtle Soup",
     "ict_2022_model": "ICT 2022 Model",
     "ict_new_day_gap": "ICT New Day Gap",
+    "inversion_killer": "Inversion Killer",
 }
 
 TEMPLATE_RULES: dict[str, str] = {
@@ -354,6 +356,12 @@ TEMPLATE_RULES: dict[str, str] = {
         "and closes back toward the prior close. Stop beyond the bar wick; "
         "target is a fixed R multiple."
     ),
+    "inversion_killer": (
+        "Price wicks through a prior swing low (or high) and closes back inside. "
+        "It then closes through the opposite swing (structure shift) and leaves a "
+        "three-bar gap. Price returns to the gap and rejects it, which is the entry. "
+        "Stop beyond the sweep wick; target is a fixed R multiple of at least 2R."
+    ),
 }
 
 PARAM_GRID: dict[str, list[dict[str, float]]] = {
@@ -485,6 +493,9 @@ PARAM_GRID: dict[str, list[dict[str, float]]] = {
     ],
     "ict_new_day_gap": [
         {"gap_atr": ga, "rr": rr} for ga in (0.2, 0.5) for rr in (1.5, 2.0)
+    ],
+    "inversion_killer": [
+        {"lookback": lb, "rr": rr} for lb in (20, 35) for rr in (2.0, 3.0)
     ],
 }
 
@@ -1497,6 +1508,88 @@ def _sig_ict_2022_model(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
     return None
 
 
+def _sig_inversion_killer(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
+    """Sweep, close through the prior swing, then retest of the gap left by the shift."""
+    if i < lookback + 3:
+        return None
+    b = bars[i]
+    rng = b["h"] - b["l"]
+    if rng <= 0:
+        return None
+    start = max(2, i - lookback)
+    highs = _pivot_indices(bars, start, i, True)
+    lows = _pivot_indices(bars, start, i, False)
+    if not highs or not lows:
+        return None
+    sweep_tol = max(float(p.get("sweep_atr", 0.15)) * atr, tol)
+    shift_tol = 0.05 * atr
+
+    def last_before(pivots, j):
+        best = None
+        for idx in pivots:
+            if idx <= j - 2:
+                best = idx
+            else:
+                break
+        return best
+
+    for j in range(i - 2, start, -1):
+        bj = bars[j]
+        # ---- long: sweep a prior swing low, then close up through the swing high
+        loidx = last_before(lows, j)
+        hiidx = last_before(highs, j)
+        if loidx is not None and hiidx is not None:
+            pl, ph = bars[loidx]["l"], bars[hiidx]["h"]
+            if ph > pl and bj["l"] < pl - sweep_tol and bj["c"] > pl:
+                for s in range(j + 1, i):
+                    if bars[s]["c"] <= ph + shift_tol:
+                        continue
+                    gap = None
+                    for k in range(s, j, -1):
+                        if k < 2:
+                            break
+                        if bars[k]["l"] > bars[k - 2]["h"]:
+                            gap = (bars[k - 2]["h"], bars[k]["l"])
+                            break
+                    if gap is None:
+                        break
+                    if i <= s or b["l"] > gap[1] or b["c"] < gap[0] or b["c"] <= b["o"]:
+                        break
+                    ext = min(b["l"] for b in bars[j:i + 1])
+                    stop = ext - buf
+                    if stop < b["c"]:
+                        return (1, stop, 0.68,
+                                f"inversion killer long: swept {pl:.5g}, shifted above {ph:.5g}, "
+                                f"gap {gap[0]:.5g}-{gap[1]:.5g} retested")
+                    break
+        # ---- short: sweep a prior swing high, then close down through the swing low
+        if loidx is not None and hiidx is not None:
+            pl, ph = bars[loidx]["l"], bars[hiidx]["h"]
+            if ph > pl and bj["h"] > ph + sweep_tol and bj["c"] < ph:
+                for s in range(j + 1, i):
+                    if bars[s]["c"] >= pl - shift_tol:
+                        continue
+                    gap = None
+                    for k in range(s, j, -1):
+                        if k < 2:
+                            break
+                        if bars[k]["h"] < bars[k - 2]["l"]:
+                            gap = (bars[k]["h"], bars[k - 2]["l"])
+                            break
+                    if gap is None:
+                        break
+                    if i <= s or b["h"] < gap[0] or b["c"] > gap[1] or b["c"] >= b["o"]:
+                        break
+                    ext = max(b["h"] for b in bars[j:i + 1])
+                    stop = ext + buf
+                    if stop > b["c"]:
+                        return (-1, stop, 0.68,
+                                f"inversion killer short: swept {ph:.5g}, shifted below {pl:.5g}, "
+                                f"gap {gap[0]:.5g}-{gap[1]:.5g} retested")
+                    break
+    return None
+
+
 def _sig_ict_new_day_gap(p, bars, i, ind, atr, tol, buf, res, sup, lookback):
     if i < 3:
         return None
@@ -1556,6 +1649,7 @@ _EXTRA_PATTERNS: dict[str, Callable[..., Any]] = {
     "ict_turtle_soup": _sig_ict_turtle_soup,
     "ict_2022_model": _sig_ict_2022_model,
     "ict_new_day_gap": _sig_ict_new_day_gap,
+    "inversion_killer": _sig_inversion_killer,
 }
 
 
