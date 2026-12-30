@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 TF_SECONDS = {"4h": 14400, "1d": 86400}
 INTERVAL = {"4h": "240", "1d": "D"}
 HOLD_HOURS = {"4h": 336.0, "1d": 1440.0}      # same caps as the research backtest
+MAX_AGE_SECONDS = {"4h": 7200.0, "1d": 6 * 3600.0}  # enter near the bar open, never hours late
 
 # (AllOut market, setup, timeframe, reward multiple)
 PAIRS: tuple[tuple[str, str, str, float], ...] = (
@@ -187,7 +188,8 @@ def scan_pair(market: str, setup: str, timeframe: str, rr: float,
 
 def poll(bot: Any, uid: int, *,
          fetch: Callable[[str, str, int], list[dict[str, Any]]] | None = None,
-         pairs: tuple[tuple[str, str, str, float], ...] | None = None) -> list[str]:
+         pairs: tuple[tuple[str, str, str, float], ...] | None = None,
+         now: float | None = None) -> list[str]:
     """Scan the validated pairs and queue new signals with the running AllOut scanner.
 
     Returns the labels queued in this call. A bar is queued at most once.
@@ -200,6 +202,7 @@ def poll(bot: Any, uid: int, *,
         return []
     if sc is None or not getattr(sc, "running", False):
         return []
+    now = time.time() if now is None else float(now)
     seen = _load_seen()
     queued: list[str] = []
     blocked = set(getattr(sc, "positions", {}) or {})   # markets already in a trade
@@ -219,6 +222,10 @@ def poll(bot: Any, uid: int, *,
         key = f"{market}|{setup}|{timeframe}|{signal['bar_t']}"
         if key in seen:
             continue
+        close_t = (signal["bar_t"] + TF_SECONDS[timeframe] * 1000) / 1000.0
+        if now - close_t > MAX_AGE_SECONDS.get(timeframe, 3600.0):
+            log.debug("proven stale bar skipped: %s", key)
+            continue
         taken_now.add(market)
         try:
             why = sc.request_chart_entry(
@@ -227,15 +234,13 @@ def poll(bot: Any, uid: int, *,
         except Exception as exc:  # noqa: BLE001
             log.debug("proven queue failed for %s (%s)", market, type(exc).__name__)
             continue
+        # Mark the bar handled on any queue attempt so a full slot list can
+        # never make the bot enter the same signal hours later at a worse price.
+        seen[key] = now
+        _save_seen()
         if why:
-            low = why.lower()
-            if "already" in low:
-                seen[key] = time.time()
-                _save_seen()
             log.debug("proven skipped %s: %s", market, why)
             continue
-        seen[key] = time.time()
-        _save_seen()
         queued.append(signal["label"])
         log.info("proven setup queued: %s side=%+d risk=%.6g rr=%.1f",
                  signal["label"], signal["side"], signal["risk"], signal["rr"])

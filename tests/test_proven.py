@@ -74,8 +74,9 @@ def test_poll_queues_a_new_bar_once(tmp_path, monkeypatch):
 
     pair = (("BTCUSD", "momentum", "4h", 8.0),)
     bars = _bars_with_last(1)
-    first = proven.poll(Bot(), 1, fetch=lambda *a: bars, pairs=pair)
-    second = proven.poll(Bot(), 1, fetch=lambda *a: bars, pairs=pair)
+    fresh = 1_700_000_000 + 259 * 14_400 + 14_400 + 5
+    first = proven.poll(Bot(), 1, fetch=lambda *a: bars, pairs=pair, now=fresh)
+    second = proven.poll(Bot(), 1, fetch=lambda *a: bars, pairs=pair, now=fresh)
     assert len(first) == 1 and second == []
     assert len(calls) == 1
     market, side, risk, rr, label, tf = calls[0]
@@ -110,9 +111,14 @@ def test_poll_checks_every_pair_for_the_same_market(tmp_path, monkeypatch):
         return flat if interval == "240" else daily
 
     pairs = (("BTCUSD", "momentum", "4h", 8.0), ("BTCUSD", "momentum", "1d", 8.0))
-    got = proven.poll(Bot(), 1, fetch=fetch, pairs=pairs)
+    fresh = 1_700_000_000 + 259 * 14_400 + 86_400 + 5
+    got = proven.poll(Bot(), 1, fetch=fetch, pairs=pairs, now=fresh)
     assert got == ["proven BTCUSD momentum 1d"]
     assert calls == [("BTCUSD", 86400, "proven BTCUSD momentum 1d")]
+
+    # The same daily bar is stale when the bot only starts scanning hours later.
+    late = proven.poll(Bot(), 1, fetch=fetch, pairs=pairs, now=fresh + 7 * 3600)
+    assert late == []
 
 
 def test_poll_skips_a_market_already_held(tmp_path, monkeypatch):
@@ -135,6 +141,7 @@ def test_poll_skips_a_market_already_held(tmp_path, monkeypatch):
     class Bot:
         _manager = Manager()
 
+    fresh = 1_700_000_000 + 259 * 14_400 + 14_400 + 5
     assert proven.poll(Bot(), 1, fetch=lambda *a: _bars_with_last(1),
-                       pairs=(("BTCUSD", "momentum", "4h", 8.0),)) == []
+                       pairs=(("BTCUSD", "momentum", "4h", 8.0),), now=fresh) == []
     assert calls == []
