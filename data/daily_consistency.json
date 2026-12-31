@@ -11229,6 +11229,25 @@
     "render_deployed": false,
     "render_last_live_deploy": "dep-dco82m38570s7397kfb0 (commit f9e3fdea16, 2026-12-27)",
     "blocked_reason": "Render service is suspended by billing (suspended: suspended, suspenders: ['billing']). POST /resume returned 202 once then 400 'only services suspended by a user can be resumed'; POST /deploys returned 400 'cannot deploy suspended service'. Needs the Render workspace billing fixed in the dashboard, then resume the service and deploy commit e03f695."
+   },
+   "selected_account_execution": {
+    "generated_at": "2026-12-31T21:40:00Z",
+    "what": "No separate demo/live gate: the bot fires real orders on whichever broker account is selected.",
+    "commit": "74eef65",
+    "changes": [
+     "Removed the live confirmation prompt (Telegram) and the live block in EngineManager.start (also fixes web /api/start on live).",
+     "Switching to a live or demo account while running now restarts on the new account; it no longer stops to ask.",
+     "Telegram /setcreds tradelocker defaults to both environments; account fetch tries the other environment when the first one fails.",
+     "Status and start messages use one \"selected account\" wording for demo and live; chart_rules.note_trade already logs all broker trades the same way."
+    ],
+    "checks": "py_compile ok; focused pytest 94 passed + 12 passed (test_tradelocker_account, test_telegram_menu_audit, test_cloud_store, test_onboarding, test_ux_simplify, test_allout, test_fire_path, test_chart_rules).",
+    "deploy": {
+     "render_service": "tlbot1 / srv-dcce7849v7es73ch37qg",
+     "render_deployed": false,
+     "render_state": "suspended (billing) at 2026-12-31T19:33:17Z; resume -> HTTP 400 \"only services suspended by a user can be resumed\"; deploy -> HTTP 400 \"cannot deploy suspended service\"; /mf/health 503",
+     "last_live_deploy": "dep-dco82m38570s7397kfb0 (commit f9e3fdea16, 2026-12-27)"
+    },
+    "verified": "Code pushed to origin/main. Not run live: Render billing suspension blocks deploy/start."
    }
   }
  }
