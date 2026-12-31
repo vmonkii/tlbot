@@ -244,7 +244,7 @@ def test_ltf_and_proven_entries_share_the_drift_guard(tmp_path):
     sc2 = _scanner(tmp_path, "pa_proven.db")
     said2 = []
     sc2.notify = said2.append
-    assert sc2.request_chart_entry("US30", 1, 1.0, 3.0, label="proven US30 momentum 4h", tf=14400,
+    assert sc2.request_chart_entry("XAUUSD", 1, 1.0, 3.0, label="proven XAUUSD momentum 4h", tf=14400,
                                    ref_price=100.0, stop_level=99.0) == ""
     asyncio.run(sc2._drain_chart_queue(_Client(100.6)))
     assert sc2.positions == {}

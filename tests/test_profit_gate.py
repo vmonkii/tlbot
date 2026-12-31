@@ -30,6 +30,27 @@ def test_profit_gate_whitelist_matches_verified_backtests():
     assert profit_gate.block_reason("EURUSD", "asia_range_sweep", 300) == ""
 
 
+def test_chart_strategy_labels_only_pass_for_validated_pairs():
+    assert profit_gate.chart_strategy_reason("BTCUSD", "poi BTCUSD ob_edge 15m", 900) == ""
+    assert profit_gate.chart_strategy_reason("XAUUSD", "proven XAUUSD squeeze 4h", 14400) == ""
+    assert profit_gate.chart_strategy_reason("US30", "ltf US30 rsi_htf 5m", 300) == ""
+    assert profit_gate.chart_strategy_reason("BTCUSD", "pa BTCUSD ob_daily 15m", 900) == ""
+    assert profit_gate.chart_strategy_reason("SOLUSD", "pa SOLUSD ob_daily 15m", 900) == ""
+    assert profit_gate.chart_strategy_reason("BTCUSDT", "poi BTCUSDT ob_edge 5m", 300) == ""
+    # A setup that is not on its module's validated list is blocked.
+    assert "not on the profitable list" in profit_gate.chart_strategy_reason(
+        "EURUSD", "poi EURUSD ob_edge 15m", 900)
+    assert "not on the profitable list" in profit_gate.chart_strategy_reason(
+        "XAUUSD", "proven XAUUSD momentum 1d", 86400)
+    assert "not on the profitable list" in profit_gate.chart_strategy_reason(
+        "EURUSD", "poi EURUSD ob_edge 1h", 3600)
+    # Right pair with the wrong timeframe is blocked too.
+    assert "not on the profitable list" in profit_gate.chart_strategy_reason(
+        "BTCUSD", "poi BTCUSD ob_edge 15m", 60)
+    # A non-strategy label is a manual chart setup, not an automatic strategy.
+    assert profit_gate.chart_strategy_reason("EURUSD", "order block zone", 900) == ""
+
+
 def test_live_cell_reason_requires_a_profitable_current_replay():
     assert profit_gate.live_cell_reason("EURUSD", "asia_range_sweep", None) == ""
     assert profit_gate.live_cell_reason(

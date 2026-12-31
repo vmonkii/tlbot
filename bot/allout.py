@@ -3618,6 +3618,13 @@ class AllOutScanner:
         now = time.time()
         base = self.config.strategy
         bar_tf = self._normalize_chart_tf(tf)
+        try:
+            from bot import profit_gate
+            gate_why = profit_gate.chart_strategy_reason(symbol, label, bar_tf)
+        except Exception:  # noqa: BLE001
+            gate_why = ''
+        if gate_why:
+            return gate_why
         proven_trade = str(label or '').startswith(('proven ', 'ltf ', 'pa ', 'poi '))
         is_pa = str(label or '').startswith(('pa ', 'poi '))
         if symbol not in self.markets:

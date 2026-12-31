@@ -222,15 +222,11 @@ def _tv_caption(name: str, s: dict | None, rows: list[dict], note: str = "",
 
 def _setup_buttons(name: str, s: dict | None, confirm: bool = False,
                    bar: int | None = None) -> dict | None:
-    if not s or s["side"] not in (-1, 1):
-        return None
-    bar = int(bar or (int(s.get("tf") or 0) if s else 0) or _bar())
-    if time.time() - int(s.get("at", 0)) > 3 * bar:
-        return None
-    side = "LONG" if s["side"] > 0 else "SHORT"
-    label = f"✅ Confirm {side} {name}" if confirm else f"⚡ Trade {side} with my bot"
-    return {"inline_keyboard": [[{"text": label, "callback_data":
-            f"trade:{'ok' if confirm else 'ask'}:{name}:{s['side']}:{int(s['at'])}"}]]}
+    """Chart pictures are study only: no bot trade button from a chart study.
+
+    Only validated profitable strategy modules may queue automatic entries.
+    """
+    return None
 
 
 def _chart_buttons(name: str, s: dict | None, confirm: bool = False,
@@ -334,22 +330,8 @@ def _notify(text: str) -> None:
 
 
 def auto_enter(name: str, s: dict) -> str:
-    """Hand a fresh setup to AllOut (mapped to its market) or the running engine."""
-    bot, chat = _state["bot"], os.getenv("TELEGRAM_CHAT_ID", "").split(",")[0].strip()
-    if bot is None or not chat.lstrip("-").isdigit():
-        return "Auto-trade has no user/engine to use."
-    risk = abs(s["entry"] - s["stop"])
-    rr = abs(s["target"] - s["entry"]) / risk if risk else 2.0
-    tf = int(s.get("tf") or 0)
-    setup_label = str(s.get("kind") or name or "")
-    try:
-        sc = bot._manager.allout_scanner(int(chat))
-        if sc is not None:
-            sc.notify = _notify
-        return bot._manager.request_entry(int(chat), name, int(s["side"]), risk, rr, tf=tf,
-                                           label=setup_label)
-    except Exception as exc:  # noqa: BLE001
-        return f"Auto-trade failed ({type(exc).__name__})."
+    """Chart studies never auto-trade: only validated strategy modules may."""
+    return "Chart studies are for study only. Only validated profitable strategies can trade."
 
 
 def _lowtf_loop() -> None:
@@ -432,42 +414,11 @@ def register(app, bot) -> None:
             await q.answer()
         except Exception:  # noqa: BLE001 - Telegram drops answers for old taps only
             pass
-        _, step, name, side, ts = q.data.split(":")
-        user_id = update.effective_user.id
-        bar = _bar()
-        if time.time() - int(ts) > 3 * bar:
-            await q.message.reply_text("⌛ That setup is too old now. Nothing sent.")
-        elif step == "ask":
-            s = await _current_signal(name, bar)
-            if not s or s["side"] != int(side) or time.time() - int(s["at"]) > 3 * bar:
-                await q.message.reply_text(f"⌛ That setup is gone. Check /chart {name} for the current picture.")
-            else:
-                markup = _setup_buttons(name, s, confirm=True)
-                await q.message.reply_text(
-                    f"Send {'BUY' if int(side) > 0 else 'SELL'} {name} to your broker? Size, stop and target come "
-                    "from your bot settings, not the picture." + account(user_id),
-                    reply_markup=InlineKeyboardMarkup.de_json(markup, context.bot))
-        else:
-            await q.edit_message_reply_markup(None)  # no double taps
-            s = await _current_signal(name, bar)
-            if not s or s["side"] != int(side) or time.time() - int(s["at"]) > 3 * bar:
-                problem = "That setup is gone. Check /chart for a fresh one."
-            else:
-                sc = bot._manager.allout_scanner(user_id)
-                if sc is not None:
-                    sc.notify = _notify
-                risk = abs(s["entry"] - s["stop"])
-                problem = bot._manager.request_entry(
-                    user_id, name, int(side), risk,
-                    abs(s["target"] - s["entry"]) / risk if risk else 2.0,
-                    tf=int(s.get("tf") or bar), label=str(s.get("kind") or name or ""))
-            if problem:
-                await q.message.reply_text(f"❌ {problem}")
-            else:
-                await q.message.reply_text("📨 Sent to the engine. Checking...")
-                await asyncio.sleep(8)
-                st = bot._manager.status(user_id)
-                await q.message.reply_text(f"Position: {st.position}. {st.last_error}" + account(user_id))
+        # Old chart pictures may still carry trade buttons. Chart studies are
+        # not validated profitable strategies, so they never send an order.
+        await q.message.reply_text(
+            "📊 Chart pictures are for study only now. Only validated profitable "
+            "strategies can trade.")
         raise ApplicationHandlerStop  # keep the menu handler off this button
 
     app.add_handler(CallbackQueryHandler(trade, pattern=r"^trade:"), group=-2)

@@ -380,6 +380,34 @@ def test_chart_setup_with_atr_trail_config_still_gets_a_trail(tmp_path):
     assert p.lock == 0
 
 
+def test_unvalidated_strategy_label_never_takes_a_trade(tmp_path):
+    from bot.brain import Brain
+    from bot.models import UserConfig
+
+    sc = AllOutScanner(1, UserConfig(broker="tradelocker"), Brain(tmp_path / "gate_chart.db"),
+                       {"exec": "paper", "scope": "all"})
+    sc.running = True
+    assert sc.request_chart_entry("EURUSD", 1, 0.005, 2.0,
+                                  "poi EURUSD ob_edge 15m", tf=900) == ""
+    said = []
+    sc.notify = said.append
+    asyncio.run(sc._drain_chart_queue(_Client()))
+    assert not sc.positions
+    assert said and "not on the profitable list" in said[0]
+
+
+def test_chart_pictures_have_no_bot_trade_button():
+    import time
+
+    from bot import charts
+
+    s = {"side": 1, "at": int(time.time()), "tf": 900, "kind": "order block zone"}
+    assert charts._setup_buttons("BTCUSD", s) is None
+    markup = charts._chart_buttons("BTCUSD", s, bar=900)
+    texts = [b.get("text", "") for row in markup["inline_keyboard"] for b in row]
+    assert all("Trade" not in t and "Confirm" not in t for t in texts)
+
+
 def test_fresh_alerts_never_auto_trade(monkeypatch):
     import time
     from types import SimpleNamespace

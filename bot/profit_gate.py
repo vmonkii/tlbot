@@ -65,6 +65,52 @@ def allowed(symbol: str, mode: str, tf: int) -> bool:
     return int(tf or 0) in tfs
 
 
+STRATEGY_PREFIXES = ("proven ", "ltf ", "pa ", "poi ")
+
+
+def _strategy_pairs(prefix: str) -> list[tuple[str, str, int]]:
+    """(market, setup, tf seconds) from each validated strategy module."""
+    try:
+        if prefix == "proven ":
+            from bot import proven as mod
+            return [(m, s, int(mod.TF_SECONDS[t])) for m, s, t, _rr in mod.PAIRS]
+        if prefix == "ltf ":
+            from bot import lowtf as mod
+            return [(m, s, int(mod.TF_SECONDS[t])) for m, s, t in mod.PAIRS]
+        if prefix == "pa ":
+            from bot import pa_zones as mod
+            return [(m, s, int(mod.TF_SECONDS[t])) for m, s, t in mod.PAIRS]
+        if prefix == "poi ":
+            from bot import poi_limit as mod
+            return [(m, s, int(mod.TF_SECONDS[t])) for m, s, t in mod.PAIRS]
+    except Exception:  # noqa: BLE001 - a broken registry must block, not allow
+        return []
+    return []
+
+
+def chart_strategy_reason(symbol: str, label: str, tf: int) -> str:
+    """Block an automatic strategy label that is not a validated profitable pair.
+
+    Labels from proven/ltf/pa/poi are automatic entries. They may trade only
+    when the exact market, setup and timeframe sit in that module's validated
+    PAIRS list. Manual, non-prefixed chart labels return '' (handled elsewhere).
+    """
+    lab = str(label or "")
+    prefix = next((p for p in STRATEGY_PREFIXES if lab.startswith(p)), "")
+    if not prefix:
+        return ""
+    parts = lab.split()
+    if len(parts) < 4:
+        return f"{lab}: strategy label is incomplete; entry skipped."
+    market = canonical_symbol(parts[1])
+    setup = parts[2]
+    want = (market, setup, int(tf or 0))
+    pairs = [(canonical_symbol(m), s, t) for m, s, t in _strategy_pairs(prefix)]
+    if want in pairs:
+        return ""
+    return f"{market} {setup}: not on the profitable list; entry skipped."
+
+
 def block_reason(symbol: str, mode: str, tf: int) -> str:
     """Empty when the setup may trade; otherwise the plain-English skip reason."""
     if allowed(symbol, mode, tf):
