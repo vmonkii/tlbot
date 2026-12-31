@@ -5906,5 +5906,89 @@
     "pairs_tested": 70,
     "deployed": false,
     "note": "Not deployed. Pooled old-data expectancy before the holdout was negative for every tested absorption config (-0.04R to -0.10R), and only 3-6 of 70 market/timeframe pairs passed both halves. No profitable edge shown. FX has no cached volume, so it could not be tested."
+  },
+  "atm_model": {
+    "generated_at": "2026-12-31 05:37 UTC",
+    "source": "ATM Model Masterclass PDF (Aymo Trades reel)",
+    "method": "ATM sessions in New York time (AM 7:00-9:30/9:30-11:00, PM 11:30-13:30/13:30-15:00, Asia 18:00-20:00/20:00-21:30): mark range high/low, wait for a sweep of one side, then a three-candle swing close (MSS) whose candle closes inside the range; entry next open; stop beyond sweep extreme or protected swing plus ATR buffer; fixed R or opposite-range target; end-of-window/day time exit; spread-only; stop before target; SMT and IFVG not tested",
+    "data_note": "cached 5m/15m bars for indices, metals, FX and crypto (about 60 days) plus 1m crypto (183 days); no 1m index, metal or FX cache, so the 1m MNQ examples could not be reproduced exactly; SMT divergence and IFVG were not tested",
+    "top": [
+      {
+        "params": {
+          "sessions": "asia",
+          "buf": 0.2,
+          "stop": "swing",
+          "target": "rr",
+          "rr": 1.5,
+          "hold": "day"
+        },
+        "pre": {
+          "n": 750,
+          "exp": -0.029,
+          "pf": 0.948,
+          "wr": 43.1,
+          "tot": -21.737
+        },
+        "test": {
+          "n": 419,
+          "exp": -0.0062,
+          "pf": 0.989,
+          "wr": 46.3,
+          "tot": -2.588
+        }
+      },
+      {
+        "params": {
+          "sessions": "asia",
+          "buf": 0.05,
+          "stop": "swing",
+          "target": "rr",
+          "rr": 1.5,
+          "hold": "day"
+        },
+        "pre": {
+          "n": 728,
+          "exp": -0.0293,
+          "pf": 0.949,
+          "wr": 43.0,
+          "tot": -21.313
+        },
+        "test": {
+          "n": 410,
+          "exp": 0.0022,
+          "pf": 1.004,
+          "wr": 46.8,
+          "tot": 0.905
+        }
+      },
+      {
+        "params": {
+          "sessions": "pm",
+          "buf": 0.2,
+          "stop": "extreme",
+          "target": "rr",
+          "rr": 1.5,
+          "hold": "window"
+        },
+        "pre": {
+          "n": 544,
+          "exp": -0.0346,
+          "pf": 0.904,
+          "wr": 44.9,
+          "tot": -18.82
+        },
+        "test": {
+          "n": 278,
+          "exp": -0.1308,
+          "pf": 0.654,
+          "wr": 41.4,
+          "tot": -36.359
+        }
+      }
+    ],
+    "robust_pairs": 3,
+    "pairs_tested": 50,
+    "deployed": false,
+    "note": "Not deployed. Pooled old-data expectancy before the holdout was negative for every tested ATM config (best -0.03R, PF 0.95) and the holdout was flat/negative. Only 3 of 50 pairs passed both halves on the top config, two of them the same NAS100 data from two caches, with 11-16 trades per half. No profitable edge is shown."
   }
 }
