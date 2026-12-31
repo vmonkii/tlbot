@@ -77,7 +77,8 @@ def _trigger(ctx: dict[str, Any], setup: str, source: str, note: str = "") -> st
         if low.startswith("reverse of"):
             return "Stop-and-reverse after the prior trade hit its stop"
         if low.startswith("chart setup"):
-            return "Chart setup alert"
+            tail = raw.split("|", 1)[1].strip() if "|" in raw else ""
+            return tail or "Chart setup alert"
         if low.startswith("adopted"):
             return "Position already open on the account"
         return raw

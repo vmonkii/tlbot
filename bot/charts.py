@@ -370,6 +370,13 @@ def _lowtf_loop() -> None:
             pa_zones.poll(_state["bot"], _uid())
         except Exception as exc:  # noqa: BLE001 - a PA scan must not stop the bot
             log.warning("pa zone scan failed (%s)", type(exc).__name__)
+        try:
+            if not engine_running():
+                continue
+            from bot import poi_limit
+            poi_limit.poll(_state["bot"], _uid())
+        except Exception as exc:  # noqa: BLE001 - a POI scan must not stop the bot
+            log.warning("poi limit scan failed (%s)", type(exc).__name__)
 
 
 def _loop() -> None:

@@ -135,7 +135,8 @@ MIN_SESSION_TRADES_SCALE = 10          # n needed before a 4h session scales ris
 MIN_HOUR_TRADES_SCALE = 8              # n needed before an hour of day scales risk
 RISK_MIN_MULT = 0.25                   # overall learned risk multiplier bounds
 RISK_MAX_MULT = 3.0                    # 3.0 = full user max risk % (AllOut mapping)
-GOAL_TEXT = "Best equity curve: grow net profit while keeping drawdowns small."
+GOAL_TEXT = ("Best daily equity curve: more up days than down days, win days bigger than loss days, "
+             "small loss days, and net profit growing.")
 
 # Daily self-review (see Brain.daily_review)
 DAILY_WINDOW_DAYS = 21                 # stats window the daily review looks at

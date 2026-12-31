@@ -57,6 +57,18 @@ PASS_HORIZON_DAYS = 63         # trading days allowed to pass (Tradeify has no t
 PASS_LOCK_PCT = 0.2            # end-of-day trailing floor locks at start + 0.2% (Tradeify: +$100 on 50k)
 PASS_MAX_PICKS = 8             # setups the pass fit may add if that makes the 95% pass faster
 DAILY_LOSS_MAX = 10.0          # daily loss stop = half the loss budget, never more than 10%
+# The goal the planner and the daily update always keep in view.
+GOAL_TEXT = (
+    "Maximise daily profit with a smooth equity curve: more up days than down days, "
+    "win days bigger than loss days, and small loss days. No result is guaranteed."
+)
+DAILY_WIN_DAY_GOAL = 55.0      # at least this share of active trading days should be up days
+DAILY_PAYOFF_GOAL = 1.2        # average up day should be larger than average loss day
+DAILY_EVIDENCE_MIN_DAYS = 5    # live days needed before acting on the daily curve
+DAILY_METRIC_KEYS = (
+    "daily_score", "win_day_pct", "avg_win_day_pct", "avg_loss_day_pct",
+    "payoff_ratio", "day_pf", "worst_day_pct", "p05_day_pct",
+)
 PROP_MIN_TRADES = 300          # fresh backtest sample a setup needs for the pass gate
 PROP_WILD_WIN = 100.0          # R outliers above this make a setup unusable for prop sizing
 PROP_WILD_LOSS = -50.0
@@ -342,6 +354,19 @@ def _load_prop_data() -> dict[str, Any]:
 PROP_DATA: dict[str, Any] = _load_prop_data()
 
 
+def _load_daily_evidence() -> dict[str, Any]:
+    """Old-price daily-curve evidence (data/daily_consistency.json)."""
+    try:
+        raw = json.loads((Path(__file__).resolve().parent.parent / "data" / "daily_consistency.json")
+                         .read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:  # noqa: BLE001 - missing file just disables the evidence display
+        return {}
+
+
+DAILY_EVIDENCE: dict[str, Any] = _load_daily_evidence()
+
+
 def _candidates(live_stats: dict[str, dict[str, Any]], prev_setups: list[str]) -> list[dict[str, Any]]:
     """Every supported setup that has honest research or proven live results."""
     from bot import desk_strategies as ds
@@ -371,6 +396,7 @@ def _candidates(live_stats: dict[str, dict[str, Any]], prev_setups: list[str]) -
         if not (researched or live_proven):
             continue
         prop = PROP_DATA.get(mode) if isinstance(PROP_DATA, dict) else None
+        mode_daily = (DAILY_EVIDENCE.get("mode_daily") or {}).get(mode) if isinstance(DAILY_EVIDENCE, dict) else None
         out.append({
             "mode": mode,
             "title": str(info.get("title") or mode),
@@ -382,6 +408,7 @@ def _candidates(live_stats: dict[str, dict[str, Any]], prev_setups: list[str]) -
             "avg_win": float(m.get("avg_win") or 0.0),
             "avg_loss": float(m.get("avg_loss") or 0.0),
             "prop": prop if isinstance(prop, dict) else None,
+            "daily_evidence": mode_daily if isinstance(mode_daily, dict) else None,
             "tuned": bool(info.get("tuned")),
             "prev": mode in prev_setups,
         })
@@ -429,6 +456,14 @@ def _score(c: dict[str, Any], style: str, live: dict[str, Any] | None) -> float:
         score += 0.6 * be * weight
         if int(live.get("n") or 0) >= 15 and float(live.get("exp_r") or 0.0) < -0.1:
             score -= 1.2
+    ev = c.get("daily_evidence") if isinstance(c.get("daily_evidence"), dict) else {}
+    if ev:
+        try:
+            wd = max(0.0, min(100.0, float(ev.get("win_day_pct") or 0.0)))
+            dpf = max(0.0, float(ev.get("day_pf") or 0.0))
+            score += 0.12 * (wd / 100.0) + 0.06 * min(1.0, dpf / 2.0)
+        except (TypeError, ValueError):
+            pass
     if c.get("prev"):
         score += 0.10
     return round(score, 4)
@@ -575,7 +610,9 @@ def _pass_sim(pool: list[float], risk_pct: float, goal_pct: float, max_loss_pct:
         if math.isfinite(v):
             vals.append(v)
     if not vals or risk_pct <= 0 or goal_pct <= 0 or max_loss_pct <= 0 or n_day <= 0:
-        return {"pass": 0.0, "fail": 0.0, "timeout": 100.0, "days": None}
+        out = {"pass": 0.0, "fail": 0.0, "timeout": 100.0, "days": None,
+               **{k: 0.0 for k in DAILY_METRIC_KEYS}}
+        return out
     import numpy as np
     p = np.asarray(vals, dtype=float)
     rng = np.random.default_rng(seed)
@@ -584,14 +621,18 @@ def _pass_sim(pool: list[float], risk_pct: float, goal_pct: float, max_loss_pct:
     passed = np.zeros(trials, dtype=bool)
     failed = np.zeros(trials, dtype=bool)
     pday = np.full(trials, -1, dtype=int)
+    horizon_i = int(horizon)
+    daily_ret = np.zeros((trials, horizon_i), dtype=float)
+    active_day = np.zeros((trials, horizon_i), dtype=bool)
     tgt = 100.0 * (1.0 + goal_pct / 100.0)
     floor0 = 100.0 * (1.0 - max_loss_pct / 100.0)
     locklvl = 100.0 + PASS_LOCK_PCT
     step = risk_pct / 100.0
-    for d in range(1, int(horizon) + 1):
+    for d in range(1, horizon_i + 1):
         act = ~(passed | failed)
         if not act.any():
             break
+        active_day[act, d - 1] = True
         dstart = eq.copy()
         best_day = np.zeros(trials)
         paused = np.zeros(trials, dtype=bool)
@@ -611,13 +652,60 @@ def _pass_sim(pool: list[float], risk_pct: float, goal_pct: float, max_loss_pct:
             failed |= act2 & ~passed & (eq <= fl + 1e-12)
             paused |= act2 & ~passed & ~failed & (eq <= dstart * (1.0 - daily_loss_pct / 100.0) + 1e-12)
         peak = np.where(~(passed | failed), np.maximum(peak, eq), peak)
+        if d - 1 < horizon_i:
+            daily_ret[act, d - 1] = eq[act] / dstart[act] - 1.0
     succ = float(passed.mean() * 100.0)
     fail = float(failed.mean() * 100.0)
+    metrics = _daily_stats(daily_ret[active_day], float(daily_loss_pct))
     return {
         "pass": round(succ, 1),
         "fail": round(fail, 1),
         "timeout": round(max(0.0, 100.0 - succ - fail), 1),
         "days": (float(np.median(pday[passed])) if passed.any() else None),
+        **metrics,
+    }
+
+
+def _daily_stats(day_returns: Any, daily_loss_pct: float) -> dict[str, Any]:
+    """Summary of daily equity changes from a list/array of trading-day returns (fractions)."""
+    import numpy as np
+    vals = np.asarray(day_returns, dtype=float)
+    vals = vals[np.isfinite(vals)]
+    if vals.size == 0:
+        return {k: 0.0 for k in DAILY_METRIC_KEYS}
+    wins = vals > 1e-12
+    losses = vals < -1e-12
+    flats = ~(wins | losses)
+    n = float(vals.size)
+    win_day_pct = 100.0 * float(wins.sum()) / n
+    flat_day_pct = 100.0 * float(flats.sum()) / n
+    avg_win = float(vals[wins].mean()) * 100.0 if wins.any() else 0.0
+    avg_loss = float(vals[losses].mean()) * 100.0 if losses.any() else 0.0
+    payoff = (avg_win / abs(avg_loss)) if avg_win > 0 and avg_loss < 0 else (3.0 if avg_win > 0 else 0.0)
+    gross_win = float(vals[wins].sum())
+    gross_loss = float(-vals[losses].sum())
+    day_pf = (gross_win / gross_loss) if gross_loss > 0 else (9.0 if gross_win > 0 else 0.0)
+    worst_day = float(vals.min()) * 100.0
+    p05_day = float(np.percentile(vals, 5)) * 100.0
+    # Score 0..1: reward up-day frequency, win/loss day payoff, day profit
+    # factor and keeping the worst days small against the daily loss stop.
+    loss_room = max(float(daily_loss_pct), 1e-9)
+    score = (
+        0.40 * min(1.0, win_day_pct / 100.0)
+        + 0.30 * min(1.0, payoff / max(DAILY_PAYOFF_GOAL * 1.5, 1e-9))
+        + 0.20 * min(1.0, day_pf / 2.0)
+        + 0.10 * (1.0 - min(1.0, abs(p05_day) / loss_room))
+    )
+    return {
+        "daily_score": round(float(score), 4),
+        "win_day_pct": round(win_day_pct, 1),
+        "avg_win_day_pct": round(avg_win, 3),
+        "avg_loss_day_pct": round(avg_loss, 3),
+        "payoff_ratio": round(float(payoff), 3),
+        "day_pf": round(float(day_pf), 3),
+        "worst_day_pct": round(worst_day, 3),
+        "p05_day_pct": round(p05_day, 3),
+        "flat_day_pct": round(flat_day_pct, 1),
     }
 
 
@@ -645,12 +733,12 @@ def _greedy_pass_picks(eligible: list[dict[str, Any]], k: int, n_day: int, goal:
             exp = float((c.get("prop") or {}).get("expectancy") or 0.0)
         except (TypeError, ValueError):
             exp = 0.0
-        scored.append((float(s["pass"]), exp, str(c.get("mode")), c))
-    scored.sort(key=lambda x: (-x[0], -x[1], x[2]))
-    shortlist = [c for _, _, _, c in scored[: min(len(scored), k + 2)]]
+        scored.append((float(s["pass"]), float(s.get("daily_score") or 0.0), exp, str(c.get("mode")), c))
+    scored.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3]))
+    shortlist = [x[4] for x in scored[: min(len(scored), k + 2)]]
     chosen: list[dict[str, Any]] = []
     for _ in range(min(k, len(shortlist))):
-        best: tuple[tuple[float, float, str], dict[str, Any]] | None = None
+        best: tuple[tuple[float, float, float, str], dict[str, Any]] | None = None
         for c in shortlist:
             if c in chosen:
                 continue
@@ -659,7 +747,7 @@ def _greedy_pass_picks(eligible: list[dict[str, Any]], k: int, n_day: int, goal:
                 exp = float((c.get("prop") or {}).get("expectancy") or 0.0)
             except (TypeError, ValueError):
                 exp = 0.0
-            key = (float(s["pass"]), exp, str(c.get("mode")))
+            key = (float(s["pass"]), float(s.get("daily_score") or 0.0), exp, str(c.get("mode")))
             if best is None or key > best[0]:
                 best = (key, c)
         if best is None:
@@ -715,7 +803,8 @@ def _fit_pass_k(eligible: list[dict[str, Any]], k: int, tpd: int, goal: float,
         picks, risk_ref, final = best_fit
     elif not picks:
         return {"picks": [], "risk": MIN_RISK, "pass": 0.0, "fail": 0.0, "days": None,
-                "goal": round(float(goal), 2), "goal_requested": float(goal), "pick_modes": []}
+                "goal": round(float(goal), 2), "goal_requested": float(goal), "pick_modes": [],
+                **{k: 0.0 for k in DAILY_METRIC_KEYS}}
     else:
         # The requested goal cannot hold 95%: lower the target to the highest
         # goal that does, with these setups.
@@ -746,7 +835,8 @@ def _fit_pass_k(eligible: list[dict[str, Any]], k: int, tpd: int, goal: float,
     return {"picks": picks, "risk": float(risk_ref), "pass": float(final["pass"]),
             "fail": float(final.get("fail") or 0.0), "days": final.get("days"),
             "goal": round(float(safe_goal), 2), "goal_requested": float(goal),
-            "pick_modes": [str(c.get("mode")) for c in picks]}
+            "pick_modes": [str(c.get("mode")) for c in picks],
+            **{k: final.get(k, 0.0) for k in DAILY_METRIC_KEYS}}
 
 
 def _fit_pass(eligible: list[dict[str, Any]], k: int, tpd: int, goal: float,
@@ -778,9 +868,13 @@ def _fit_pass(eligible: list[dict[str, Any]], k: int, tpd: int, goal: float,
         fit = _fit_pass_k(eligible, k, tpd, goal, max_loss, daily_loss)
     else:
         req = float(goal)
+        # Keep the requested goal first, then prefer the plan that best meets
+        # the daily goal (up days >= goal and stronger win days) before speed.
         fits.sort(key=lambda f: (
             1 if float(f["goal"]) >= req - 0.01 else 0,
             float(f["goal"]),
+            1 if float(f.get("win_day_pct") or 0.0) >= DAILY_WIN_DAY_GOAL else 0,
+            float(f.get("daily_score") or 0.0),
             -float(f["days"]) if f.get("days") is not None else -999.0,
             float(f["pass"]),
         ), reverse=True)
@@ -851,6 +945,38 @@ def _changes(prev: dict[str, Any], new: dict[str, Any]) -> list[str]:
 
 # ------------------------------------------------------------------ planner ---
 
+def _live_daily_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Actual daily net P&L from closed live/paper trades, in USD."""
+    by_day: dict[str, float] = {}
+    for r in rows or []:
+        try:
+            ts = float(r.get("closed_at") or 0.0)
+            net = float(r.get("net") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if ts <= 0:
+            continue
+        day = day_key(ts)
+        by_day[day] = by_day.get(day, 0.0) + net
+    vals = [v for v in by_day.values()]
+    if not vals:
+        return {"days": 0, "win_day_pct": 0.0, "avg_win_day": 0.0, "avg_loss_day": 0.0,
+                "payoff_ratio": 0.0, "day_pf": 0.0, "net": 0.0}
+    import numpy as np
+    a = np.asarray(vals, dtype=float)
+    wins = a > 0; losses = a < 0
+    win_day_pct = 100.0 * float(wins.mean())
+    avg_win = float(a[wins].mean()) if wins.any() else 0.0
+    avg_loss = float(a[losses].mean()) if losses.any() else 0.0
+    payoff = (avg_win / abs(avg_loss)) if avg_win > 0 and avg_loss < 0 else 0.0
+    gw = float(a[wins].sum()); gl = float(-a[losses].sum())
+    day_pf = gw / gl if gl > 0 else (9.0 if gw > 0 else 0.0)
+    return {"days": int(len(vals)), "win_day_pct": round(win_day_pct, 1),
+            "avg_win_day": round(avg_win, 2), "avg_loss_day": round(avg_loss, 2),
+            "payoff_ratio": round(float(payoff), 3), "day_pf": round(float(day_pf), 3),
+            "net": round(float(a.sum()), 2)}
+
+
 def build_update(brain: Any, user_id: int, config: Any = None, *,
                  profile: dict[str, Any] | None = None,
                  world: dict[str, Any] | None = None,
@@ -901,13 +1027,15 @@ def build_update(brain: Any, user_id: int, config: Any = None, *,
     if not prop_eligible and not PROP_DATA:
         prop_eligible = [c for c in ranked if _synth_qs(c)]      # no data file: research stats only
     use_pass = bool(prop_eligible)
-    pass_sim: dict[str, Any] = {"pass": None, "fail": None, "days": None}
+    pass_sim: dict[str, Any] = {"pass": None, "fail": None, "days": None,
+                                **{k: 0.0 for k in DAILY_METRIC_KEYS}}
     if use_pass:
         fit = _fit_pass(prop_eligible, k, tpd, goal_requested, max_loss, daily_loss)
         picks = list(fit["picks"])
         risk = float(fit["risk"])
         goal = float(fit["goal"])
-        pass_sim = {"pass": float(fit["pass"]), "fail": fit.get("fail"), "days": fit.get("days")}
+        pass_sim = {"pass": float(fit["pass"]), "fail": fit.get("fail"), "days": fit.get("days"),
+                    **{k: fit.get(k, 0.0) for k in DAILY_METRIC_KEYS}}
         if goal < goal_requested - 1e-9:
             reasons.append(
                 f"A +{goal_requested:g}% goal cannot keep a {PASS_MIN:g}% pass chance with a {max_loss:g}% loss budget, "
@@ -981,6 +1109,21 @@ def build_update(brain: Any, user_id: int, config: Any = None, *,
                 f"Loss budget is {frac * 100:.0f}% used, so I cut risk from {before:g}% to {risk:g}%."
             )
 
+    # 4b) Actual daily curve against the goal. With enough live days, cut risk
+    #     when up days are too few or loss days are bigger than win days.
+    live_daily = _live_daily_stats(since)
+    if (not halted and live_daily["days"] >= DAILY_EVIDENCE_MIN_DAYS
+            and (live_daily["win_day_pct"] < 50.0
+                 or (live_daily["avg_loss_day"] < 0 and live_daily["payoff_ratio"] < 1.0))):
+        before = risk
+        risk = max(MIN_RISK, round(risk * 0.8, 2))
+        if risk < before:
+            reasons.append(
+                f"Recent daily curve is below the goal ({live_daily['win_day_pct']:g}% up days, "
+                f"win day ${live_daily['avg_win_day']:+,.2f} vs loss day ${live_daily['avg_loss_day']:+,.2f}), "
+                f"so I cut risk from {before:g}% to {risk:g}%."
+            )
+
     # 5) After the news / drawdown cuts, re-check the pass chance. If it fell
     #    below 95%, lower the target to the highest goal that still holds it.
     if use_pass and picks and not halted:
@@ -995,7 +1138,8 @@ def build_update(brain: Any, user_id: int, config: Any = None, *,
                     f"({chk2['pass']:g}% now, about {chk2['days']:g} trading days)."
                 )
             goal, chk = safe, chk2
-        pass_sim = {"pass": float(chk["pass"]), "fail": chk.get("fail"), "days": chk.get("days")}
+        pass_sim = {"pass": float(chk["pass"]), "fail": chk.get("fail"), "days": chk.get("days"),
+                    **{k: chk.get(k, 0.0) for k in DAILY_METRIC_KEYS}}
 
     # 6) Daily stops, slots and R:R. The daily profit stop is a third of the goal,
     #    so one day never makes more than 40% of the total (Tradeify consistency).
@@ -1029,10 +1173,46 @@ def build_update(brain: Any, user_id: int, config: Any = None, *,
         "world": {"level": world_level, "headlines": list((world.get("headlines") or [])[:3]),
                   "note": str(world.get("note") or "")},
         "progress": {"n": len(since), "net": round(pnl, 2), "r": round(r_sum, 2),
-                     "loss_budget": round(loss_budget, 2)},
+                     "loss_budget": round(loss_budget, 2), "daily": live_daily},
         "halted": halted, "reasons": reasons,
+        "goal_statement": GOAL_TEXT,
+        "backtest_evidence": {},
+        "daily_goal": {
+            "text": GOAL_TEXT,
+            "win_day_goal_pct": DAILY_WIN_DAY_GOAL,
+            "payoff_goal": DAILY_PAYOFF_GOAL,
+            "evidence": "fresh backtest outcomes grouped into trading days; not a promise",
+        },
+        "win_day_pct": pass_sim.get("win_day_pct"),
+        "avg_win_day_pct": pass_sim.get("avg_win_day_pct"),
+        "avg_loss_day_pct": pass_sim.get("avg_loss_day_pct"),
+        "payoff_ratio": pass_sim.get("payoff_ratio"),
+        "day_pf": pass_sim.get("day_pf"),
+        "worst_day_pct": pass_sim.get("worst_day_pct"),
+        "p05_day_pct": pass_sim.get("p05_day_pct"),
+        "daily_score": pass_sim.get("daily_score"),
     }
     plan["changes"] = [] if reset else _changes(prev, plan)
+    ev = DAILY_EVIDENCE if isinstance(DAILY_EVIDENCE, dict) else {}
+    ev_sets = ev.get("sets") if isinstance(ev.get("sets"), dict) else {}
+    ev_l15 = (ev_sets.get("live15") or {}).get("pa_btc_sol") or {}
+    ev_b15 = (ev_sets.get("broker15") or {}).get("pa_btc_sol") or {}
+    ev_modes = {m: (ev.get("mode_daily") or {}).get(m) for m in picked
+                if isinstance((ev.get("mode_daily") or {}).get(m), dict)}
+    scan = ev.get("lifecycle_scan") if isinstance(ev.get("lifecycle_scan"), list) else []
+    plan["backtest_evidence"] = {
+        "source": "data/daily_consistency.json - old cached price bars; not live results",
+        "pa_btc_sol_live15": ev_l15, "pa_btc_sol_broker15": ev_b15,
+        "picked_mode_daily": ev_modes,
+        "robust_pairs_found": sum(1 for x in scan if isinstance(x, dict) and x.get("robust")),
+        "pairs_tested": len(scan),
+        "poi_limit": ev.get("poi_limit") or {},
+        "note": "Short samples; no edge or daily result is guaranteed.",
+    }
+    plan["daily_goal"]["historical_evidence"] = {
+        "validated_pa": ev_l15 or ev_b15,
+        "source": "old cached 15m bars; spread-only cost; stop before target",
+    }
 
     report: list[str] = [f"You pick plan {plan['day']} UTC"]
     if reset:
@@ -1051,13 +1231,27 @@ def build_update(brain: Any, user_id: int, config: Any = None, *,
         report.append(
             f"Pass check: {float(pass_sim['pass']):g}% chance to hit +{goal:g}% before losing {max_loss:g}%{days_txt}."
         )
+    if pass_sim.get("win_day_pct") is not None and not halted:
+        report.append(
+            f"Daily curve check: {float(pass_sim.get('win_day_pct') or 0):g}% up days, "
+            f"avg win day +{float(pass_sim.get('avg_win_day_pct') or 0):g}%, "
+            f"avg loss day {float(pass_sim.get('avg_loss_day_pct') or 0):g}%, "
+            f"day PF {float(pass_sim.get('day_pf') or 0):g} (simulation, not a promise)."
+        )
+    if ev_l15 and not halted:
+        report.append(
+            f"Old-price PA check: {float(ev_l15.get('win_day_pct') or 0):g}% up days, "
+            f"avg win day +{float(ev_l15.get('avg_win_day_r') or 0):g}R, "
+            f"avg loss day {float(ev_l15.get('avg_loss_day_r') or 0):g}R, "
+            f"day PF {float(ev_l15.get('day_pf') or 0):g} ({int(ev_l15.get('n_days') or 0)} days; cached bars, not a promise)."
+        )
     if world_level == "high":
         head = "; ".join((plan["world"]["headlines"] or [])[:1])
         report.append("News: HIGH risk" + (f" - {head}" if head else ""))
     report.extend(plan["changes"] or ["No setting changes today."])
     if halted:
         report.append("Trading halted: loss budget reached.")
-    plan["report"] = "\n".join(report[:12])
+    plan["report"] = "\n".join(report[:14])
     return plan
 
 
@@ -1104,6 +1298,7 @@ def apply_update(store: Any, brain: Any, user_id: int, plan: dict[str, Any],
         **yp,
         "on": True,
         "profile": plan.get("profile") or yp.get("profile") or {},
+        "goal": plan.get("daily_goal") or yp.get("goal") or {"text": GOAL_TEXT},
         "plan": plan,
         "start_ts": plan.get("start_ts"),
         "last_day": plan.get("day"),
@@ -1278,6 +1473,31 @@ def format_plan(plan: dict[str, Any], *, auto_on: bool = True) -> str:
             f"• Prop pass check: {float(plan['pass_pct']):g}% chance to hit {goal_txt} before losing {loss_txt}{days_txt} "
             "(backtest simulation, not a promise)"
         )
+    if plan.get("win_day_pct") is not None:
+        lines.append(
+            f"• Daily curve check: {float(plan.get('win_day_pct') or 0):g}% up days · "
+            f"avg win day +{float(plan.get('avg_win_day_pct') or 0):g}% · "
+            f"avg loss day {float(plan.get('avg_loss_day_pct') or 0):g}% · "
+            f"day PF {float(plan.get('day_pf') or 0):g} (backtest simulation, not a promise)"
+        )
+    ev = plan.get("backtest_evidence") if isinstance(plan.get("backtest_evidence"), dict) else {}
+    pa_ev = ev.get("pa_btc_sol_live15") or ev.get("pa_btc_sol_broker15") or {}
+    if pa_ev:
+        lines.append(
+            f"• Old-price PA check: {float(pa_ev.get('win_day_pct') or 0):g}% up days · "
+            f"avg win day +{float(pa_ev.get('avg_win_day_r') or 0):g}R vs "
+            f"avg loss day {float(pa_ev.get('avg_loss_day_r') or 0):g}R · "
+            f"day PF {float(pa_ev.get('day_pf') or 0):g} (cached bars, not a promise)"
+        )
+    poi_ev = (ev.get("poi_limit") or {}).get("daily") or {}
+    if poi_ev:
+        lines.append(
+            f"• Old-price POI limit check: {float(poi_ev.get('win_day_pct') or 0):g}% up days · "
+            f"avg win day +{float(poi_ev.get('avg_win_day_r') or 0):g}R vs "
+            f"avg loss day {float(poi_ev.get('avg_loss_day_r') or 0):g}R · "
+            f"day PF {float(poi_ev.get('day_pf') or 0):g} (cached bars, not a promise)"
+        )
+    lines.append("• Goal: " + str(plan.get("goal_statement") or GOAL_TEXT))
     w = plan.get("world") or {}
     if w.get("level") == "high":
         lines.append("• News check: HIGH risk — " + "; ".join((w.get("headlines") or [])[:2]))

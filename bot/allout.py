@@ -131,6 +131,7 @@ PROTECT_ACT_R = 0.10          # arm protection once a trade reaches +0.10R
 PROTECT_LOCK_R = 0.05         # locked profit floor (in R) after activation
 PROTECT_TRAIL_R = 0.25        # trail behind the best price once armed (in R)
 PROVEN_HOLD_HOURS = {14400: 336.0, 86400: 1440.0, 300: 8.0, 60: 0.4, 900: 24.0}  # validated setups: fixed max hold
+POI_HOLD_HOURS = {300: 24.0, 900: 24.0, 3600: 24.0, 14400: 24.0, 86400: 96.0}  # POI limit strategy max hold
 ADOPT_PROTECT_ACT_R = 0.05    # adopted positions: arm protection at +0.05R
 ADOPT_PROTECT_LOCK_R = 0.05   # adopted positions: lock +0.05R
 ADOPT_PROTECT_TRAIL_R = 0.15  # adopted positions: trail 0.15R behind the best price
@@ -2541,7 +2542,11 @@ class AllOutScanner:
                 et_now = datetime.fromtimestamp(now, ZoneInfo('America/New_York'))
                 eod_hit = et_now.weekday() >= 5 or (et_now.hour * 60 + et_now.minute) >= 960
             hold_hit = False
-            if str(getattr(p, 'setup_label', '') or '').startswith(('proven ', 'ltf ', 'pa ')):
+            label0 = str(getattr(p, 'setup_label', '') or '')
+            if label0.startswith('poi '):
+                limit_h = POI_HOLD_HOURS.get(int(p.tf or 0), 24.0)
+                hold_hit = (now - p.opened_at) >= limit_h * 3600.0
+            elif label0.startswith(('proven ', 'ltf ', 'pa ')):
                 limit_h = PROVEN_HOLD_HOURS.get(int(p.tf or 0), 0.0)
                 hold_hit = limit_h > 0 and (now - p.opened_at) >= limit_h * 3600.0
             if stop_hit or target_hit or eod_hit or hold_hit:
@@ -3544,6 +3549,8 @@ class AllOutScanner:
                 max_age = 20 if tf <= 60 else (30 if tf <= 300 else 60)
             elif str(label or '').startswith('pa '):
                 max_age = 120
+            elif str(label or '').startswith('poi '):
+                max_age = 300
             if time.time() - queued > max_age:
                 continue                      # stale: the bar it fired on is long gone
             if self._rate_limited():
@@ -3611,8 +3618,8 @@ class AllOutScanner:
         now = time.time()
         base = self.config.strategy
         bar_tf = self._normalize_chart_tf(tf)
-        proven_trade = str(label or '').startswith(('proven ', 'ltf ', 'pa '))
-        is_pa = str(label or '').startswith('pa ')
+        proven_trade = str(label or '').startswith(('proven ', 'ltf ', 'pa ', 'poi '))
+        is_pa = str(label or '').startswith(('pa ', 'poi '))
         if symbol not in self.markets:
             return 'that market is no longer on the AllOut list.'
         if symbol in self.positions:
@@ -3829,6 +3836,14 @@ class AllOutScanner:
         # trades also skip trailing so they keep their fixed 8R/10R bracket.
         per_unit_risk = (abs(price - stop) + cost) * value
         note_txt = f'chart setup {label}'
+        if is_pa:
+            side_txt = "long" if side > 0 else "short"
+            if str(label or '').startswith('poi '):
+                note_txt = (f'chart setup {label} | {side_txt} POI limit fill with confluence '
+                            f'(no engulfing wait); fixed stop beyond the zone; {float(rr):g}R target')
+            else:
+                note_txt = (f'chart setup {label} | {side_txt} price-action order-block zone rejection '
+                            f'with the daily structure; fixed stop beyond the zone; {float(rr):g}R target')
         if flip_note:
             note_txt = f'{note_txt} | {flip_note}'
         if slip_note:

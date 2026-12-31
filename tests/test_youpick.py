@@ -105,7 +105,11 @@ class TestPlanner(_Base):
         self.assertGreaterEqual(len(plans["balanced"]["setups"]), 3)
         self.assertLessEqual(len(plans["balanced"]["setups"]), youpick.PASS_MAX_PICKS)
         self.assertGreaterEqual(len(plans["aggressive"]["setups"]), 4)
-        self.assertEqual(len(plans["aggressive"]["setups"]), youpick.PASS_MAX_PICKS)
+        self.assertLessEqual(len(plans["aggressive"]["setups"]), youpick.PASS_MAX_PICKS)
+        self.assertGreater(len(plans["aggressive"]["setups"]), len(plans["conservative"]["setups"]))
+        for plan in plans.values():
+            self.assertGreater(plan["win_day_pct"], 50.0)
+            self.assertGreater(plan["payoff_ratio"], 1.0)
         for plan in plans.values():
             self.assertLessEqual(len(plan["setups"]), youpick.PASS_MAX_PICKS)
             self.assertGreaterEqual(plan["pass_pct"], youpick.PASS_MIN)      # 95% pass gate holds for every style
@@ -146,6 +150,53 @@ class TestPlanner(_Base):
         self.assertIn("$3,000", txt)
         self.assertIn("$2,000", txt)
         self.assertIn("$1,000.00", txt)                         # daily loss stop in dollars
+
+    def test_daily_stats_measures_up_days_and_win_loss_day_size(self):
+        st = youpick._daily_stats([0.04, 0.02, -0.02, 0.0, -0.01], 5.0)
+        self.assertAlmostEqual(st["win_day_pct"], 40.0, places=1)
+        self.assertAlmostEqual(st["flat_day_pct"], 20.0, places=1)
+        self.assertAlmostEqual(st["avg_win_day_pct"], 3.0, places=2)
+        self.assertAlmostEqual(st["avg_loss_day_pct"], -1.5, places=2)
+        self.assertAlmostEqual(st["payoff_ratio"], 2.0, places=3)
+        self.assertAlmostEqual(st["day_pf"], 2.0, places=3)
+        self.assertAlmostEqual(st["worst_day_pct"], -2.0, places=2)
+        self.assertGreater(st["daily_score"], 0.0)
+        empty = youpick._daily_stats([], 5.0)
+        self.assertEqual(empty["win_day_pct"], 0.0)
+
+    def test_plan_states_daily_goal_and_old_price_evidence(self):
+        plan = youpick.build_update(self.brain, self.uid, None, profile=BALANCED, world=CALM, now=1_800_000_000)
+        self.assertEqual(plan["goal_statement"], youpick.GOAL_TEXT)
+        self.assertIn("up days", plan["goal_statement"])
+        self.assertIn("loss days", plan["goal_statement"])
+        self.assertEqual(plan["daily_goal"]["win_day_goal_pct"], youpick.DAILY_WIN_DAY_GOAL)
+        self.assertGreaterEqual(plan["win_day_pct"], 50.0)
+        self.assertGreater(plan["payoff_ratio"], 1.0)
+        self.assertGreater(plan["daily_score"], 0.0)
+        ev = plan["backtest_evidence"]
+        self.assertIn("poi_limit", ev)
+        self.assertTrue(ev["poi_limit"]["robust_pairs"])
+        self.assertGreater(ev["poi_limit"]["daily"]["win_day_pct"], 0.0)
+        self.assertIn("old cached", ev["source"].lower())
+        txt = youpick.format_plan(plan)
+        self.assertIn("Daily curve check", txt)
+        self.assertIn("Old-price POI limit check", txt)
+        self.assertIn("Goal: ", txt)
+
+    def test_live_daily_curve_cuts_risk_after_five_weak_days(self):
+        self.store.save_user_config(self.uid, UserConfig())
+        base = 1_800_000_000
+        first = youpick.run_profile_update(self.store, self.brain, self.uid, CONSERVATIVE,
+                                           world=CALM, now=base)
+        mode = first["setups"][0]
+        for d in range(6):
+            net = 10.0 if d == 0 else -20.0
+            self._trade(mode, net=net, r=net / 10.0, closed_at=base + d * 86400 + 3600)
+        nxt = youpick.build_update(self.brain, self.uid, None, world=CALM, now=base + 8 * 86400)
+        self.assertIn("Recent daily curve is below the goal", " ".join(nxt["reasons"]))
+        self.assertLess(nxt["risk_pct"], first["risk_pct"])
+        self.assertAlmostEqual(nxt["risk_pct"], round(max(youpick.MIN_RISK, first["risk_pct"] * 0.8), 2), places=2)
+        self.assertEqual(nxt["progress"]["daily"]["days"], 6)
 
     def test_forex_prop_profile_keeps_95_pass_rate(self):
         ans = {"style": "balanced", "goal_pct": 10, "max_loss_pct": 10, "trades_per_day": 10, "balance": 100000}
