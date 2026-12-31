@@ -365,7 +365,7 @@ def test_account_switch_restarts_running_bot(monkeypatch):
     assert manager.calls == ["restart"]
 
 
-def test_account_switch_to_live_stops_and_asks_confirmation(monkeypatch):
+def test_account_switch_to_live_restarts_without_confirmation(monkeypatch):
     _fake_brain(monkeypatch)
     manager = _Manager("demo")
     bot = _telegram_bot(manager)
@@ -375,8 +375,8 @@ def test_account_switch_to_live_stops_and_asks_confirmation(monkeypatch):
         account_id="999", account_spec="LIVE#1",
     )
     note = asyncio.run(bot._restart_on_account_switch(7, live, "2106144"))
-    assert "LIVE" in note
-    assert manager.calls == ["stop"]
+    assert "restarted" in note
+    assert manager.calls == ["restart"]
 
 
 def test_account_switch_same_account_does_nothing(monkeypatch):

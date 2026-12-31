@@ -41,7 +41,7 @@ from bot.account_report import (
     trade_locker_pnl_report, trade_locker_report,
 )
 from bot.trading_day import RESET_TEXT, day_id, next_reset_ts, reset_label
-from bot.allout import LiveConfirmationRequired, resolve_execution
+from bot.allout import resolve_execution
 from bot import blocks as _blocks
 from bot import youpick
 from types import SimpleNamespace as _NS
@@ -1216,12 +1216,14 @@ STRATEGY_MODE_ALIASES.update({
 
 
 def _allout_badge(mode: str) -> str:
-    return {"live": "🔴 LIVE · real money", "demo": "🟡 DEMO · real orders on the demo account"}.get(
+    return {"live": "🎯 ACCOUNT · real orders on the selected account",
+            "demo": "🎯 ACCOUNT · real orders on the selected account"}.get(
         mode, "📝 PAPER · simulation, no orders")
 
 
 def _allout_title(snapshot: StatusSnapshot) -> str:
-    return {"live": "AllOut · LIVE", "demo": "AllOut · DEMO"}.get(snapshot.allout_mode, "AllOut · Paper")
+    return {"live": "AllOut · Account", "demo": "AllOut · Account"}.get(
+        snapshot.allout_mode, "AllOut · Paper")
 
 
 def _route_symbol_for_config(symbol: str, broker: str, *, fallback: bool = True) -> str:
@@ -1372,8 +1374,6 @@ class TelegramTradingBot:
         # approval taps behind it.
         self._app = Application.builder().token(token).concurrent_updates(True).build()
         self._live_dashboards: dict[tuple[int, int], asyncio.Task] = {}
-        # user id -> (account id, expiry): a LIVE AllOut start is only valid for the account the user was shown.
-        self._live_pending: dict[int, tuple[str, float]] = {}
         self._denied_at: dict[int, float] = {}
         try:  # one-time upgrade: existing users keep access and skip the new onboarding
             self._store.migrate_legacy_access()
@@ -3785,18 +3785,6 @@ class TelegramTradingBot:
                 return ""
         except Exception:  # noqa: BLE001
             return ""
-        old_mode = self._manager.running_mode(user_id)
-        new_mode = ""
-        try:
-            scan = Brain.for_store(self._store).settings(user_id).get("allout") or {}
-            if scan.get("on"):
-                new_mode = resolve_execution(config, scan).mode
-        except Exception:  # noqa: BLE001
-            new_mode = ""
-        if new_mode == "live" and old_mode != "live":
-            await self._manager.stop(user_id)
-            return ("\n\n⏹ Bot stopped: the new account is LIVE. Press ▶️ Run to confirm "
-                    "live trading on it.")
         try:
             state, old_open = await self._manager.restart(user_id)
         except Exception as exc:  # noqa: BLE001
@@ -4484,8 +4472,8 @@ class TelegramTradingBot:
             "Default basket: indices SPX500/NAS100/US30, crypto BTC/ETH/SOL, FX EURUSD/GBPUSD/USDJPY, gold XAUUSD. "
             "Symbols route to your broker (TradeLocker names, Tradovate futures).\n"
             "Defaults: 1m/5m/15m bars, 10 markets at once, setup structural stop, trailing 0.8R after +1R, no fixed TP.\n"
-            "Fires real orders on whichever account is <b>active</b>: demo or live. Switch with /accounts. "
-            "LIVE asks for a confirmation each time you /run.\n"
+            "Fires real orders on whichever account is <b>selected</b> (demo or live). Switch with /accounts. "
+            "No extra confirmation: /run starts on the selected account.\n"
             "<code>/allout</code> menu  ·  <code>/allout market</code> + <code>/allout setups &lt;name&gt;</code> = 1 setup, 1 market  ·  "
             "<code>/allout symbols all</code> = whole catalog  ·  <code>/allout exec account|paper</code>  ·  <code>/setmode allout</code>\n\n"
             "🎯 <b>You pick</b> (the bot picks the best equity curve for you)\n"
@@ -5075,7 +5063,9 @@ class TelegramTradingBot:
                 )
                 return
             email, password, server = cred_args[:3]
-            environment = cred_args[3].lower() if len(cred_args) > 3 else "demo"
+            # No separate demo/live choice needed: both endpoints are tried and
+            # the account you select decides where orders go.
+            environment = cred_args[3].lower() if len(cred_args) > 3 else "both"
             if environment not in {"live", "demo", "both"}:
                 await update.message.reply_text(
                     "Environment must be one of: live, demo, both."
@@ -5263,31 +5253,39 @@ class TelegramTradingBot:
             finally:
                 client.close()
 
-        configured_environment = str(credentials.get("environment", "demo")).strip().lower()
-        environments: list[str]
-        if configured_environment in {"both", "all", "any"}:
-            environments = ["demo", "live"]
-        else:
-            selected = str(
-                credentials.get("selected_environment") or configured_environment or "demo"
-            ).strip().lower()
-            environments = [selected if selected in {"demo", "live"} else "demo"]
+        configured_environment = str(credentials.get("environment", "") or "").strip().lower()
+        selected = str(
+            credentials.get("selected_environment") or configured_environment or ""
+        ).strip().lower()
+        first = configured_environment if configured_environment in {"demo", "live"} else (
+            selected if selected in {"demo", "live"} else "demo")
+        # Log in to the environment that worked before first, then try the other.
+        # A login typed for one account type still finds accounts on the other
+        # endpoint, so the selected account alone decides where orders go.
+        environments = [first, "live" if first == "demo" else "demo"]
 
         combined_accounts: list[dict[str, Any]] = []
+        errors: list[Exception] = []
         for env in environments:
             env_credentials = dict(credentials)
             env_credentials["environment"] = env
             env_credentials["selected_environment"] = env
-            client = create_broker_client(normalized_broker, env_credentials)
             try:
-                accounts = client.list_accounts()
-            finally:
-                client.close()
+                client = create_broker_client(normalized_broker, env_credentials)
+                try:
+                    accounts = client.list_accounts()
+                finally:
+                    client.close()
+            except Exception as exc:  # noqa: BLE001 - one endpoint may reject the login
+                errors.append(exc)
+                continue
 
             for account in accounts:
                 account_with_env = dict(account)
                 account_with_env["environment"] = env
                 combined_accounts.append(account_with_env)
+        if not combined_accounts and errors:
+            raise errors[0]
         return combined_accounts
 
     def _fetch_accounts_cached(self, broker: str, credentials: dict[str, Any], max_age: float = 20.0) -> list[dict[str, Any]]:
@@ -5919,13 +5917,10 @@ class TelegramTradingBot:
             why = "Crypto Paper broker" if plan.broker == "crypto_paper" else "simulate-only is selected"
             target = f"📝 <b>Simulation only</b> ({why}): no orders are sent."
         elif not plan.account_id:
-            target = (f"⚠️ <b>No account selected.</b> AllOut will fire on the account you choose "
-                      f"({'LIVE' if plan.mode == 'live' else 'DEMO'} environment) — tap 📂 below.")
-        elif plan.mode == "live":
-            target = (f"🔴 <b>LIVE</b> · real orders on <code>{_esc(plan.account_label)}</code>\n"
-                      "You are asked to confirm every time you press Run.")
+            target = ("⚠️ <b>No account selected.</b> AllOut will fire on the account you choose "
+                      "(demo or live) — tap 📂 below.")
         else:
-            target = f"🟡 <b>DEMO</b> · real orders on <code>{_esc(plan.account_label)}</code>"
+            target = f"🎯 <b>Selected account</b> · real orders on <code>{_esc(plan.account_label)}</code>"
         text = (f"<b>⚡ AllOut</b> · {'Armed' if opts.get('on') else 'Off'}\n"
                 f"🎯 Fires on: {target}\n"
                 f"Scope: {_esc(opts.get('scope'))} | Style: {_esc(opts.get('style', 'all'))} | R:R ≥ {opts['min_rr']:g} after costs\n"
@@ -6923,8 +6918,8 @@ class TelegramTradingBot:
 
     _STARTED_TEXT = {
         "paper_started": "🟢 <b>AllOut STARTED</b> · 📝 simulation, no orders",
-        "demo_started": "🟢 <b>AllOut STARTED</b> · 🟡 real orders on your <b>DEMO</b> account",
-        "live_started": "🟢 <b>AllOut STARTED</b> · 🔴 real orders on your <b>LIVE</b> account",
+        "demo_started": "🟢 <b>AllOut STARTED</b> · real orders on your selected account",
+        "live_started": "🟢 <b>AllOut STARTED</b> · real orders on your selected account",
         "started": "🟢 <b>Auto trading STARTED</b>",
     }
 
@@ -6933,10 +6928,7 @@ class TelegramTradingBot:
             await self._show_onboarding(update)
             return
         try:
-            state = await self._manager.start(user_id, confirm_live=confirm_live)
-        except LiveConfirmationRequired as exc:
-            await self._ask_live_confirmation(update, user_id, exc.plan)
-            return
+            state = await self._manager.start(user_id)
         except Exception as exc:  # noqa: BLE001
             await self._send_menu_message(update, f"Could not start bot: {exc}", reply_markup=self._main_menu_markup())
             return
@@ -6947,27 +6939,6 @@ class TelegramTradingBot:
         text = self._STARTED_TEXT.get(state, self._STARTED_TEXT["started"])
         await self._send_menu_message(update, f"{text}\nWatch it live: /dashboard",
                                       reply_markup=self._dashboard_markup(), parse_mode=HTML)
-
-    async def _ask_live_confirmation(self, update: Update, user_id: int, plan: Any) -> None:
-        config = self._store.get_user_config(user_id)
-        limits = ""
-        if config:
-            st = config.strategy
-            limits = (f"Limits: max qty <b>{st.quantity:g}</b> · risk <b>{st.min_risk_percent:g}–{st.max_risk_percent:g}%</b> per trade · "
-                      f"daily loss stop <b>${st.max_daily_loss:,.0f}</b> · max <b>{st.max_trades_per_session}</b> trades/day\n\n")
-        self._live_pending[user_id] = (str(plan.account_id), time.time() + 120)
-        text = ("🔴 <b>LIVE ACCOUNT · REAL MONEY</b>\n" + DIVIDER + "\n"
-                f"AllOut will place real orders on <code>{_esc(plan.account_label)}</code> ({_esc(plan.broker)}).\n"
-                "It opens and closes positions on its own, one at a time.\n\n"
-                f"{limits}"
-                "Want to test first? Choose a demo account, or simulate only.")
-        keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("✅ Yes — trade LIVE", callback_data="allout:golive")],
-            [InlineKeyboardButton("📂 Choose a demo account", callback_data="menu:accounts"),
-             InlineKeyboardButton("📝 Simulate only", callback_data="allout:execpaper")],
-            [InlineKeyboardButton("✖ Cancel", callback_data="menu:main")],
-        ])
-        await self._send_menu_message(update, text, reply_markup=keyboard, parse_mode=HTML)
 
     async def _stop_reply(self, update: Update, user_id: int, state: str) -> None:
         if state == "not_running":
@@ -7318,14 +7289,8 @@ class TelegramTradingBot:
             await self._onboarding_callback(update, context, str(data))
             return
         if data == "allout:golive":
-            pending = self._live_pending.pop(user_id, None)
-            config = self._store.get_user_config(user_id)
-            if not pending or pending[1] < time.time() or not config or str(config.account_id) != pending[0]:
-                await self._send_menu_message(
-                    update, "That confirmation expired or the active account changed. Press ▶️ Run again.",
-                    reply_markup=self._main_menu_markup())
-                return
-            await self._do_run(update, user_id, confirm_live=True)
+            # Old confirmation buttons now simply start on the selected account.
+            await self._do_run(update, user_id)
             return
         if data.startswith("copy:"):
             await self._copy_callback(update, context, data)

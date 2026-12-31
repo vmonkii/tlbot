@@ -2,9 +2,9 @@
 
 Execution target (chosen by the ACTIVE account, never hard-coded):
   * crypto_paper broker, or /allout exec paper  -> simulated fills, no orders
-  * active account is a DEMO account            -> real orders on the demo account
-  * active account is a LIVE account            -> real orders on the live account
-                                                   (Telegram asks for an explicit confirmation first)
+  * any linked broker account (demo or live)    -> real orders on the selected account
+                                                   (no extra confirmation; the bot fires
+                                                   on whichever account is selected)
 One position at a time. The scanner only ever manages the position it opened itself:
 it refuses to enter a symbol that already has a position it does not own.
 """
@@ -232,14 +232,6 @@ def _scaled_risk_pct(base: Any, mult: float) -> float:
     return min(hi, lo + span * min(1.0, (m - 1.0) / 2.0))
 
 
-class LiveConfirmationRequired(RuntimeError):
-    """Raised when AllOut would trade a LIVE account and the user has not confirmed yet."""
-
-    def __init__(self, plan: "ExecPlan") -> None:
-        super().__init__("Live account trading needs confirmation.")
-        self.plan = plan
-
-
 @dataclass(frozen=True)
 class ExecPlan:
     mode: str                      # 'sim' | 'demo' | 'live'
@@ -278,7 +270,7 @@ def resolve_execution(config: UserConfig, settings: dict[str, Any]) -> ExecPlan:
             return ExecPlan('sim', broker=broker)   # unfunded / not ready: simulated, no real orders
     creds = config.credentials or {}
     env = str(creds.get('selected_environment') or creds.get('environment') or '').strip().lower()
-    # Anything that is not clearly demo (live, both, blank) is treated as live: confirmation required.
+    # The selected account is the target; demo and live accounts trade the same way.
     return ExecPlan('demo' if env == 'demo' else 'live',
                     None if config.account_id is None else str(config.account_id),
                     config.account_spec, broker)
@@ -476,7 +468,7 @@ class AllOutScanner:
             if not config.credentials:
                 raise ValueError('Link a broker first: /setcreds.')
             if not self.plan.account_id or not self.plan.account_spec:
-                raise ValueError('Pick the account AllOut should trade: /accounts, then choose a demo or live account.')
+                raise ValueError('Pick the account AllOut should trade: /accounts, then choose an account.')
         self.scope = settings.get('scope', 'all')
         if self.scope not in SCOPES:
             raise ValueError('Invalid paper scan scope.')

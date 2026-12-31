@@ -2381,8 +2381,9 @@ class EngineManager:
         self._last_paper: dict[int, StatusSnapshot] = {}
 
     async def start(self, user_id: int, *, confirm_live: bool = False) -> str:
-        """Start trading. AllOut fires on the ACTIVE account; LIVE needs confirm_live=True.
+        """Start trading. AllOut fires on the ACTIVE account (demo or live) with no extra prompt.
 
+        confirm_live is kept for older callers; it is not needed and does nothing.
         Returns: already_running | started | paper_started (simulation) | demo_started | live_started
         """
         active = self._engines.get(user_id)
@@ -2401,7 +2402,7 @@ class EngineManager:
         brain = Brain.for_store(self._store)
         scan = brain.settings(user_id)["allout"]
         if scan.get("on"):
-            from bot.allout import AllOutScanner, LiveConfirmationRequired, resolve_execution
+            from bot.allout import AllOutScanner, resolve_execution
 
             broker = normalize_broker_name(config.broker)
             if broker not in {"crypto_paper", "vest"} and not config.credentials:
@@ -2412,9 +2413,7 @@ class EngineManager:
                 why = VestBrokerClient(config.credentials or {})._why or "no funded account"
                 raise RuntimeError(f"Vest: {why}. Nothing will trade.")
             if plan.real and (not plan.account_id or not config.account_spec):
-                raise RuntimeError("Pick the account AllOut should trade: /accounts, then choose a demo or live account.")
-            if plan.mode == "live" and not confirm_live:
-                raise LiveConfirmationRequired(plan)
+                raise RuntimeError("Pick the account AllOut should trade: /accounts, then choose an account.")
             try:
                 scanner = AllOutScanner(user_id, config, brain, scan, plan)
                 scanner.config_source = lambda uid=user_id: self._store.get_user_config(uid)
@@ -2447,9 +2446,8 @@ class EngineManager:
         """Start auto trading again for every user who had it running before a restart.
 
         Saved configs keep the broker and active account, so the bot resumes on
-        the same account. LIVE AllOut resumes without asking again, because the
-        user had already confirmed it by starting it. Only /stop (or changing
-        credentials or broker) clears the flag.
+        the same account (demo or live) without asking again. Only /stop (or
+        changing credentials or broker) clears the flag.
         """
         log = logging.getLogger("engine")
         try:
