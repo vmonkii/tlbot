@@ -130,7 +130,7 @@ FADE_CHASE_ATR = 0.8          # alert already stretched this far from its prior 
 PROTECT_ACT_R = 0.10          # arm protection once a trade reaches +0.10R
 PROTECT_LOCK_R = 0.05         # locked profit floor (in R) after activation
 PROTECT_TRAIL_R = 0.25        # trail behind the best price once armed (in R)
-PROVEN_HOLD_HOURS = {14400: 336.0, 86400: 1440.0}  # proven trades: 14d on 4h, 60d on 1d
+PROVEN_HOLD_HOURS = {14400: 336.0, 86400: 1440.0, 300: 8.0, 60: 0.4}  # validated setups: fixed max hold
 ADOPT_PROTECT_ACT_R = 0.05    # adopted positions: arm protection at +0.05R
 ADOPT_PROTECT_LOCK_R = 0.05   # adopted positions: lock +0.05R
 ADOPT_PROTECT_TRAIL_R = 0.15  # adopted positions: trail 0.15R behind the best price
@@ -2541,7 +2541,7 @@ class AllOutScanner:
                 et_now = datetime.fromtimestamp(now, ZoneInfo('America/New_York'))
                 eod_hit = et_now.weekday() >= 5 or (et_now.hour * 60 + et_now.minute) >= 960
             hold_hit = False
-            if str(getattr(p, 'setup_label', '') or '').startswith('proven '):
+            if str(getattr(p, 'setup_label', '') or '').startswith(('proven ', 'ltf ')):
                 limit_h = PROVEN_HOLD_HOURS.get(int(p.tf or 0), 0.0)
                 hold_hit = limit_h > 0 and (now - p.opened_at) >= limit_h * 3600.0
             if stop_hit or target_hit or eod_hit or hold_hit:
@@ -3531,7 +3531,10 @@ class AllOutScanner:
             item = self.chart_queue.popleft()
             symbol, side, risk, rr, label, queued = item[:6]
             tf = int(item[6]) if len(item) > 6 else 900
-            if time.time() - queued > 180:
+            max_age = 180
+            if str(label or '').startswith('ltf '):
+                max_age = 20 if tf <= 60 else (30 if tf <= 300 else 60)
+            if time.time() - queued > max_age:
                 continue                      # stale: the bar it fired on is long gone
             if self._rate_limited():
                 self.chart_queue.appendleft((symbol, side, risk, rr, label, queued, tf))
@@ -3591,7 +3594,7 @@ class AllOutScanner:
         now = time.time()
         base = self.config.strategy
         bar_tf = self._normalize_chart_tf(tf)
-        proven_trade = str(label or '').startswith('proven ')
+        proven_trade = str(label or '').startswith(('proven ', 'ltf '))
         if symbol not in self.markets:
             return 'that market is no longer on the AllOut list.'
         if symbol in self.positions:
@@ -3701,6 +3704,16 @@ class AllOutScanner:
                         'no order sent.')
         overrides = (self.brain._settings_cached(self.uid).get('fees') or {})
         cost = round_trip_cost_price(symbol, price, overrides)
+        if str(label or '').startswith('ltf '):
+            try:
+                from bot import lowtf
+                need = lowtf.required_risk(symbol, price, bar_tf, spread)
+                if abs(price - stop) < need:
+                    return f'stop is too tight for {symbol} spread; no order sent.'
+                # low-TF setups were validated on measured spread + zero commission
+                cost = lowtf.cost_price(symbol, price, spread)
+            except Exception:  # noqa: BLE001 - fall back to the standard cost model
+                pass
         if spread > cost:
             cost = spread
         if abs(target - price) + 1e-12 <= cost:

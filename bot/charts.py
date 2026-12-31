@@ -337,6 +337,19 @@ def auto_enter(name: str, s: dict) -> str:
         return f"Auto-trade failed ({type(exc).__name__})."
 
 
+def _lowtf_loop() -> None:
+    """Scan validated 5m/1m setups near each bar close (data is fetched once per bar)."""
+    while True:
+        time.sleep(5)
+        try:
+            if not engine_running():
+                continue
+            from bot import lowtf
+            lowtf.poll(_state["bot"], _uid())
+        except Exception as exc:  # noqa: BLE001 - a low-TF scan must not stop the bot
+            log.warning("lowtf scan failed (%s)", type(exc).__name__)
+
+
 def _loop() -> None:
     while True:
         time.sleep(300)
@@ -487,3 +500,4 @@ def register(app, bot) -> None:
     for command, fn in (("chart", chart), ("setups", setups), ("alerts", alerts), ("minscore", minscore)):
         app.add_handler(CommandHandler(command, fn))
     threading.Thread(target=_loop, name="chart-alerts", daemon=True).start()
+    threading.Thread(target=_lowtf_loop, name="lowtf-scan", daemon=True).start()
