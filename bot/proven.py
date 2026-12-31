@@ -228,9 +228,16 @@ def poll(bot: Any, uid: int, *,
             continue
         taken_now.add(market)
         try:
-            why = sc.request_chart_entry(
-                market, signal["side"], signal["risk"], signal["rr"],
-                label=signal["label"], tf=TF_SECONDS[timeframe])
+            stop_level = signal["close"] - signal["side"] * signal["risk"]
+            try:
+                why = sc.request_chart_entry(
+                    market, signal["side"], signal["risk"], signal["rr"],
+                    label=signal["label"], tf=TF_SECONDS[timeframe],
+                    ref_price=signal["close"], stop_level=stop_level)
+            except TypeError:  # lightweight test/custom scanner without the new guard fields
+                why = sc.request_chart_entry(
+                    market, signal["side"], signal["risk"], signal["rr"],
+                    label=signal["label"], tf=TF_SECONDS[timeframe])
         except Exception as exc:  # noqa: BLE001
             log.debug("proven queue failed for %s (%s)", market, type(exc).__name__)
             continue

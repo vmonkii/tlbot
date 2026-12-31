@@ -307,9 +307,16 @@ def poll(bot: Any, uid: int, *,
             continue
         taken_now.add(market)
         try:
-            why = sc.request_chart_entry(
-                market, sig["side"], sig["risk"], sig["rr"],
-                label=sig["label"], tf=TF_SECONDS[timeframe])
+            try:
+                why = sc.request_chart_entry(
+                    market, sig["side"], sig["risk"], sig["rr"],
+                    label=sig["label"], tf=TF_SECONDS[timeframe],
+                    ref_price=sig["close"],
+                    stop_level=sig["close"] - sig["side"] * sig["risk"])
+            except TypeError:  # lightweight test/custom scanner without the new guard fields
+                why = sc.request_chart_entry(
+                    market, sig["side"], sig["risk"], sig["rr"],
+                    label=sig["label"], tf=TF_SECONDS[timeframe])
         except Exception as exc:  # noqa: BLE001
             log.debug("lowtf queue failed for %s (%s)", market, type(exc).__name__)
             continue

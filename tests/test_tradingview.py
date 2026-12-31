@@ -21,20 +21,72 @@ def test_tv_symbol_mapping():
     assert tradingview.tv_symbol("CME_MINI:ES1!") == "CME_MINI:ES1!"
 
 
-def test_signal_from_tradingview_scanner(monkeypatch):
+def _pa_daily(bull: bool = True):
+    t0 = 1_700_000_000_000 - 25 * 86_400_000
+    hs = [100, 101, 102, 103, 104, 106, 101, 102, 101, 102, 101, 102, 101, 102, 101, 102,
+          101, 102, 104, 108, 112, 114, 116, 118, 120, 122]
+    ls = [98, 98, 98, 98, 98, 98, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97,
+          97, 97, 97, 97, 97, 97]
+    cs = [100, 101, 102, 103, 104, 105, 100, 101, 100, 101, 100, 101, 100, 101, 100, 101,
+          100, 101, 104, 108, 111, 113, 115, 117, 119, 121]
+    if not bull:
+        hs = [200 - x for x in hs]
+        ls = [200 - x for x in ls]
+        cs = [200 - x for x in cs]
+        hs, ls = ls, hs
+    return [{"t": t0 + i * 86_400_000, "o": cs[i] - 0.5, "h": hs[i], "l": ls[i], "c": cs[i],
+             "v": 1.0} for i in range(len(cs))]
+
+
+def _pa_bars():
+    t0 = 1_700_000_000_000
+    bars = []
+    prev = 100.0
+    for i in range(60):
+        o = prev
+        c = prev + (0.2 if i % 2 == 0 else -0.15)
+        bars.append({"t": t0 + i * 900_000, "o": o, "h": max(o, c) + 0.5,
+                     "l": min(o, c) - 0.5, "c": c, "v": 1.0})
+        prev = c
+    # Bearish candle is the order block; next candle displaces up and closes
+    # near its high. Then price pulls back into the zone and rejects.
+    bars.append({"t": t0 + 60 * 900_000, "o": 100.2, "h": 100.5, "l": 99.2, "c": 99.6, "v": 1.0})
+    bars.append({"t": t0 + 61 * 900_000, "o": 99.6, "h": 102.0, "l": 99.5, "c": 101.8, "v": 1.0})
+    prev = 101.8
+    for i in range(10):
+        o = prev
+        c = prev + 0.08
+        bars.append({"t": t0 + (62 + i) * 900_000, "o": o, "h": max(o, c) + 0.15,
+                     "l": min(o, c) - 0.15, "c": c, "v": 1.0})
+        prev = c
+    bars.append({"t": t0 + 72 * 900_000, "o": 100.6, "h": 101.5, "l": 100.45, "c": 101.45, "v": 1.0})
+    return bars
+
+
+def test_signal_from_price_action_zone_uses_completed_candles(monkeypatch):
     class Resp:
         status_code = 200
 
         def json(self):
-            return {"close": 1.071, "close|15": 1.071, "EMA20|15": 1.0699,
-                    "EMA50|15": 1.0691, "RSI|15": 65.0, "ATR|15": 0.0006,
-                    "Recommend.All|15": 0.45, "change": 0.25}
+            return {"close": 101.45, "close|15": 101.45, "change": 0.5}
 
     monkeypatch.setattr(tradingview.requests, "get", lambda *a, **k: Resp())
-    s = tradingview.signal("EURUSD", 15)
+    monkeypatch.setattr(tradingview, "history_bars",
+                        lambda name, interval="15", limit=300, **k: _pa_daily()
+                        if interval == "D" else _pa_bars())
+    s = tradingview.signal("BTCUSD", 15)
     assert s is not None and s["side"] == 1
-    assert s["stop"] < s["entry"] < s["target"]
+    assert s["zone_lo"] < s["entry"] < s["target"]
+    assert s["stop"] < s["entry"] and s["stop"] < s["zone_lo"]
+    assert s["kind"] == "order block zone" and s["validated"] is True
+    assert s["structure"] == "bullish"
     assert 0 <= s["score"] <= 99
+    assert s["rsi"] is None and s["rating"] == 0.0
+    # No setup when daily structure is bearish.
+    monkeypatch.setattr(tradingview, "history_bars",
+                        lambda name, interval="15", limit=300, **k: _pa_daily(False)
+                        if interval == "D" else _pa_bars())
+    assert tradingview.signal("BTCUSD", 15) is None
 
 
 def test_auth_is_encrypted_and_chart_url_saved(tmp_path, monkeypatch):
@@ -188,20 +240,23 @@ def test_position_strip_is_drawn():
     assert out != buf.getvalue()
 
 
-def test_chart_signal_target_follows_the_recent_swing_level(monkeypatch):
+def test_chart_signal_target_and_zone_levels_are_price_action(monkeypatch):
     class Resp:
         status_code = 200
 
         def json(self):
-            return {"close": 1.071, "close|15": 1.071, "EMA20|15": 1.0699,
-                    "EMA50|15": 1.0691, "RSI|15": 65.0, "ATR|15": 0.0006,
-                    "Recommend.All|15": 0.45, "change": 0.25}
+            return {"close": 101.45, "close|15": 101.45, "change": 0.5}
 
-    bars = [(1766000000 + i * 900, 1.07, 1.0712, 1.0695, 1.0705) for i in range(79)]
-    bars.append((1766000000 + 79 * 900, 1.07, 1.073, 1.069, 1.071))   # last swing high 1.073
-    bars.append((1766000000 + 80 * 900, 1.071, 1.0715, 1.070, 1.071))  # live bar, not used
     monkeypatch.setattr(tradingview.requests, "get", lambda *a, **k: Resp())
-    monkeypatch.setattr(tradingview, "history_ohlc", lambda name, interval="15", limit=80: bars[-limit:])
-    s = tradingview.signal("EURUSD", 15)
+    monkeypatch.setattr(tradingview, "history_bars",
+                        lambda name, interval="15", limit=300, **k: _pa_daily()
+                        if interval == "D" else _pa_bars())
+    s = tradingview.signal("BTCUSD", 15)
     assert s is not None and s["side"] == 1
-    assert abs(s["target"] - 1.073) < 1e-9      # not the old fixed 2R target
+    assert abs(s["target"] - (s["entry"] + 3.0 * s["risk"])) < 1e-6
+    assert isinstance(s["support"], dict) and isinstance(s["resistance"], dict)
+    assert s["entry"] > s["stop"]
+    cap = charts._tv_caption("BTCUSD", s, [])
+    assert "POI zone" in cap and "validated zone" in cap
+    assert "support" in cap.lower() and "Clean score" not in cap
+

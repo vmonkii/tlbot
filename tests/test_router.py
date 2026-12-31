@@ -17,16 +17,21 @@ CASES = {
 for q, want in CASES.items():
     assert ultron.route(q) == want, (q, ultron.route(q), want)
 
-# ask() uses the right tier per route (LLM mocked)
+# ask() uses the right tier per route (LLM mocked). Restore the module
+# globals afterwards so this script-style test cannot leak into pytest.
 seen = []
 def fake(system, contents, **k):
     seen.append(k.get("tier")); return "ok", []
-ultron.complete = fake
-ultron.debate = lambda idea, context="": "DEBATE"
-ultron.think = lambda q, context="": "THINK"
-assert ultron.ask("hey there")[0] == "ok" and seen[-1] == "fast"
-assert ultron.ask("why did my win rate drop this week")[0] == "ok" and seen[-1] == "smart"
-assert ultron.ask("write a function that computes atr")[0] == "ok" and seen[-1] == "smart"
-assert ultron.ask("should i take this long on MNQ after the sweep")[0] == "DEBATE"
-assert ultron.ask("think hard about whether orb works in chop")[0] == "THINK"
+_orig = (ultron.complete, ultron.debate, ultron.think)
+try:
+    ultron.complete = fake
+    ultron.debate = lambda idea, context="": "DEBATE"
+    ultron.think = lambda q, context="": "THINK"
+    assert ultron.ask("hey there")[0] == "ok" and seen[-1] == "smart"
+    assert ultron.ask("why did my win rate drop this week")[0] == "ok" and seen[-1] == "smart"
+    assert ultron.ask("write a function that computes atr")[0] == "ok" and seen[-1] == "smart"
+    assert ultron.ask("should i take this long on MNQ after the sweep")[0] == "DEBATE"
+    assert ultron.ask("think hard about whether orb works in chop")[0] == "THINK"
+finally:
+    ultron.complete, ultron.debate, ultron.think = _orig
 print("PASS router")

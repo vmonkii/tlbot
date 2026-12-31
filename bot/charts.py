@@ -191,8 +191,23 @@ def _tv_caption(name: str, s: dict | None, rows: list[dict], note: str = "",
     if s:
         lines.append(f"{name} {'LONG' if s['side'] > 0 else 'SHORT'} {s['kind']} "
                      f"(TradingView {s['tf_min']}m), {when}")
-        lines.append(f"Entry {s['entry']:.6g} | Stop {s['stop']:.6g} | 2R {s['target']:.6g}")
-        lines.append(f"Clean score {s['score']}/100 | Picture only.")
+        lines.append(f"Entry {s['entry']:.6g} | Stop {s['stop']:.6g} | Target {s['target']:.6g}")
+        zlo, zhi = s.get("zone_lo"), s.get("zone_hi")
+        if zlo is not None and zhi is not None:
+            side_txt = s.get("structure") or "neutral"
+            lines.append(f"POI zone {float(zlo):.6g}-{float(zhi):.6g} | {side_txt} structure")
+        sup, res = s.get("support"), s.get("resistance")
+        lvl = []
+        if isinstance(sup, dict):
+            lvl.append(f"support {sup['lo']:.6g}-{sup['hi']:.6g}")
+        if isinstance(res, dict):
+            lvl.append(f"resistance {res['lo']:.6g}-{res['hi']:.6g}")
+        if lvl:
+            lines.append(" | ".join(lvl))
+        if s.get("pdh") is not None and s.get("pdl") is not None:
+            lines.append(f"Prior day high {s['pdh']:.6g} | low {s['pdl']:.6g}")
+        tag = "validated zone" if s.get("validated") else "zone study (not auto-validated)"
+        lines.append(f"Zone quality {s['score']}/100 | {tag} | Picture only.")
     else:
         lines.append(f"📺 {name} · TradingView {bar // 60}m chart · {when}")
         lines.append("No clean setup right now.")
@@ -338,7 +353,7 @@ def auto_enter(name: str, s: dict) -> str:
 
 
 def _lowtf_loop() -> None:
-    """Scan validated 5m/1m setups near each bar close (data is fetched once per bar)."""
+    """Scan validated 5m/1m and 15m price-action setups near each bar close."""
     while True:
         time.sleep(5)
         try:
@@ -348,6 +363,13 @@ def _lowtf_loop() -> None:
             lowtf.poll(_state["bot"], _uid())
         except Exception as exc:  # noqa: BLE001 - a low-TF scan must not stop the bot
             log.warning("lowtf scan failed (%s)", type(exc).__name__)
+        try:
+            if not engine_running():
+                continue
+            from bot import pa_zones
+            pa_zones.poll(_state["bot"], _uid())
+        except Exception as exc:  # noqa: BLE001 - a PA scan must not stop the bot
+            log.warning("pa zone scan failed (%s)", type(exc).__name__)
 
 
 def _loop() -> None:

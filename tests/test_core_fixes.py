@@ -20,6 +20,8 @@ from bot.strategy import StrategySignal
 class _Store:
     def __init__(self, cfg):
         self.cfg = cfg
+        # Isolate Brain.for_store() from the machine's shared ./data/brain.db.
+        self._db_path = str(Path(tempfile.mkdtemp()) / "bot.db")
 
     def get_user_config(self, _uid):
         return self.cfg

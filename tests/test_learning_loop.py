@@ -239,12 +239,14 @@ def test_scaled_risk_anchors_on_the_user_percent_when_risk_mode_is_pct():
 
     manual = SimpleNamespace(min_risk_percent=1.0, max_risk_percent=5.0, risk_mode="pct", risk_value=1.5)
     assert _scaled_risk_pct(manual, 1.0) == pytest.approx(1.5)
-    assert _scaled_risk_pct(manual, 0.5) == pytest.approx(0.75)
+    assert _scaled_risk_pct(manual, 0.5) == pytest.approx(1.0)     # floor: min_risk_percent
     assert _scaled_risk_pct(manual, 2.0) == pytest.approx(3.25)
     assert _scaled_risk_pct(manual, 3.0) == pytest.approx(5.0)
     plan = SimpleNamespace(min_risk_percent=1.25, max_risk_percent=1.25, risk_mode="pct", risk_value=1.25)
     assert _scaled_risk_pct(plan, 0.25) == pytest.approx(0.3125)
-    assert _scaled_risk_pct(plan, 2.0) == pytest.approx(1.25)      # the plan risk is also the cap
+    # The plan percent is the anchor; a strong edge can scale to 2x the anchor.
+    assert _scaled_risk_pct(plan, 2.0) == pytest.approx(1.875)
+    assert _scaled_risk_pct(plan, 3.0) == pytest.approx(2.5)
 
 
 def test_fresh_check_uses_recent_cell_then_replays_without_writing(tmp_path, monkeypatch):

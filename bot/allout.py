@@ -130,7 +130,7 @@ FADE_CHASE_ATR = 0.8          # alert already stretched this far from its prior 
 PROTECT_ACT_R = 0.10          # arm protection once a trade reaches +0.10R
 PROTECT_LOCK_R = 0.05         # locked profit floor (in R) after activation
 PROTECT_TRAIL_R = 0.25        # trail behind the best price once armed (in R)
-PROVEN_HOLD_HOURS = {14400: 336.0, 86400: 1440.0, 300: 8.0, 60: 0.4}  # validated setups: fixed max hold
+PROVEN_HOLD_HOURS = {14400: 336.0, 86400: 1440.0, 300: 8.0, 60: 0.4, 900: 24.0}  # validated setups: fixed max hold
 ADOPT_PROTECT_ACT_R = 0.05    # adopted positions: arm protection at +0.05R
 ADOPT_PROTECT_LOCK_R = 0.05   # adopted positions: lock +0.05R
 ADOPT_PROTECT_TRAIL_R = 0.15  # adopted positions: trail 0.15R behind the best price
@@ -2541,7 +2541,7 @@ class AllOutScanner:
                 et_now = datetime.fromtimestamp(now, ZoneInfo('America/New_York'))
                 eod_hit = et_now.weekday() >= 5 or (et_now.hour * 60 + et_now.minute) >= 960
             hold_hit = False
-            if str(getattr(p, 'setup_label', '') or '').startswith(('proven ', 'ltf ')):
+            if str(getattr(p, 'setup_label', '') or '').startswith(('proven ', 'ltf ', 'pa ')):
                 limit_h = PROVEN_HOLD_HOURS.get(int(p.tf or 0), 0.0)
                 hold_hit = limit_h > 0 and (now - p.opened_at) >= limit_h * 3600.0
             if stop_hit or target_hit or eod_hit or hold_hit:
@@ -3468,7 +3468,9 @@ class AllOutScanner:
         return min(same, key=rank)
 
     def request_chart_entry(self, name: str, side: int, risk: float, rr: float = 2.0, label: str = '',
-                            tf: int = 0) -> str:
+                            tf: int = 0, *, ref_price: float | None = None,
+                            stop_level: float | None = None,
+                            zone_bounds: tuple[float, float] | None = None) -> str:
         """Queue a chart setup for the scanner. Returns why not, or '' if queued. Thread-safe."""
         if not self.running or self._stop.is_set():
             return 'AllOut is not scanning right now.'
@@ -3484,7 +3486,10 @@ class AllOutScanner:
         if len(self.positions) >= self.max_open:
             return f'All {self.max_open} AllOut slot(s) are in use.'
         self.chart_queue.append((symbol, 1 if side > 0 else -1, float(risk), float(rr), label or name,
-                                 time.time(), self._normalize_chart_tf(tf)))
+                                 time.time(), self._normalize_chart_tf(tf),
+                                 None if ref_price is None else float(ref_price),
+                                 None if stop_level is None else float(stop_level),
+                                 zone_bounds))
         return ''
 
     def _say(self, text: str) -> None:
@@ -3531,13 +3536,19 @@ class AllOutScanner:
             item = self.chart_queue.popleft()
             symbol, side, risk, rr, label, queued = item[:6]
             tf = int(item[6]) if len(item) > 6 else 900
+            ref_price = item[7] if len(item) > 7 else None
+            stop_level = item[8] if len(item) > 8 else None
+            zone_bounds = item[9] if len(item) > 9 else None
             max_age = 180
             if str(label or '').startswith('ltf '):
                 max_age = 20 if tf <= 60 else (30 if tf <= 300 else 60)
+            elif str(label or '').startswith('pa '):
+                max_age = 120
             if time.time() - queued > max_age:
                 continue                      # stale: the bar it fired on is long gone
             if self._rate_limited():
-                self.chart_queue.appendleft((symbol, side, risk, rr, label, queued, tf))
+                self.chart_queue.appendleft((symbol, side, risk, rr, label, queued, tf,
+                                             ref_price, stop_level, zone_bounds))
                 return                        # retry the chart setup after the pause
             word = 'LONG' if side > 0 else 'SHORT'
             # The market list can rename a ticker while the setup waits in the queue
@@ -3552,17 +3563,21 @@ class AllOutScanner:
                 self._notify_market_closed(symbol, label)
                 continue
             try:
-                why = await self._take_chart(client, symbol, side, risk, rr, label, tf)
+                why = await self._take_chart(client, symbol, side, risk, rr, label, tf,
+                                             ref_price=ref_price, stop_level=stop_level,
+                                             zone_bounds=zone_bounds)
             except Exception as exc:
                 if self._is_rate_limit(exc):
                     self._note_rate_limit()
-                    self.chart_queue.appendleft((symbol, side, risk, rr, label, queued, tf))
+                    self.chart_queue.appendleft((symbol, side, risk, rr, label, queued, tf,
+                                                 ref_price, stop_level, zone_bounds))
                     return
                 why = f'failed ({self._why(exc)})'
             if self._rate_limited() and why:
                 # Do not spam Telegram for a broker throttle: keep the setup
                 # queued and let the automatic retry take it after the pause.
-                self.chart_queue.appendleft((symbol, side, risk, rr, label, queued, tf))
+                self.chart_queue.appendleft((symbol, side, risk, rr, label, queued, tf,
+                                             ref_price, stop_level, zone_bounds))
                 return
             if why:
                 low = why.lower()
@@ -3588,13 +3603,16 @@ class AllOutScanner:
                     self._send_trade_photo(symbol, p, label=label)
 
     async def _take_chart(self, client: Any, symbol: str, side: int, risk: float, rr: float, label: str,
-                          tf: int = 900) -> str:
+                          tf: int = 900, *, ref_price: float | None = None,
+                          stop_level: float | None = None,
+                          zone_bounds: tuple[float, float] | None = None) -> str:
         from bot.engine import _symbol_meta, _points_to_price_distance as _p2d
         from bot.margin import resolve_daily_limit, resolve_daily_target
         now = time.time()
         base = self.config.strategy
         bar_tf = self._normalize_chart_tf(tf)
-        proven_trade = str(label or '').startswith(('proven ', 'ltf '))
+        proven_trade = str(label or '').startswith(('proven ', 'ltf ', 'pa '))
+        is_pa = str(label or '').startswith('pa ')
         if symbol not in self.markets:
             return 'that market is no longer on the AllOut list.'
         if symbol in self.positions:
@@ -3661,10 +3679,38 @@ class AllOutScanner:
                     tp_regime['chase_atr'] = round(_chase, 3)
         except Exception:  # noqa: BLE001 - the volatility read must never block an entry
             pass
+        # Accurate entry guards: keep the exact setup stop, stay inside the
+        # POI entry area, and never chase a signal far past its trigger close.
+        base_risk = abs(float(risk or 0.0))
+        fixed_stop = None
+        if stop_level is not None and math.isfinite(float(stop_level)) and float(stop_level) > 0:
+            fixed_stop = float(stop_level)
+            if (side > 0 and price <= fixed_stop) or (side < 0 and price >= fixed_stop):
+                return 'price is already beyond the setup stop; no order sent.'
+        if zone_bounds is not None:
+            try:
+                zlo, zhi = float(zone_bounds[0]), float(zone_bounds[1])
+            except (TypeError, ValueError, IndexError):
+                zlo = zhi = 0.0
+            if zlo > 0 and zhi >= zlo and base_risk > 0:
+                tol = 0.35 * base_risk
+                slack = 0.15 * base_risk
+                if side > 0 and not (zlo - slack <= price <= zhi + tol):
+                    return 'price left the demand zone entry area; no chase.'
+                if side < 0 and not (zlo - tol <= price <= zhi + slack):
+                    return 'price left the supply zone entry area; no chase.'
+        ref = float(ref_price) if (ref_price is not None and math.isfinite(float(ref_price))
+                                   and float(ref_price) > 0) else None
+        if ref is not None and base_risk > 0:
+            chase = (price - ref) * side
+            if chase > 0.35 * base_risk:
+                return (f'price moved {chase / base_risk:.2f}R past the setup entry; '
+                        'no chase.')
         # Take the setup's stop DISTANCE and R:R, applied to the broker's own live price.
-        # Yahoo's gold futures and the broker's XAUUSD never quote exactly the same number.
+        # When the signal carries a fixed stop level, keep that exact level.
         rnd_stop, rnd_tgt = (math.floor, math.ceil) if side > 0 else (math.ceil, math.floor)
-        stop = rnd_stop((price - side * risk) / tick) * tick
+        raw_stop = fixed_stop if fixed_stop is not None else (price - side * risk)
+        stop = rnd_stop(raw_stop / tick) * tick
         # Keep the alert's own R:R: a stop-hunt setup can pay under 1R, and a
         # runner can aim far. Only the fees still have to be covered (checked below).
         target = rnd_tgt((price + side * abs(price - stop) * max(0.05, rr)) / tick) * tick
@@ -3712,6 +3758,16 @@ class AllOutScanner:
                     return f'stop is too tight for {symbol} spread; no order sent.'
                 # low-TF setups were validated on measured spread + zero commission
                 cost = lowtf.cost_price(symbol, price, spread)
+            except Exception:  # noqa: BLE001 - fall back to the standard cost model
+                pass
+        elif is_pa:
+            try:
+                from bot import pa_zones
+                need = pa_zones.required_risk(symbol, price)
+                if abs(price - stop) < need:
+                    return f'stop is too tight for {symbol} spread; no order sent.'
+                # PA zones were validated on measured spread + zero commission
+                cost = pa_zones.cost_price(symbol, price) or cost
             except Exception:  # noqa: BLE001 - fall back to the standard cost model
                 pass
         if spread > cost:

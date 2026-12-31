@@ -51,7 +51,12 @@ def _settings(**overrides) -> StrategySettings:
 
 class _FakeStore:
     def __init__(self, cfg: UserConfig):
+        import tempfile
+        from pathlib import Path
         self._cfg = cfg
+        # Isolate the brain DB per test: the default ./data/brain.db is shared
+        # machine state and can already hold today's live/test trades.
+        self._db_path = str(Path(tempfile.mkdtemp()) / "bot.db")
 
     def get_user_config(self, _uid):
         return self._cfg

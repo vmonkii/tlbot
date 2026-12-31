@@ -618,7 +618,8 @@ def test_freebuff_answer_builds_nova_mind_task_and_strips_actions(monkeypatch):
     assert captured["q"] == "Explain my risk"
     extra = captured["kw"]["extra"]
     assert "NOVA PRIME IDENTITY" in extra and "NOVA TEAM" in extra and "NOVA AGENT LENSES" in extra
-    assert captured["kw"]["root"].endswith("tlbot")
+    from pathlib import Path
+    assert Path(captured["kw"]["root"]) == Path(__file__).resolve().parents[1]
 
 
 def test_panel_payload_shape(monkeypatch):

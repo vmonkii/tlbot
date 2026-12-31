@@ -210,73 +210,62 @@ def snapshot(name: str, tf_min: int | None = 15) -> dict[str, Any]:
 
 
 def market_summary(name: str) -> str:
-    """One-line daily summary for the AI advisor (replaces Yahoo bars)."""
+    """One-line market summary for the AI advisor from real price action levels."""
     s = snapshot(name, None)
     parts = [f"{s['name']} ({s['tv_symbol']}, TradingView, may be delayed; broker prices differ): "
              f"last {s['price']:.5g}"]
-    for label, key in (("open", "open"), ("day high", "high"), ("day low", "low"),
-                       ("EMA20", "ema20"), ("EMA50", "ema50"), ("RSI", "rsi"), ("ATR", "atr")):
+    for label, key in (("open", "open"), ("day high", "high"), ("day low", "low"), ("ATR", "atr")):
         v = s.get(key)
         if v is not None:
             parts.append(f"{label} {v:.5g}")
     if s.get("change") is not None:
         parts.append(f"change {s['change']:+.2f}%")
+    try:
+        from bot import pa_zones
+        bars = history_bars(name, "15", 240)
+        lv = pa_zones.key_levels(name, bars, 15, price=s.get("price"))
+        for label, key in (("support zone", "support"), ("resistance zone", "resistance")):
+            z = lv.get(key)
+            if isinstance(z, dict):
+                parts.append(f"{label} {z['lo']:.5g}-{z['hi']:.5g} ({z.get('kind', 'POI')})")
+        if lv.get("pdh") is not None and lv.get("pdl") is not None:
+            parts.append(f"prior day high/low {lv['pdh']:.5g}/{lv['pdl']:.5g}")
+    except Exception:  # noqa: BLE001 - levels must never break the summary
+        pass
     return ", ".join(parts)
 
 
 def signal(name: str, tf_min: int = 15) -> dict[str, Any] | None:
-    """A simple trend-following chart setup from TradingView indicators."""
+    """Price-action chart setup from completed candles (order-block zones + structure).
+
+    Indicators are no longer used to pick a side: no EMA/RSI/rating lines.
+    ATR only sizes the stop buffer. Levels come from real swing points, fair
+    value gaps and order blocks.
+    """
     snap = snapshot(name, tf_min)
     price = snap.get("price") or 0.0
-    ema20, ema50 = snap.get("ema20"), snap.get("ema50")
-    rsi, atr, rating = snap.get("rsi"), snap.get("atr"), snap.get("rating")
-    if not price or not ema20 or not ema50 or rsi is None:
+    if not price:
         return None
-    if atr is None or atr <= 0:
-        atr = price * 0.001
-    rating = rating if rating is not None else 0.0
-    side = 0
-    if ema20 > ema50 and 45 <= rsi <= 75 and rating >= 0.1 and price >= ema50:
-        side = 1
-    elif ema20 < ema50 and 25 <= rsi <= 55 and rating <= -0.1 and price <= ema50:
-        side = -1
-    if side == 0:
-        return None
-    dist = max(atr * 1.25, price * 0.0002)
-    score = 55
-    score += 15 if abs(ema20 - ema50) / price > 0.0005 else 5
-    score += min(15, int(abs(rating) * 30))
-    ideal = (45 <= rsi <= 62) if side > 0 else (38 <= rsi <= 55)
-    score += 12 if ideal else 4
-    score = max(0, min(99, int(round(score))))
-    now = int(time.time())
-    target = price + side * 2.0 * dist
-    # Structural target: the nearest swing level from recent real bars (recent
-    # high for longs, recent low for shorts). R:R then follows the chart: under
-    # 1R when the level is close, far when price breaks into open space.
+    interval = str(max(1, int(tf_min)))
     try:
-        bars = history_ohlc(name, str(max(1, int(tf_min))), 80)
-        if len(bars) >= 10:
-            prior = bars[:-1]
-            if side > 0:
-                level = max(b[2] for b in prior[-60:])
-                if level >= price + dist * 0.2:
-                    target = level
-            else:
-                level = min(b[3] for b in prior[-60:])
-                if level <= price - dist * 0.2:
-                    target = level
-    except Exception:  # noqa: BLE001 - keep the alert alive without the level
-        pass
-    return {
-        "name": str(name).upper(), "tv_symbol": snap["tv_symbol"],
-        "side": side, "entry": price,
-        "stop": price - side * dist, "target": target,
-        "score": score, "kind": "trend pullback" if abs(price - ema20) <= 0.6 * atr else "trend breakout",
-        "tf": int(tf_min) * 60, "tf_min": int(tf_min), "at": now,
-        "bucket": now // max(60, int(tf_min) * 60),
-        "rating": rating, "rsi": rsi, "atr": atr,
-    }
+        bars = history_bars(name, interval, 400)
+        daily = history_bars(name, "D", 120) if int(tf_min) == 15 else None
+    except Exception:  # noqa: BLE001 - no bars means no setup, never a fabricated one
+        return None
+    from bot import pa_zones
+    sig = pa_zones.chart_signal(name, int(tf_min), bars, price=float(price),
+                                daily_bars=daily, tv_symbol=snap.get("tv_symbol"))
+    if sig is None:
+        return None
+    lv = pa_zones.key_levels(name, bars, int(tf_min), price=float(price), daily_bars=daily)
+    sig["levels"] = lv
+    sig["support"] = lv.get("support")
+    sig["resistance"] = lv.get("resistance")
+    sig["pdh"] = lv.get("pdh")
+    sig["pdl"] = lv.get("pdl")
+    sig["rating"] = 0.0
+    sig["rsi"] = None
+    return sig
 
 
 # ---------------------------------------------------------------- auth storage
@@ -1074,13 +1063,21 @@ def render_chart(name: str, interval: str, bars: list[dict[str, float]], *,
             else:
                 ax.add_patch(Rectangle((i - 0.32, body_b), 0.64, body_h, facecolor=color,
                                        edgecolor=color, linewidth=0.6, zorder=3))
-    if len(closes) >= 20:
-        e20 = _ema_series(closes, 20)[-len(bars):]
-        ax.plot(x, e20, color="#2563eb", linewidth=1.2, label="EMA20", zorder=4)
-    if len(closes) >= 50:
-        e50 = _ema_series(closes, 50)[-len(bars):]
-        ax.plot(x, e50, color="#f59e0b", linewidth=1.2, label="EMA50", zorder=4)
     last = closes[-1]
+    # Price-action POI zone shading (no moving averages or indicator lines).
+    if signal:
+        try:
+            zlo, zhi = float(signal.get("zone_lo") or 0.0), float(signal.get("zone_hi") or 0.0)
+            if zlo > 0 and zhi > zlo:
+                x0 = max(0, len(bars) - 36)
+                ax.add_patch(Rectangle((x0, zlo), len(bars) - 1 - x0, zhi - zlo,
+                                       facecolor="#38bdf8", edgecolor="#0284c7",
+                                       alpha=0.16, linewidth=0.8, zorder=0, label="POI zone"))
+                ax.annotate(f"POI {zlo:.6g}-{zhi:.6g}", xy=(x0 + 0.5, zhi),
+                            xytext=(0, 4), textcoords="offset points", color="#0369a1",
+                            fontsize=8, ha="left", va="bottom", zorder=6)
+        except (TypeError, ValueError):
+            pass
     level_vals: list[float] = []
     if signal:
         offsets = {"target": 12, "entry": 0, "stop": -13}

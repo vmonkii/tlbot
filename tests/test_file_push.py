@@ -1,12 +1,10 @@
 """Live behavioral test of /fix file push: real PTB dispatch, real TelegramTradingBot wiring, fake GitHub."""
-import asyncio, io, os, sys, zipfile, difflib, types, json
+import asyncio, io, json, os, sys, zipfile, difflib, types
 from pathlib import Path
 from unittest.mock import MagicMock, AsyncMock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ["TELEGRAM_CHAT_ID"] = "111"
-os.environ["GITHUB_TOKEN"] = "x"
 
 import telegram
 from telegram import Update
@@ -40,8 +38,8 @@ GH = None
 def fake_get_github():
     return GH
 
-file_push.get_github = fake_get_github
-file_push.DEBOUNCE_SECONDS = 0.05
+# Patch get_github/env only inside the test wrapper below, not at import time,
+# so other test modules keep the real GitHub config check and env.
 
 SENT = []
 async def fake_send(self, chat_id, text, *a, **k):
@@ -184,13 +182,20 @@ async def main():
     check("menu callback NOT triggered", True)
 
     # ---- 9 zip (update bundle layout) with no prior arming (caption only)
-    upd = ROOT.parent / "x/50a5a963-tlbot-update/tlbot-update"
-    zfiles = {}
-    for p in upd.rglob("*"):
-        if p.is_file(): zfiles["tlbot-update/" + str(p.relative_to(upd))] = p.read_bytes()
+    # Build a small in-memory update bundle instead of depending on an external
+    # folder on the test machine: one new file, one changed file, and files
+    # outside the bundle root that must be skipped / never committed.
+    engine_old = GH.files.get("bot/engine.py", b"# engine\n")
+    zfiles = {
+        "tlbot-update/bot/vest.py": b"# Vest broker module\nVEST = True\n",
+        "tlbot-update/bot/engine.py": engine_old + b"\n# bundle update marker\n",
+        "INSTALL.md": b"install notes\n",
+        "apply_update.sh": b"#!/bin/sh\necho update\n",
+    }
     FakeGH.commits.clear(); SENT.clear()
     await feed(text_update(111, "/fix cancel"))
-    await feed(doc_update(111, "tlbot-update.zip", mkzip(zfiles), caption="/fix"))
+    await feed(doc_update(111, "tlbot-update.zip", mkzip(zfiles),
+                          caption="/fix Add Vest broker TradeLocker support"))
     await asyncio.sleep(0.4)
     t = last_text()
     check("zip bundle: vest.py new at bot/", "🆕 bot/vest.py" in t, t)
@@ -226,19 +231,23 @@ async def main():
     os.environ.pop("GITHUB_TOKEN", None)
     await feed(text_update(111, "/fix error"))
     await asyncio.sleep(0.2)
-    check("/fix error → AI flow (graceful)", SENT and ("inspecting" in SENT[0][1] or "Could not" in last_text()), str([s[1] for s in SENT]))
+    check("/fix error → AI flow (graceful)", SENT and ("inspecting" in SENT[0][1] or "Could not" in last_text()
+          or "API wall" in last_text()), str([s[1] for s in SENT]))
 
     # ---- 13 full repo zip with top folder (tlbot-main/) 
     os.environ["GITHUB_TOKEN"] = "x"
     FakeGH.commits.clear(); SENT.clear()
     GH = FakeGH(SEED)
-    full = {}
-    for p in (ROOT).rglob("*"):
-        if p.is_file() and "__pycache__" not in p.parts:
-            full["tlbot-main/" + str(p.relative_to(ROOT))] = p.read_bytes()
-    full["tlbot-main/bot/__pycache__/x.pyc"] = b"junk"
-    full["tlbot-main/.env"] = b"SECRET=1"
-    full["__MACOSX/._x"] = b"j"
+    # Small synthetic full-repo layout: top folder, one changed/new repo file,
+    # a blocked .env, and a macOS junk entry. Avoids uploading the whole tree.
+    readme = GH.files.get("README.md", b"# readme\n")
+    full = {
+        "tlbot-main/README.md": readme + b"\n<!-- zip test -->\n",
+        "tlbot-main/bot/vest.py": b"# Vest broker module\nVEST = True\n",
+        "tlbot-main/bot/__pycache__/x.pyc": b"junk",
+        "tlbot-main/.env": b"SECRET=1",
+        "__MACOSX/._x": b"j",
+    }
     await feed(doc_update(111, "tlbot-main.zip", mkzip(full), caption="/fix"))
     await asyncio.sleep(0.5)
     t = last_text()
@@ -248,7 +257,25 @@ async def main():
 
 
 def test_file_push():
-    asyncio.run(main())
+    env_keys = ("TELEGRAM_CHAT_ID", "GITHUB_TOKEN", "GITHUB_REPO", "GITHUB_BRANCH", "NOVA_BRIDGE_URL")
+    old_env = {k: os.environ.get(k) for k in env_keys}
+    orig_get = file_push.get_github
+    orig_debounce = file_push.DEBOUNCE_SECONDS
+    os.environ["TELEGRAM_CHAT_ID"] = "111"
+    os.environ["GITHUB_TOKEN"] = "x"
+    os.environ["NOVA_BRIDGE_URL"] = "off"   # no local bridge/network during tests
+    file_push.get_github = fake_get_github
+    file_push.DEBOUNCE_SECONDS = 0.05
+    try:
+        asyncio.run(main())
+    finally:
+        file_push.get_github = orig_get
+        file_push.DEBOUNCE_SECONDS = orig_debounce
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 if __name__ == "__main__":

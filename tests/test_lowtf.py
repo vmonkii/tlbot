@@ -171,3 +171,4 @@ def test_allout_holds_ltf_trades_for_tested_bar_limits():
     assert allout.PROVEN_HOLD_HOURS[300] == pytest.approx(8.0)
     assert allout.PROVEN_HOLD_HOURS[60] == pytest.approx(24 / 60.0)
     assert allout.PROVEN_HOLD_HOURS[14400] == pytest.approx(336.0)
+    assert allout.PROVEN_HOLD_HOURS[900] == pytest.approx(24.0)

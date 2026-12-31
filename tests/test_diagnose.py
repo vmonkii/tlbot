@@ -2,7 +2,6 @@
 import asyncio, base64, os, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-os.environ["TELEGRAM_CHAT_ID"] = "111"
 from bot import diagnose, file_push
 
 V1 = {"bot/utils.py": b"def calc_size(x):\n    return x * 2\n", "bot/engine.py": b"from bot.utils import calc_size\n\ndef run():\n    return calc_size(3)\n",

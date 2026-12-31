@@ -15,6 +15,10 @@ def _clear_provider_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     for name in ("OLLAMA_MODEL", "OLLAMA_MODELS", "OLLAMA_API_KEY", "LOCAL_LLM_URL", "LOCAL_LLM_MODEL"):
         monkeypatch.delenv(name, raising=False)
+    # Nova bridge has a built-in localhost default; turn it off explicitly so
+    # "no provider" tests really test the direct provider chain.
+    monkeypatch.setenv("NOVA_BRIDGE_URL", "off")
+    monkeypatch.delenv("NOVA_AI_KEY", raising=False)
     llm._DEAD.clear()
     llm._COOLDOWNS.clear()
 

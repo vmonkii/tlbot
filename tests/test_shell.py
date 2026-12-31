@@ -3,8 +3,6 @@ import asyncio, io, os, shutil, sys, zipfile
 from pathlib import Path
 from unittest.mock import MagicMock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-os.environ.update(TELEGRAM_CHAT_ID="111", GITHUB_TOKEN="ghp_SECRET123", SHELL_WORKDIR="/tmp/ws_test", STORAGE_PATH="/tmp/ws_test_store")
-os.environ.pop("ENABLE_SHELL", None)
 import telegram
 from telegram import Update
 from bot import file_push, shell
@@ -20,7 +18,6 @@ class FG:
         return b.getvalue()
     def commit_files(self, files, msg, modes=None, deletes=None):
         FG.commits.append((files, msg, deletes)); return "https://github.com/x/commit/abc"
-file_push.get_github = lambda: FG()
 SENT = []
 async def send(self, chat_id, text, *a, **k):
     SENT.append((text, k.get("reply_markup"))); return telegram.Message(message_id=len(SENT), date=None, chat=telegram.Chat(111, "private"))
@@ -94,5 +91,21 @@ async def main():
     SENT.clear(); await feed(msg(111, "/sh ls")); check("re-syncs after push", "Syncing" in txt())
     print(f"{ok} checks passed")
 
-def test_shell(): asyncio.run(main())
+def test_shell():
+    keys = ("TELEGRAM_CHAT_ID", "GITHUB_TOKEN", "SHELL_WORKDIR", "STORAGE_PATH", "ENABLE_SHELL")
+    old_env = {k: os.environ.get(k) for k in keys}
+    old_get = file_push.get_github
+    os.environ.update(TELEGRAM_CHAT_ID="111", GITHUB_TOKEN="ghp_SECRET123",
+                      SHELL_WORKDIR="/tmp/ws_test", STORAGE_PATH="/tmp/ws_test_store")
+    os.environ.pop("ENABLE_SHELL", None)
+    file_push.get_github = lambda: FG()
+    try:
+        asyncio.run(main())
+    finally:
+        file_push.get_github = old_get
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 if __name__ == "__main__": test_shell()
