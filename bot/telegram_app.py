@@ -957,6 +957,7 @@ COMMAND_MENU: tuple[tuple[str, str], ...] = (
     ("changes", "List recent bot changes"),
     ("revert", "Revert a recent change"),
     ("undo", "Revert a recent change (alias)"),
+    ("resetchanges", "Revert all bot changes back to before"),
     ("web", "Open the web Mainframe link"),
     ("showconfig", "Show full configuration"),
     ("clearcreds", "Remove saved broker login"),
@@ -1439,6 +1440,7 @@ class TelegramTradingBot:
         self._app.add_handler(CommandHandler("changes", self._cmd_changes))
         self._app.add_handler(CommandHandler("revert", self._cmd_revert))
         self._app.add_handler(CommandHandler("undo", self._cmd_revert))
+        self._app.add_handler(CommandHandler("resetchanges", self._cmd_reset_changes))
         self._app.add_handler(CallbackQueryHandler(self._on_ronin_fix_callback, pattern=r"^ronin_fix:"), group=-1)
         self._app.add_handler(CallbackQueryHandler(self._on_permission_callback, pattern=r"^perm:"), group=-1)
         self._app.add_handler(CallbackQueryHandler(self._on_change_callback, pattern=r"^change:undo:"), group=-1)
@@ -2288,7 +2290,8 @@ class TelegramTradingBot:
             lines.append(f"#{c['id']} [{status}] {c['title']}\n  {str(c.get('summary') or '')[:260]}")
             if not c.get("reverted"):
                 active.append(c)
-        lines.append("\nRevert: /revert <number> or /revert for the newest active change.")
+        lines.append("\nRevert: /revert <number> or /revert for the newest active change."
+                     "\nRevert all: /resetchanges")
         kb = None
         if active:
             kb = InlineKeyboardMarkup([
@@ -2331,6 +2334,42 @@ class TelegramTradingBot:
         if restart_error:
             text += f"\n⚠️ Trading did not start again: {str(restart_error)[:200]}"
         await update.message.reply_text(text[:4000])
+
+    async def _cmd_reset_changes(self, update, context) -> None:
+        if not (file_push.is_authorized(update) or self._access_allowed(update)):
+            await update.message.reply_text("🚫 Not authorized.")
+            return
+        uid = update.effective_user.id
+        brain = Brain.for_store(self._store)
+        try:
+            res, restart_error = await self._manager.apply_settings_change(
+                uid, lambda: brain.reset_changes(uid, store=self._store))
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).exception("Reset changes failed")
+            await update.message.reply_text("⚠️ Could not reset changes: " + str(exc)[:200])
+            return
+        if not isinstance(res, dict) or not res.get("ok"):
+            err = res.get("error") if isinstance(res, dict) else "No active changes to reset."
+            await update.message.reply_text("⚠️ " + str(err)[:300])
+            return
+        reverted = res.get("reverted") or []
+        failed = res.get("failed") or []
+        lines = [f"↩️ Reset {len(reverted)} change{'s' if len(reverted) != 1 else ''}. "
+                 "The bot is back to how it was before them."]
+        for item in reverted[:15]:
+            lines.append(f"#{item['id']} {item['title']}")
+        if len(reverted) > 15:
+            lines.append(f"... and {len(reverted) - 15} more")
+        if failed:
+            lines.append("")
+            lines.append(f"⚠️ {len(failed)} change{'s' if len(failed) != 1 else ''} could not be reverted:")
+            for item in failed[:5]:
+                lines.append(f"#{item['id']} {item['title']}: {str(item.get('error') or '')[:120]}")
+        if any(item.get("kind") == "youpick_update" for item in reverted):
+            lines.append("If trading was stopped, send /run to start it.")
+        if restart_error:
+            lines.append(f"⚠️ Trading did not start again: {str(restart_error)[:200]}")
+        await update.message.reply_text("\n".join(lines)[:4000])
 
     async def _on_change_callback(self, update, context) -> None:
         q = update.callback_query
@@ -4488,6 +4527,7 @@ class TelegramTradingBot:
             "Say <i>you got permission</i> to turn it ON, or <i>ask me first</i> / <i>permission off</i> to turn it OFF.\n"
             "<code>/changes</code> - list recent bot changes: disabled setups and rule changes, with reasons.\n"
             "<code>/revert [number]</code> - undo a change (or /revert for the newest active one). Each change note also has a Revert button.\n"
+            "<code>/resetchanges</code> - revert all active changes at once and go back to how it was before them.\n"
             "<code>/pnl [today|week|month|all]</code> - broker P&amp;L (also <code>/week</code> <code>/month</code> <code>/all</code>)\n\n"
             "💡 <b>Tips</b>\n"
             "• TradeLocker says 'instrument not found'? Run <code>/listsymbols btc</code>, "

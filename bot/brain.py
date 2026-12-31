@@ -948,6 +948,10 @@ class Brain:
                 summary = f"Daily plan restored to the version before change #{change_id}."
             elif kind == "youpick_update":
                 old_allout = json.loads(json.dumps(before.get("allout") or {}))
+                if old_allout:
+                    # Keep the restored settings as they were before the change;
+                    # the one-time defaults upgrade must not overwrite them.
+                    old_allout["defaults_version"] = ALLOUT_DEFAULTS_VERSION
                 old_yp = json.loads(json.dumps(before.get("youpick") or {}))
                 old_yp["last_day"] = today
                 old_yp["last_report"] = f"Reverted change #{change_id}. Previous You pick settings are back."
@@ -981,6 +985,42 @@ class Brain:
         if not active:
             return {"ok": False, "error": "No active changes to revert."}
         return self.revert_change(user_id, int(active[0]["id"]), store)
+
+    def reset_changes(self, user_id: int, store: Any = None) -> dict[str, Any]:
+        """Revert every active change, newest first, back to how it was before them."""
+        with self._conn() as c:
+            rows = c.execute(
+                "SELECT * FROM changes WHERE user_id=? AND reverted=0 ORDER BY id DESC",
+                (int(user_id),),
+            ).fetchall()
+        active = [self._change_parse(r) for r in rows]
+        if not active:
+            return {"ok": False, "error": "No active changes to reset."}
+        reverted: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        for ch in active:
+            cid = int(ch["id"])
+            try:
+                res = self.revert_change(user_id, cid, store)
+            except Exception as exc:  # noqa: BLE001 - one change must not stop the reset
+                res = {"ok": False, "error": str(exc)}
+            if res.get("ok"):
+                reverted.append({"id": cid, "kind": str(ch.get("kind") or ""),
+                                 "title": str(ch.get("title") or ""),
+                                 "summary": str(res.get("summary") or "")})
+            else:
+                failed.append({"id": cid, "title": str(ch.get("title") or ""),
+                               "error": str(res.get("error") or "Could not revert.")})
+        try:
+            self.log_decision(
+                user_id, "changes_reset",
+                f"Reset {len(reverted)} changes back to before ({len(failed)} could not be reverted)",
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        return {"ok": bool(reverted), "reverted": reverted, "failed": failed,
+                "count": len(reverted),
+                "error": "" if reverted else "No change could be reverted."}
 
     # ----- trades ----------------------------------------------------------
     def record_trade(self, **t: Any) -> int:

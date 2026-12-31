@@ -328,3 +328,145 @@ def test_changes_and_revert_commands(tmp_path, monkeypatch):
     assert "REVERTED" in replies[-1][0]
     asyncio.run(bot._cmd_revert(update, SimpleNamespace(args=[])))
     assert "No active changes" in replies[-1][0]
+
+
+def test_resetchanges_command_reverts_all_changes_at_once(tmp_path, monkeypatch):
+    from bot import file_push
+    from bot.brain import Brain
+    from bot.telegram_app import TelegramTradingBot
+
+    store = _Store(tmp_path)
+    brain = Brain.for_store(store)
+    bot = object.__new__(TelegramTradingBot)
+    bot._store = store
+    bot._manager = _FakeManager()
+    replies = []
+
+    async def reply_text(text, **kwargs):
+        replies.append((text, kwargs))
+
+    update = SimpleNamespace(
+        message=SimpleNamespace(reply_text=reply_text),
+        effective_user=SimpleNamespace(id=7), effective_chat=SimpleNamespace(id=7),
+    )
+    monkeypatch.setattr(file_push, "is_authorized", lambda upd: True)
+
+    # Nothing to reset yet.
+    asyncio.run(bot._cmd_reset_changes(update, SimpleNamespace(args=[])))
+    assert "No active changes" in replies[-1][0]
+
+    # A setup block from a failed live backtest.
+    aid = brain.request_approval(
+        7, "disable_validation", "BTCUSD|orb|300", "Live backtest failed for orb on BTCUSD.",
+        payload={"symbol": "BTCUSD", "mode": "orb", "tf": 300,
+                 "block_reason": "live backtest: orb on BTCUSD failed"},
+    )
+    brain.resolve_approval(7, aid, True)
+    assert brain.settings(7)["val_blocks"]
+
+    # A daily-plan change.
+    before_daily = copy.deepcopy(brain.settings(7)["daily"])
+    brain.record_change(7, "daily_plan", "Daily plan changed", "SKIP orb",
+                        before={"daily": before_daily},
+                        after={"daily": {"plan": {"w": {"orb": 0}}}})
+    changed = copy.deepcopy(before_daily)
+    changed["plan"] = {"w": {"orb": 0}}
+    brain.update_settings(7, {"daily": changed})
+    assert brain.settings(7)["daily"]["plan"] == {"w": {"orb": 0}}
+
+    # Another user's active change must stay untouched.
+    aid8 = brain.request_approval(
+        8, "disable_validation", "X|y|300", "Live backtest failed.",
+        payload={"symbol": "X", "mode": "y", "tf": 300, "block_reason": "failed"},
+    )
+    brain.resolve_approval(8, aid8, True)
+
+    assert len([c for c in brain.changes(7) if not c["reverted"]]) == 2
+    asyncio.run(bot._cmd_reset_changes(update, SimpleNamespace(args=[])))
+    text = replies[-1][0]
+    assert "Reset 2 changes" in text and "back to how it was before" in text
+    assert "Disabled setup after live backtest" in text
+    assert brain.settings(7)["val_blocks"] == {}
+    assert brain.settings(7)["daily"]["plan"] == before_daily["plan"]
+    assert all(c["reverted"] for c in brain.changes(7))
+    assert brain.settings(8)["val_blocks"]
+    assert len([c for c in brain.changes(8) if not c["reverted"]]) == 1
+
+    # A second reset is a clear no-op.
+    asyncio.run(bot._cmd_reset_changes(update, SimpleNamespace(args=[])))
+    assert "No active changes" in replies[-1][0]
+
+
+@pytest.mark.parametrize("version", [0, 1, 3, 4, 99])
+def test_resetchanges_works_for_every_saved_settings_version(tmp_path, monkeypatch, version):
+    import json
+    import sqlite3
+
+    from bot import file_push
+    from bot.brain import ALLOUT_DEFAULTS_VERSION, Brain
+    from bot.telegram_app import TelegramTradingBot
+
+    store = _Store(tmp_path)
+    brain = Brain.for_store(store)
+    raw = {"allout": {"defaults_version": version, "symbols": ["OLD"], "timeframes": [900],
+                      "slots": 2, "setups": ["old_mode"], "legacy_modes": True}}
+    if version == 0:
+        raw = {"allout": {"symbols": [], "timeframes": [5, 15, 30, 60], "slots": 1}}
+    with sqlite3.connect(tmp_path / "brain.db") as c:
+        c.execute("INSERT INTO settings(user_id, json) VALUES(?, ?)", (7, json.dumps(raw)))
+    brain._cache.clear()
+    before = copy.deepcopy(brain.settings(7)["allout"])
+    # Older saved versions move to the current defaults once; a newer saved
+    # version is left exactly as it is.
+    expected_version = ALLOUT_DEFAULTS_VERSION if version < ALLOUT_DEFAULTS_VERSION else version
+    assert before["defaults_version"] == expected_version
+
+    aid = brain.request_approval(
+        7, "disable_validation", "BTCUSD|orb|300", "Live backtest failed for orb on BTCUSD.",
+        payload={"symbol": "BTCUSD", "mode": "orb", "tf": 300,
+                 "block_reason": "live backtest: orb on BTCUSD failed"},
+    )
+    brain.resolve_approval(7, aid, True)
+    assert brain.settings(7)["val_blocks"]
+
+    bot = object.__new__(TelegramTradingBot)
+    bot._store = store
+    bot._manager = _FakeManager()
+    replies = []
+
+    async def reply_text(text, **kwargs):
+        replies.append((text, kwargs))
+
+    update = SimpleNamespace(
+        message=SimpleNamespace(reply_text=reply_text),
+        effective_user=SimpleNamespace(id=7), effective_chat=SimpleNamespace(id=7),
+    )
+    monkeypatch.setattr(file_push, "is_authorized", lambda upd: True)
+    asyncio.run(bot._cmd_reset_changes(update, SimpleNamespace(args=[])))
+    assert "Reset 1 change" in replies[-1][0]
+    restored = brain.settings(7)
+    assert restored["val_blocks"] == {}
+    assert restored["allout"]["defaults_version"] == expected_version
+    # Resetting a recorded change never rewrites the saved basket by itself.
+    for field in ("symbols", "timeframes", "slots", "setups"):
+        assert restored["allout"][field] == before[field]
+    assert all(c["reverted"] for c in brain.changes(7))
+
+
+def test_youpick_revert_keeps_old_saved_settings_snapshot(tmp_path):
+    from bot.brain import ALLOUT_DEFAULTS_VERSION, Brain
+
+    brain = Brain(tmp_path / "brain.db")
+    old_ao = {"defaults_version": 3, "symbols": ["SPX500", "BTCUSD"],
+              "timeframes": [300, 900, 3600, 86400], "slots": 4, "setups": ["old_mode"],
+              "style": "all", "scope": "all", "on": True}
+    brain.record_change(7, "youpick_update", "You pick update", "new plan",
+                        before={"allout": old_ao, "youpick": {}},
+                        after={"allout": {}, "youpick": {}})
+    ch = brain.changes(7)[0]
+    res = brain.revert_change(7, ch["id"])
+    assert res["ok"]
+    ao = brain.settings(7)["allout"]
+    assert ao["setups"] == ["old_mode"] and ao["slots"] == 4
+    assert ao["timeframes"] == [300, 900, 3600, 86400]
+    assert ao["defaults_version"] == ALLOUT_DEFAULTS_VERSION
