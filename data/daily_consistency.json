@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-31 02:57 UTC",
+ "generated_at": "2026-12-31T19:36:56Z",
  "method": "validated PA order-block rule on cached old bars; spread-only cost; stop before target; trades grouped by UTC exit day",
  "source_note": "Old cached bars (not live results). Short 15m/5m history; no guarantee.",
  "sets": {
@@ -11065,7 +11065,8 @@
     ]
    },
    "deployed": false,
-   "live_bot_changed": false
+   "live_bot_changed": false,
+   "code_status": "merged to origin/main in e03f695 on 2026-12-31; Render deploy blocked by billing suspension"
   },
   "active_ids_current": [
    "ATM_NAS100_all",
@@ -11077,6 +11078,158 @@
    "CHART_RSI2_15m_08_10",
    "CHART_RSI2_15m_09_11",
    "CHART_RSI2_15m_22_24"
-  ]
+  ],
+  "overhaul_2026_12_31": {
+   "generated_at": "2026-12-31T19:36:56Z",
+   "what": "Bot overhaul: trades ONLY the 9 active rules (6 universal chart rules + 3 ATM rules), tuned portfolio settings, fixed-bracket execution, learning guard; old scan modes and pollers disabled.",
+   "active_ids": [
+    "ATM_NAS100_all",
+    "ATM_SPX500_am",
+    "ATM_XAUUSD_am",
+    "CHART_RSI2_5m_22_24",
+    "CHART_EMA_PB_5m_22_24",
+    "CHART_EMA_PB_5m_00_02",
+    "CHART_RSI2_15m_08_10",
+    "CHART_RSI2_15m_09_11",
+    "CHART_RSI2_15m_22_24"
+   ],
+   "markets": [
+    "NAS100",
+    "SPX500",
+    "US30",
+    "XAUUSD",
+    "EURUSD",
+    "GBPUSD",
+    "USDJPY"
+   ],
+   "code": {
+    "new": [
+     "bot/chart_rules.py",
+     "tests/test_chart_rules.py"
+    ],
+    "changed": [
+     "bot/allout.py",
+     "bot/brain.py",
+     "bot/charts.py",
+     "bot/mainframe.py",
+     "bot/models.py",
+     "bot/profit_gate.py",
+     "webui/mainframe.html",
+     "tests/test_allout.py"
+    ],
+    "commit": "e03f695",
+    "branch": "main (origin/main)",
+    "summary": [
+     "Scanner modes default to empty; market-study additions are ignored while legacy_modes is False.",
+     "Old lowtf / pa_zones / poi_limit / proven pollers are off; the chart loop polls only bot.chart_rules.",
+     "Entries: one position per market, no opposite-side trade in the same asset class, paused rules skipped, min stop 8x cost, rule target/min-RR check, fixed stop/target, no trailing, no partial.",
+     "Exits: stop/target, break-even at +0.5R only for xauusd_am, time exit (chart 4h/12h/18h, ATM next NY midnight).",
+     "Profit gate accepts only the 45 validated (market, setup, tf) pairs for chart/atm labels.",
+     "Mainframe app: /mf/api/state now returns active_rules + active_plan; Strategy Deck shows the Active Rules table."
+    ]
+   },
+   "settings": {
+    "risk_mode": "pct",
+    "risk_value": 0.5,
+    "min_risk_percent": 0.25,
+    "max_risk_percent": 1.5,
+    "daily_loss_mode": "off",
+    "max_daily_loss": 0.0,
+    "daily_target_mode": "off",
+    "max_trades_per_day": 0,
+    "portfolio_version": 1,
+    "allout": {
+     "symbols": 7,
+     "timeframes": [
+      60,
+      300,
+      900
+     ],
+     "slots": 7,
+     "setups": [],
+     "legacy_modes": false,
+     "defaults_version": 4
+    },
+    "source": "live_state/atm_yh_out/daily_plan.json (0.5% risk: max DD 17.7%, worst day -4.96%, 163/143 green/red days, 306 days)"
+   },
+   "learning_guard": {
+    "live_log": "last 40 closed rule trades in R (broker net / risk money)",
+    "pause_live": "last 15 live trades sum <= -4R",
+    "pause_replay": "fresh replay last 20 trades sum <= -4R (needs 10+ trades)",
+    "resume": "fresh replay last 20 sum > 0 and expectancy > 0",
+    "recheck": "every 30 minutes in a background thread",
+    "state_file": "<STORAGE_PATH dir>/chart_rules_state.json, <STORAGE_PATH dir>/chart_rules_seen.json"
+   },
+   "parity_vs_lab": {
+    "note": "bot/chart_rules.py vs the tested lab code on full-year 2026 cash bars, same spread cost per market; compared every trade by entry time, R and exit reason.",
+    "chart_5m_15m": {
+     "CHART_RSI2_5m_22_24": {
+      "n": 431,
+      "total_r": 46.722,
+      "mismatches": 0
+     },
+     "CHART_EMA_PB_5m_22_24": {
+      "n": 466,
+      "total_r": 53.803,
+      "mismatches": 0
+     },
+     "CHART_EMA_PB_5m_00_02": {
+      "n": 546,
+      "total_r": 114.117,
+      "mismatches": 0
+     },
+     "CHART_RSI2_15m_08_10": {
+      "n": 230,
+      "total_r": 104.673,
+      "mismatches": 0
+     },
+     "CHART_RSI2_15m_09_11": {
+      "n": 235,
+      "total_r": 83.959,
+      "mismatches": 0
+     },
+     "CHART_RSI2_15m_22_24": {
+      "n": 207,
+      "total_r": 57.036,
+      "mismatches": 0
+     }
+    },
+    "atm": {
+     "ATM_NAS100_all": {
+      "n": 156,
+      "total_r": 15.446,
+      "mismatches": 0
+     },
+     "ATM_SPX500_am": {
+      "n": 119,
+      "total_r": 24.378,
+      "mismatches": 0
+     },
+     "ATM_XAUUSD_am": {
+      "n": 103,
+      "total_r": 13.642,
+      "mismatches": 0
+     }
+    }
+   },
+   "checks": {
+    "full_pytest": "669 passed, 2 failed in 162.9s; both failures are the pre-existing tests/test_advisor.py TestDailyJournal tests (also failed at baseline 660 passed / 2 failed before this change)",
+    "focused": "tests/test_chart_rules.py + test_profit_gate.py + test_allout.py + test_code_of_honor_modes.py + test_chart_allout.py: 77 passed after fixes; final focused run test_chart_rules + learning_loop + discovery + proven + lowtf + pa_zones + poi_limit: 61 passed",
+    "local_app_test_client": "/mf/health 200 ok; /mf 200 with active-rules table and renderActiveRules; login ok; /mf/api/state 200 with 9 active_rules, active_plan risk 0.5, migrated config risk pct 0.5 / daily off / max_trades_per_day 0; node --check on page JS exit 0",
+    "not_checked": [
+     "live Telegram polling (no token/network here)",
+     "visual browser render of the new card",
+     "real broker entry/exit fills"
+    ]
+   },
+   "deploy": {
+    "github_pushed": true,
+    "commit": "e03f695",
+    "render_service": "tlbot1 / srv-dcce7849v7es73ch37qg",
+    "render_deployed": false,
+    "render_last_live_deploy": "dep-dco82m38570s7397kfb0 (commit f9e3fdea16, 2026-12-27)",
+    "blocked_reason": "Render service is suspended by billing (suspended: suspended, suspenders: ['billing']). POST /resume returned 202 once then 400 'only services suspended by a user can be resumed'; POST /deploys returned 400 'cannot deploy suspended service'. Needs the Render workspace billing fixed in the dashboard, then resume the service and deploy commit e03f695."
+   }
+  }
  }
 }
