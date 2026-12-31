@@ -46,6 +46,9 @@ BACKUP_FILES: tuple[str, ...] = (
     "learned_strategies.json",
     "shadow_ledger.json",
     "trade_reflections.json",
+    # Active-rule learning guard state (must survive GitHub Actions handoffs).
+    "chart_rules_state.json",
+    "chart_rules_seen.json",
 )
 
 # Freebuff's saved login lives in a nested folder, so it is archived as ONE encrypted doc.
