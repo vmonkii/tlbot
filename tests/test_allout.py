@@ -22,7 +22,7 @@ def test_allout_rapid_style_runs_tested_timeframes_and_seeds_them(monkeypatch):
     from bot.brain import Brain
 
     config = UserConfig()
-    settings = {'exec': 'paper', 'style': 'rapid', 'scope': 'all'}
+    settings = {'exec': 'paper', 'style': 'rapid', 'scope': 'all', 'legacy_modes': True}
     plan = resolve_execution(config, settings)
     scanner = AllOutScanner(1, config, Brain("/tmp/test_allout_rapid.db"), settings, plan=plan)
     assert scanner.modes == ('false_sweep_reversal', 'ifvg_inversion', 'iob_inversion',
@@ -47,33 +47,38 @@ def test_brain_allout_defaults_and_old_settings_upgrade(tmp_path):
     brain = Brain(tmp_path / "brain.db")
     ao = brain.settings(1)["allout"]
     assert ao["on"] is True
-    assert ao["slots"] == DEFAULT_ALLOUT_SLOTS == 10
-    assert ao["symbols"] == DEFAULT_ALLOUT_SYMBOLS
+    assert ao["slots"] == DEFAULT_ALLOUT_SLOTS == 7
+    assert ao["symbols"] == DEFAULT_ALLOUT_SYMBOLS == [
+        "NAS100", "SPX500", "US30", "XAUUSD", "EURUSD", "GBPUSD", "USDJPY"]
     assert ao["timeframes"] == DEFAULT_ALLOUT_TIMEFRAMES == [60, 300, 900]
-    assert ao["defaults_version"] == ALLOUT_DEFAULTS_VERSION
+    assert ao["legacy_modes"] is False and ao["setups"] == []
+    assert ao["defaults_version"] == ALLOUT_DEFAULTS_VERSION == 4
 
-    # Old stored defaults get the new basket/timeframes/slots once.
+    # Old stored defaults move once to the active plan (7 markets, 7 slots).
     old_default = {"allout": {"on": False, "symbols": [], "timeframes": [5, 15, 30, 60],
-                              "slots": 1, "style": "all", "setups": [], "scope": "all"}}
+                              "slots": 1, "style": "all", "setups": [], "scope": "all",
+                              "defaults_version": 3}}
     with brain._conn() as c:
         c.execute("INSERT OR REPLACE INTO settings(user_id, json) VALUES(?, ?)",
                   (2, json.dumps(old_default)))
     got = brain.settings(2)["allout"]
     assert got["symbols"] == DEFAULT_ALLOUT_SYMBOLS
     assert got["timeframes"] == DEFAULT_ALLOUT_TIMEFRAMES
-    assert got["slots"] == 10
-    assert got["on"] is False          # explicit off is kept
+    assert got["slots"] == 7
+    assert got["on"] is True
+    assert got["legacy_modes"] is False
 
-    # A custom old setup keeps its own choices (one setup, one market, 1 slot).
+    # A custom old setup is also moved once to the active plan.
     old_custom = {"allout": {"on": True, "symbols": [], "timeframes": [5, 15, 30, 60],
                              "slots": 1, "style": "rapid", "setups": ["ifvg_inversion"],
-                             "scope": "market"}}
+                             "scope": "market", "defaults_version": 3}}
     with brain._conn() as c:
         c.execute("INSERT OR REPLACE INTO settings(user_id, json) VALUES(?, ?)",
                   (3, json.dumps(old_custom)))
     kept = brain.settings(3)["allout"]
-    assert kept["style"] == "rapid" and kept["setups"] == ["ifvg_inversion"]
-    assert kept["scope"] == "market" and kept["slots"] == 1
+    assert kept["setups"] == [] and kept["style"] == "all"
+    assert kept["scope"] == "all" and kept["slots"] == 7
+    assert kept["legacy_modes"] is False
 
 
 def test_default_allout_routes_symbols_per_broker(tmp_path):
@@ -83,20 +88,20 @@ def test_default_allout_routes_symbols_per_broker(tmp_path):
     tl = AllOutScanner(1, UserConfig(broker="tradelocker"), Brain(tmp_path / "tl.db"),
                        {**defaults, "exec": "paper"})
     assert list(tl.markets) == [
-        "SPX500", "US100", "US30", "BTCUSD", "ETHUSD", "SOLUSD",
-        "EURUSD", "GBPUSD", "USDJPY", "XAUUSD",
+        "US100", "SPX500", "US30", "XAUUSD", "EURUSD", "GBPUSD", "USDJPY",
     ]
-    from bot.desk_strategies import MODE_TIMEFRAMES
-    assert tl.max_open == 10
-    assert tl.tfs == sorted({MODE_TIMEFRAMES.get(m, 300) for m in tl.modes})
+    assert tl.max_open == 7
+    assert tl.modes == ()            # active plan: only the 9 chart/atm rules trade
+    assert tl.tfs == [60, 300, 900]
     assert tl.resolve_market("NAS100.PRO") == "US100"
     assert tl.resolve_market("MES1") == "SPX500"
     assert tl.resolve_market("GOLD") == "XAUUSD"
 
     tv = AllOutScanner(1, UserConfig(broker="tradovate"), Brain(tmp_path / "tv.db"),
                        {**defaults, "exec": "paper"})
+    # Tradovate has no JPY future in the catalog, so USDJPY is not listed there.
     assert list(tv.markets) == [
-        "MESM6", "MNQM6", "MYMM6", "MBTM6", "METM6", "M6EM6", "M6BM6", "MGCM6",
+        "MNQM6", "MESM6", "MYMM6", "MGCM6", "M6EM6", "M6BM6",
     ]
     assert tv.resolve_market("SPX500") == "MESM6"
     assert tv.resolve_market("NAS100.PRO") == "MNQM6"
@@ -105,8 +110,9 @@ def test_default_allout_routes_symbols_per_broker(tmp_path):
 
     paper = AllOutScanner(1, UserConfig(broker="crypto_paper"), Brain(tmp_path / "cp.db"),
                           {**defaults, "exec": "paper"})
-    assert list(paper.markets) == ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
-    assert len(DEFAULT_ALLOUT_SYMBOLS) == 10
+    assert {"BTCUSDT", "ETHUSDT", "SOLUSDT"} <= set(paper.markets)
+    assert paper.modes == ()         # no crypto rules in the active plan
+    assert len(DEFAULT_ALLOUT_SYMBOLS) == 7
 
 
 def test_custom_allout_timeframes_keep_each_setup_on_its_tested_bar_size(tmp_path):
@@ -115,7 +121,7 @@ def test_custom_allout_timeframes_keep_each_setup_on_its_tested_bar_size(tmp_pat
 
     cfg = UserConfig(broker="tradelocker")
     sc = AllOutScanner(1, cfg, Brain(tmp_path / "custom.db"),
-                       {"exec": "paper", "scope": "all", "style": "all",
+                       {"exec": "paper", "scope": "all", "style": "all", "legacy_modes": True,
                         "timeframes": [1, 5, 30, 60, 300, 900, 3600],
                         "symbols": ["ETHUSDT"]})
     assert sc.custom_tfs is True
@@ -145,7 +151,7 @@ def test_custom_allout_timeframes_keep_each_setup_on_its_tested_bar_size(tmp_pat
 
     # The default list keeps each setup on its tested bar size.
     plain = AllOutScanner(1, cfg, Brain(tmp_path / "plain.db"),
-                          {"exec": "paper", "scope": "all", "style": "all",
+                          {"exec": "paper", "scope": "all", "style": "all", "legacy_modes": True,
                            "symbols": ["ETHUSDT"]})
     assert plain.custom_tfs is False
     assert plain.tfs == sorted({MODE_TIMEFRAMES.get(m, 300) for m in plain.modes})
@@ -157,7 +163,7 @@ def test_custom_allout_timeframes_keep_each_setup_on_its_tested_bar_size(tmp_pat
     # An explicit /allout tf with the default values still counts as custom,
     # but still runs every setup only on its tested bar size.
     forced = AllOutScanner(1, cfg, Brain(tmp_path / "forced.db"),
-                           {"exec": "paper", "scope": "all", "style": "all",
+                           {"exec": "paper", "scope": "all", "style": "all", "legacy_modes": True,
                             "timeframes": [60, 300, 900], "timeframes_custom": True,
                             "symbols": ["ETHUSDT"]})
     assert forced.custom_tfs is True and forced.tfs == [60, 300, 900]
@@ -394,8 +400,8 @@ def test_allout_min_pf_drops_unknown_and_below_threshold_setups(tmp_path):
 
     cfg = UserConfig(broker="tradelocker")
     sc = AllOutScanner(1, cfg, Brain(tmp_path / "pf.db"),
-                       {"exec": "paper", "scope": "all", "style": "all", "min_pf": 1.2,
-                        "symbols": ["ETHUSDT"]})
+                       {"exec": "paper", "scope": "all", "style": "all", "legacy_modes": True,
+                        "min_pf": 1.2, "symbols": ["ETHUSDT"]})
     assert "ronin_range_choch" not in sc.modes       # no known PF -> dropped by the filter
     assert "orb_retest_5m" not in sc.modes           # PF 0.959 < 1.2
     assert "donchian20_trail" in sc.modes            # PF 2.14

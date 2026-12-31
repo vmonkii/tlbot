@@ -1,0 +1,263 @@
+"""Tests for the active rule plan (bot.chart_rules) and its wiring (2026-12-31)."""
+import collections
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from bot import chart_rules as CR
+from bot import profit_gate
+
+NY = ZoneInfo("America/New_York")
+
+
+# ------------------------------------------------------------------ helpers ---
+def _chart_bars(end_ny: datetime, n: int = 260, step: int = 300):
+    """5m bars ending at end_ny (open time of the last bar).
+
+    The market rises slowly, then the last bar drops hard (RSI(2) < 10) while
+    price is still above EMA50, so the RSI2 long rule fires on the last bar.
+    """
+    t0 = end_ny - timedelta(seconds=step * (n - 1))
+    bars, px = [], 100.0
+    for i in range(n):
+        t = t0 + timedelta(seconds=step * i)
+        o = px
+        if i == n - 1:
+            c = px - 0.5
+        elif i == n - 2:
+            c = px - 0.05
+        else:
+            c = px + 0.05
+        bars.append({"t": int(t.timestamp() * 1000), "o": o, "h": max(o, c) + 0.02,
+                     "l": min(o, c) - 0.02, "c": c})
+        px = c
+    return bars
+
+
+class _Sc:
+    def __init__(self):
+        self.running = True
+        self.positions = {}
+        self.chart_queue = collections.deque()
+        self.calls = []
+
+    def request_chart_entry(self, market, side, risk, rr, label="", tf=0, *, ref_price=None,
+                            stop_level=None, zone_bounds=None, target_level=None):
+        self.calls.append({"market": market, "side": side, "risk": risk, "rr": rr,
+                           "label": label, "tf": tf, "ref_price": ref_price,
+                           "stop_level": stop_level, "target_level": target_level})
+        return ""
+
+
+class _Mgr:
+    def __init__(self, sc):
+        self.sc = sc
+
+    def allout_scanner(self, uid):
+        return self.sc
+
+
+class _Bot:
+    def __init__(self, sc):
+        self._manager = _Mgr(sc)
+
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
+    CR.reset_memory()
+    yield
+    CR.reset_memory()
+
+
+# ------------------------------------------------------------- active plan ---
+def test_nine_active_rules_and_gate_pairs():
+    assert len(CR.RULES) == 9 and len(CR.active_ids()) == 9
+    assert {r["prefix"] for r in CR.RULES} == {"chart", "atm"}
+    chart = [r for r in CR.RULES if r["prefix"] == "chart"]
+    atm = [r for r in CR.RULES if r["prefix"] == "atm"]
+    assert len(chart) == 6 and len(atm) == 3
+    # 6 chart rules run on all 7 markets; 3 ATM rules run on one market each.
+    assert len(CR.CHART_PAIRS) == 6 * 7 and len(CR.ATM_PAIRS) == 3
+    assert len(CR.PAIRS) == 45
+    assert CR.MARKETS == ("NAS100", "SPX500", "US30", "XAUUSD", "EURUSD", "GBPUSD", "USDJPY")
+    for m in CR.MARKETS:
+        for r in chart:
+            label = CR.label_for(r, m)
+            assert profit_gate.chart_strategy_reason(m, label, r["tf"]) == ""
+            assert CR.rule_for_label(label)["id"] == r["id"]
+        # same setup on a wrong timeframe is blocked
+        assert profit_gate.chart_strategy_reason(m, f"chart {m} rsi2_5m_22_24 15m", 900) != ""
+    assert profit_gate.chart_strategy_reason("US100", "chart US100 rsi2_5m_22_24 5m", 300) == ""
+    assert profit_gate.chart_strategy_reason("BTCUSD", "chart BTCUSD rsi2_5m_22_24 5m", 300) != ""
+    for r in atm:
+        label = CR.label_for(r, r["market"])
+        assert profit_gate.chart_strategy_reason(r["market"], label, 60) == ""
+    # an ATM rule on the wrong market is blocked
+    assert profit_gate.chart_strategy_reason("NAS100", "atm NAS100 xauusd_am 1m", 60) != ""
+    assert profit_gate.chart_strategy_reason("NAS100", "chart NAS100 made_up_setup 5m", 300) != ""
+
+
+def test_exit_times_and_break_even_match_the_rules():
+    t0 = datetime(2026, 12, 29, 12, 0, tzinfo=NY).timestamp()
+    assert CR.exit_ts("chart NAS100 rsi2_5m_22_24 5m", t0) == pytest.approx(t0 + 4 * 3600)
+    assert CR.exit_ts("chart EURUSD ema_pb_5m_00_02 5m", t0) == pytest.approx(t0 + 4 * 3600)
+    assert CR.exit_ts("chart XAUUSD rsi2_15m_08_10 15m", t0) == pytest.approx(t0 + 18 * 3600)
+    assert CR.exit_ts("chart XAUUSD rsi2_15m_09_11 15m", t0) == pytest.approx(t0 + 18 * 3600)
+    assert CR.exit_ts("chart XAUUSD rsi2_15m_22_24 15m", t0) == pytest.approx(t0 + 12 * 3600)
+    nxt = datetime(2026, 12, 30, 0, 0, tzinfo=NY).timestamp()
+    assert CR.exit_ts("atm SPX500 spx500_am 1m", t0) == pytest.approx(nxt)
+    assert CR.exit_ts("manual setup", t0) == 0.0
+    assert CR.be_for_label("atm XAUUSD xauusd_am 1m") == 0.5
+    assert CR.be_for_label("atm NAS100 nas100_all 1m") == 0.0
+    assert CR.be_for_label("chart NAS100 rsi2_5m_22_24 5m") == 0.0
+
+
+def test_chart_signal_fires_on_last_completed_bar_in_window():
+    end = datetime(2026, 12, 29, 21, 55, tzinfo=NY)   # closes at 22:00 NY
+    bars = _chart_bars(end)
+    now = end.timestamp() + 300 + 1.0
+    r = CR.RULE_BY_ID["CHART_RSI2_5m_22_24"]
+    sig = CR.evaluate_chart(r, "NAS100", bars, now=now)
+    assert sig is not None
+    assert sig["side"] == 1 and sig["label"] == "chart NAS100 rsi2_5m_22_24 5m"
+    assert sig["tf"] == 300 and sig["rr"] == 5.0
+    assert sig["bar_t"] == int(end.timestamp() * 1000)
+    assert sig["close"] == pytest.approx(bars[-1]["c"])
+    assert sig["risk"] > 0 and sig["stop_level"] is None and sig["target_level"] is None
+    # too late for a fresh entry (bar closed more than 20 seconds ago)
+    assert CR.evaluate_chart(r, "NAS100", bars, now=now + 60) is None
+    # a rule whose entry window is not open at 22:00 NY does not fire
+    r2 = CR.RULE_BY_ID["CHART_EMA_PB_5m_00_02"]
+    assert CR.evaluate_chart(r2, "NAS100", bars, now=now) is None
+
+
+def test_atm_levels_range_target_and_risk_target():
+    # NAS100: range target, stop at sweep extreme - 0.05 ATR, min 0.5R reward
+    r = CR.RULE_BY_ID["ATM_NAS100_all"]
+    st = {"side": 1, "ext": 100.0, "swing": 99.0, "atr": 2.0, "atm_high": 106.0, "atm_low": 98.0}
+    stop, risk, tgt, min_rr = CR._atm_levels(r, st, 101.0)
+    assert stop == pytest.approx(99.9) and risk == pytest.approx(1.1)
+    assert tgt == pytest.approx(106.0) and min_rr == 0.5
+    assert CR._atm_levels(r, st, 105.6) is None      # reward 0.4R < 0.5R minimum
+    # SPX500: 2R target, stop at the swing + 0.05 ATR
+    r = CR.RULE_BY_ID["ATM_SPX500_am"]
+    st = {"side": -1, "ext": 104.0, "swing": 105.0, "atr": 2.0, "atm_high": 106.0, "atm_low": 98.0}
+    stop, risk, tgt, _ = CR._atm_levels(r, st, 103.0)
+    assert stop == pytest.approx(105.1) and risk == pytest.approx(2.1)
+    assert tgt == pytest.approx(103.0 - 2.0 * 2.1)
+    # XAUUSD: 1.5R target, stop at the sweep extreme - 0.10 ATR
+    r = CR.RULE_BY_ID["ATM_XAUUSD_am"]
+    st = {"side": 1, "ext": 2000.0, "swing": 1999.0, "atr": 5.0, "atm_high": 2010.0, "atm_low": 1990.0}
+    stop, risk, tgt, _ = CR._atm_levels(r, st, 2001.0)
+    assert stop == pytest.approx(1999.5) and risk == pytest.approx(1.5)
+    assert tgt == pytest.approx(2001.0 + 1.5 * 1.5)
+
+
+# ----------------------------------------------------------- poll / guard ---
+def test_poll_queues_active_chart_rule_once_per_bar():
+    end = datetime(2026, 12, 29, 21, 55, tzinfo=NY)
+    bars = _chart_bars(end)
+    now = end.timestamp() + 300 + 1.0
+    sc = _Sc()
+    bot = _Bot(sc)
+    fetch = lambda market, interval, limit: bars
+    queued = CR.poll(bot, 1, fetch=fetch, now=now)
+    assert len(queued) == 7                      # one signal per market, never two rules on one market
+    labels = {c["label"] for c in sc.calls}
+    assert "chart NAS100 rsi2_5m_22_24 5m" in labels
+    for c in sc.calls:
+        assert c["tf"] == 300 and c["rr"] == 5.0
+        assert c["stop_level"] is None and c["target_level"] is None
+        assert c["side"] == 1 and c["ref_price"] > 0 and c["risk"] > 0
+    # second poll on the same bar does nothing
+    assert CR.poll(bot, 1, fetch=fetch, now=now) == []
+    assert len(sc.calls) == 7
+
+
+def test_live_guard_pauses_rule_and_fresh_replay_resumes_it(monkeypatch):
+    label = "chart NAS100 rsi2_5m_22_24 5m"
+    for _ in range(14):
+        CR.note_trade(1, label, symbol="US100", net=-50.0, risk_money=100.0, mode="demo", now=1000.0)
+    assert CR.paused_reason(1, label) == ""          # 14 trades: guard needs 15
+    CR.note_trade(1, label, symbol="US100", net=-50.0, risk_money=100.0, mode="demo", now=1001.0)
+    why = CR.paused_reason(1, label)
+    assert "CHART_RSI2_5m_22_24 is paused" in why and "15" in why
+    # unknown labels are ignored
+    CR.note_trade(1, "manual setup", symbol="US100", net=-500.0, risk_money=100.0)
+    # paused rule is skipped by the poll (no queue call) and marked in the report
+    end = datetime(2026, 12, 29, 21, 55, tzinfo=NY)
+    bars = _chart_bars(end)
+    now = end.timestamp() + 300 + 1.0
+    sc = _Sc()
+    CR._SEEN = {}
+    CR._CHECKED.clear()
+    paused_q = CR.poll(_Bot(sc), 1, fetch=lambda m, i, l: bars, now=now)
+    assert paused_q == [] and sc.calls == []
+    rows = {r["id"]: r for r in CR.rule_report(1)}
+    assert rows["CHART_RSI2_5m_22_24"]["paused"] is True
+    assert rows["CHART_EMA_PB_5m_22_24"]["paused"] is False
+    # fresh replay turns positive -> rule comes back, live log starts fresh
+    rule = CR.RULE_BY_ID["CHART_RSI2_5m_22_24"]
+    rs = CR._rule_state(1, "CHART_RSI2_5m_22_24")
+    rs["replay"] = {f"NAS100|{i}": 0.5 for i in range(12)}
+    CR._apply_replay_guard(1, rule, rs, now + 5)
+    assert rs["paused"] is False and rs["live"] == []
+    assert CR.paused_reason(1, label) == ""
+
+
+def test_replay_guard_pauses_on_weak_fresh_replay():
+    rule = CR.RULE_BY_ID["ATM_XAUUSD_am"]
+    rs = CR._rule_state(1, "ATM_XAUUSD_am")
+    rs["replay"] = {f"XAUUSD|{i}": (-0.5 if i < 12 else 0.2) for i in range(12)}
+    CR._apply_replay_guard(1, rule, rs, 5000.0)
+    assert rs["paused"] is True and rs.get("paused_by") == "replay"
+    assert "fresh replay" in rs["pause_reason"]
+    assert CR.paused_reason(1, "atm XAUUSD xauusd_am 1m").startswith("ATM_XAUUSD_am is paused")
+
+
+# ------------------------------------------------------ settings migration ---
+def test_strategy_settings_move_once_to_active_plan_and_keep_later_edits():
+    from bot.models import PORTFOLIO_PLAN_VERSION, StrategySettings
+
+    old = {"risk_mode": "usd", "risk_value": 2.0, "min_risk_percent": 1.0,
+           "max_risk_percent": 5.0, "max_daily_loss": 300.0, "daily_loss_mode": "usd",
+           "daily_loss_value": 150.0, "daily_target_mode": "pct", "daily_target_value": 2.0,
+           "max_trades_per_day": 3, "loss_streak_pause": 2}
+    st = StrategySettings.from_dict(old)
+    assert st.portfolio_version == PORTFOLIO_PLAN_VERSION == CR.PORTFOLIO["plan_version"]
+    assert st.risk_mode == "pct" and st.risk_value == 0.5
+    assert st.min_risk_percent == 0.25 and st.max_risk_percent == 1.5
+    assert st.max_daily_loss == 0.0 and st.daily_loss_mode == "off"
+    assert st.daily_target_mode == "off" and st.daily_target_value == 0.0
+    assert st.max_trades_per_day == 0 and st.loss_streak_pause == 0
+    # a saved config carries the version, so a user change after the migration stays
+    st.risk_value = 0.75
+    again = StrategySettings.from_dict(st.to_dict())
+    assert again.risk_value == 0.75 and again.portfolio_version == PORTFOLIO_PLAN_VERSION
+    limits = {"mode": "off", "value": 0.0, "max_daily_loss": 0.0}
+    assert limits["max_daily_loss"] == st.max_daily_loss
+
+
+def test_allout_scanner_offers_no_old_modes_without_legacy_flag(tmp_path):
+    from bot.allout import AllOutScanner
+    from bot.brain import Brain
+    from bot.models import UserConfig
+
+    cfg = UserConfig(broker="tradelocker")
+    sc = AllOutScanner(1, cfg, Brain(tmp_path / "a.db"),
+                       {"exec": "paper", "scope": "all", "style": "all"})
+    assert sc.modes == () and sc.flip_enabled is False
+    # The market study cannot add an old setup back while the active plan runs.
+    from bot import discovery
+    orig = discovery.refresh_registries
+    discovery.refresh_registries = lambda: (["some_new_setup"], [])
+    try:
+        sc._refresh_learned_modes()
+    finally:
+        discovery.refresh_registries = orig
+    assert sc.modes == ()
+    old = AllOutScanner(1, cfg, Brain(tmp_path / "b.db"),
+                        {"exec": "paper", "scope": "all", "style": "rapid", "legacy_modes": True})
+    assert old.modes and old.modes != ()

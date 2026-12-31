@@ -334,31 +334,43 @@ def auto_enter(name: str, s: dict) -> str:
     return "Chart studies are for study only. Only validated profitable strategies can trade."
 
 
+_REVAL = {"t": 0.0, "thread": None}
+
+
+def _revalidate_bg(bot, uid) -> None:
+    """Refresh the learning guard on the latest bars (never blocks the scan)."""
+    try:
+        from bot import chart_rules
+        out = chart_rules.maybe_revalidate(uid)
+        if out and (out.get("paused") or out.get("resumed")):
+            log.info("chart rules review: paused=%s resumed=%s", out.get("paused"), out.get("resumed"))
+    except Exception as exc:  # noqa: BLE001 - a review must not stop the bot
+        log.warning("chart rules review failed (%s)", type(exc).__name__)
+
+
 def _lowtf_loop() -> None:
-    """Scan validated 5m/1m and 15m price-action setups near each bar close."""
+    """Active plan: scan ONLY the nine validated chart/ATM rules (bot.chart_rules).
+
+    The old lowtf / pa_zones / poi_limit / proven pollers stay off. Every rule
+    is re-checked on fresh bars every 30 minutes in a background thread.
+    """
     while True:
-        time.sleep(5)
+        time.sleep(2)
         try:
             if not engine_running():
                 continue
-            from bot import lowtf
-            lowtf.poll(_state["bot"], _uid())
-        except Exception as exc:  # noqa: BLE001 - a low-TF scan must not stop the bot
-            log.warning("lowtf scan failed (%s)", type(exc).__name__)
-        try:
-            if not engine_running():
-                continue
-            from bot import pa_zones
-            pa_zones.poll(_state["bot"], _uid())
-        except Exception as exc:  # noqa: BLE001 - a PA scan must not stop the bot
-            log.warning("pa zone scan failed (%s)", type(exc).__name__)
-        try:
-            if not engine_running():
-                continue
-            from bot import poi_limit
-            poi_limit.poll(_state["bot"], _uid())
-        except Exception as exc:  # noqa: BLE001 - a POI scan must not stop the bot
-            log.warning("poi limit scan failed (%s)", type(exc).__name__)
+            from bot import chart_rules
+            bot, uid = _state["bot"], _uid()
+            chart_rules.poll(bot, uid)
+            t = _REVAL.get("thread")
+            if time.time() - _REVAL["t"] >= chart_rules.REVALIDATE_SECONDS and (t is None or not t.is_alive()):
+                _REVAL["t"] = time.time()
+                t = threading.Thread(target=_revalidate_bg, args=(bot, uid),
+                                     name="chart-rules-review", daemon=True)
+                _REVAL["thread"] = t
+                t.start()
+        except Exception as exc:  # noqa: BLE001 - a rule scan must not stop the bot
+            log.warning("chart rules scan failed (%s)", type(exc).__name__)
 
 
 def _loop() -> None:
@@ -375,11 +387,6 @@ def _loop() -> None:
                               files={"photo": ("setup.png", png, "image/png")}, timeout=30).raise_for_status()
         except Exception as exc:  # noqa: BLE001 - never log the URL, it holds the token
             log.warning("chart alert failed (%s)", type(exc).__name__)
-        try:
-            from bot import proven
-            proven.poll(_state["bot"], _uid())
-        except Exception as exc:  # noqa: BLE001 - a proven scan must not stop alerts
-            log.warning("proven scan failed (%s)", type(exc).__name__)
 
 
 def register(app, bot) -> None:

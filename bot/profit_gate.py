@@ -43,6 +43,7 @@ PROFITABLE: dict[str, dict[str, tuple[int, ...]]] = {
 _MARKET_ALIASES = {
     "US100": "NAS100", "USTEC": "NAS100", "NDX100": "NAS100",
     "DJ30": "US30", "WS30": "US30", "DOW30": "US30",
+    "US500": "SPX500", "SP500": "SPX500",
     "BTCUSDT": "BTCUSD", "BTC/USD": "BTCUSD", "XBTUSD": "BTCUSD",
     "ETHUSDT": "ETHUSD", "ETH/USD": "ETHUSD",
 }
@@ -65,12 +66,16 @@ def allowed(symbol: str, mode: str, tf: int) -> bool:
     return int(tf or 0) in tfs
 
 
-STRATEGY_PREFIXES = ("proven ", "ltf ", "pa ", "poi ")
+STRATEGY_PREFIXES = ("proven ", "ltf ", "pa ", "poi ", "chart ", "atm ")
 
 
 def _strategy_pairs(prefix: str) -> list[tuple[str, str, int]]:
     """(market, setup, tf seconds) from each validated strategy module."""
     try:
+        if prefix in ("chart ", "atm "):
+            from bot import chart_rules as mod
+            pairs = mod.CHART_PAIRS if prefix == "chart " else mod.ATM_PAIRS
+            return [(m, s, int(t)) for m, s, t in pairs]
         if prefix == "proven ":
             from bot import proven as mod
             return [(m, s, int(mod.TF_SECONDS[t])) for m, s, t, _rr in mod.PAIRS]

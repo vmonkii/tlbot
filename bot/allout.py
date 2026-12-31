@@ -325,6 +325,8 @@ class PaperTrade:
     flip_from_side: int = 0       # original signal side when this trade is an opposite-side flip
     used_close_ids: list[int] = field(default_factory=list)  # broker close rows already booked
     context: dict[str, Any] = field(default_factory=dict)  # strategy + market + edge snapshot
+    be_at_r: float = 0.0          # active rules: move stop to entry at this R (0 = off)
+    be_done: bool = False
 
 
 def flip_levels(price: float, side: int, signal: StrategySignal, tick: float,
@@ -479,6 +481,10 @@ class AllOutScanner:
         if self.scope not in SCOPES:
             raise ValueError('Invalid paper scan scope.')
         self.markets = _markets(config, self.broker, self.scope, list(settings.get('symbols') or []))
+        if not self.markets and self.broker in {'crypto_paper', 'vest'}:
+            # The active plan has no crypto rules; keep crypto-only brokers on
+            # their catalog so the scanner can still start and manage trades.
+            self.markets = _markets(config, self.broker, 'all', [])
         if not self.markets:
             raise ValueError('No symbols for this broker. Choose a supported instrument or /allout symbols …')
         self.style = str(settings.get('style', 'all')).lower()
@@ -495,8 +501,14 @@ class AllOutScanner:
             LEGACY_MODE_ALIASES.get(m, m) for m in (settings.get('setups') or [])
             if LEGACY_MODE_ALIASES.get(m, m) in SUPPORTED_STRATEGY_MODES))
         self._picks = bool(picks)
+        # Overhaul 2026-12-31: the old scan modes are legacy. By default AllOut
+        # trades ONLY the nine validated rules in bot.chart_rules (they arrive
+        # through the chart queue). legacy_modes=True restores the old basket.
+        self.legacy_modes = bool(settings.get('legacy_modes', False))
         if picks:                   # the user chose setups: scan exactly those, on whichever markets are selected
             self.modes = picks
+        elif not self.legacy_modes:
+            self.modes = ()
         elif self.scope in {'all', 'strategies'}:
             if self.style == 'rapid':
                 self.modes = RAPID_MODES
@@ -1175,7 +1187,10 @@ class AllOutScanner:
             if removed:
                 drop = set(removed)
                 self.modes = tuple(m for m in self.modes if m not in drop)
-            if added and not self._picks and self.scope in {'all', 'strategies'} and self.style in ('all', 'classic'):
+            # Active plan (legacy_modes=False): the market study can never add
+            # an old setup back into the scan list. Only the 9 rules trade.
+            if (self.legacy_modes and added and not self._picks
+                    and self.scope in {'all', 'strategies'} and self.style in ('all', 'classic')):
                 for m in added:
                     if m not in self.modes:
                         self.modes = self.modes + (m,)
@@ -2076,6 +2091,12 @@ class AllOutScanner:
         except Exception:
             self.last_error = 'Trade could not be saved; new entries paused.'
             self._stop.set()
+        try:      # learning guard: log the trade in R for its active rule
+            from bot import chart_rules
+            chart_rules.note_trade(self.uid, p.setup_label, symbol=p.symbol, net=net,
+                                   risk_money=p.risk_money, mode=self.plan.mode, now=now)
+        except Exception:  # noqa: BLE001 - learning must never block booking
+            pass
         try:      # win/loss card with the PnL on an anime picture (never blocks trading)
             from bot.result_cards import spawn_result_card
             lesson = ''
@@ -2534,6 +2555,13 @@ class AllOutScanner:
                 await self._close_partial(p, exit_px, now)
             if p.scale_in_at_r > 0 and not p.scale_in_done and self._r_multiple(p, exit_px) >= p.scale_in_at_r:
                 await self._scale_in(p, exit_px, now)
+            # Active rules: move the stop to entry once the trade reaches +be_at_r.
+            if p.be_at_r > 0 and not p.be_done and self._r_multiple(p, exit_px) >= p.be_at_r:
+                be_stop = p.entry
+                if (p.side > 0 and be_stop > p.stop) or (p.side < 0 and be_stop < p.stop):
+                    p.stop = be_stop
+                    p.be_done = True
+                    p.note = (f'{p.note} | stop moved to entry at +{p.be_at_r:g}R').strip(' |')
             stop_hit = p.side * (exit_px - p.stop) <= 0
             target_hit = p.target is not None and p.side * (exit_px - p.target) >= 0
             eod_hit = False
@@ -2549,6 +2577,13 @@ class AllOutScanner:
             elif label0.startswith(('proven ', 'ltf ', 'pa ')):
                 limit_h = PROVEN_HOLD_HOURS.get(int(p.tf or 0), 0.0)
                 hold_hit = limit_h > 0 and (now - p.opened_at) >= limit_h * 3600.0
+            elif label0.startswith(('chart ', 'atm ')):
+                try:
+                    from bot import chart_rules
+                    exit_at = chart_rules.exit_ts(label0, p.opened_at)
+                except Exception:  # noqa: BLE001
+                    exit_at = 0.0
+                hold_hit = exit_at > 0 and now >= exit_at
             if stop_hit or target_hit or eod_hit or hold_hit:
                 reason = ('target' if target_hit else ('stop' if stop_hit
                           else ('time_exit' if hold_hit else 'eod_flat')))
@@ -3475,7 +3510,8 @@ class AllOutScanner:
     def request_chart_entry(self, name: str, side: int, risk: float, rr: float = 2.0, label: str = '',
                             tf: int = 0, *, ref_price: float | None = None,
                             stop_level: float | None = None,
-                            zone_bounds: tuple[float, float] | None = None) -> str:
+                            zone_bounds: tuple[float, float] | None = None,
+                            target_level: float | None = None) -> str:
         """Queue a chart setup for the scanner. Returns why not, or '' if queued. Thread-safe."""
         if not self.running or self._stop.is_set():
             return 'AllOut is not scanning right now.'
@@ -3494,7 +3530,8 @@ class AllOutScanner:
                                  time.time(), self._normalize_chart_tf(tf),
                                  None if ref_price is None else float(ref_price),
                                  None if stop_level is None else float(stop_level),
-                                 zone_bounds))
+                                 zone_bounds,
+                                 None if target_level is None else float(target_level)))
         return ''
 
     def _say(self, text: str) -> None:
@@ -3544,8 +3581,15 @@ class AllOutScanner:
             ref_price = item[7] if len(item) > 7 else None
             stop_level = item[8] if len(item) > 8 else None
             zone_bounds = item[9] if len(item) > 9 else None
+            target_level = item[10] if len(item) > 10 else None
+            restart = (symbol, side, risk, rr, label, queued, tf,
+                       ref_price, stop_level, zone_bounds, target_level)
             max_age = 180
-            if str(label or '').startswith('ltf '):
+            if str(label or '').startswith('chart '):
+                max_age = 20 if tf <= 60 else (45 if tf <= 300 else 60)
+            elif str(label or '').startswith('atm '):
+                max_age = 20
+            elif str(label or '').startswith('ltf '):
                 max_age = 20 if tf <= 60 else (30 if tf <= 300 else 60)
             elif str(label or '').startswith('pa '):
                 max_age = 120
@@ -3554,8 +3598,7 @@ class AllOutScanner:
             if time.time() - queued > max_age:
                 continue                      # stale: the bar it fired on is long gone
             if self._rate_limited():
-                self.chart_queue.appendleft((symbol, side, risk, rr, label, queued, tf,
-                                             ref_price, stop_level, zone_bounds))
+                self.chart_queue.appendleft(restart)
                 return                        # retry the chart setup after the pause
             word = 'LONG' if side > 0 else 'SHORT'
             # The market list can rename a ticker while the setup waits in the queue
@@ -3572,19 +3615,17 @@ class AllOutScanner:
             try:
                 why = await self._take_chart(client, symbol, side, risk, rr, label, tf,
                                              ref_price=ref_price, stop_level=stop_level,
-                                             zone_bounds=zone_bounds)
+                                             zone_bounds=zone_bounds, target_level=target_level)
             except Exception as exc:
                 if self._is_rate_limit(exc):
                     self._note_rate_limit()
-                    self.chart_queue.appendleft((symbol, side, risk, rr, label, queued, tf,
-                                                 ref_price, stop_level, zone_bounds))
+                    self.chart_queue.appendleft(restart)
                     return
                 why = f'failed ({self._why(exc)})'
             if self._rate_limited() and why:
                 # Do not spam Telegram for a broker throttle: keep the setup
                 # queued and let the automatic retry take it after the pause.
-                self.chart_queue.appendleft((symbol, side, risk, rr, label, queued, tf,
-                                             ref_price, stop_level, zone_bounds))
+                self.chart_queue.appendleft(restart)
                 return
             if why:
                 low = why.lower()
@@ -3612,7 +3653,8 @@ class AllOutScanner:
     async def _take_chart(self, client: Any, symbol: str, side: int, risk: float, rr: float, label: str,
                           tf: int = 900, *, ref_price: float | None = None,
                           stop_level: float | None = None,
-                          zone_bounds: tuple[float, float] | None = None) -> str:
+                          zone_bounds: tuple[float, float] | None = None,
+                          target_level: float | None = None) -> str:
         from bot.engine import _symbol_meta, _points_to_price_distance as _p2d
         from bot.margin import resolve_daily_limit, resolve_daily_target
         now = time.time()
@@ -3625,14 +3667,42 @@ class AllOutScanner:
             gate_why = ''
         if gate_why:
             return gate_why
-        proven_trade = str(label or '').startswith(('proven ', 'ltf ', 'pa ', 'poi '))
-        is_pa = str(label or '').startswith(('pa ', 'poi '))
+        lab0 = str(label or '')
+        chart_like = lab0.startswith(('chart ', 'atm '))
+        proven_trade = lab0.startswith(('proven ', 'ltf ', 'pa ', 'poi ', 'chart ', 'atm '))
+        is_pa = lab0.startswith(('pa ', 'poi '))
+        if chart_like:
+            # Learning guard: a rule paused by the live/replay guard takes no trades.
+            try:
+                from bot import chart_rules
+                guard_why = chart_rules.paused_reason(self.uid, lab0)
+            except Exception:  # noqa: BLE001
+                guard_why = ''
+            if guard_why:
+                return guard_why
         if symbol not in self.markets:
             return 'that market is no longer on the AllOut list.'
         if symbol in self.positions:
             return 'already in a trade on it.'
         if len(self.positions) >= self.max_open:
             return f'all {self.max_open} slot(s) are in use.'
+        if chart_like:
+            # Portfolio rule: never hold opposite sides in the same asset class.
+            try:
+                from bot import chart_rules
+                cls = chart_rules.asset_class(symbol)
+            except Exception:  # noqa: BLE001
+                cls = ''
+            if cls:
+                for other, op in list(self.positions.items()):
+                    if other == symbol:
+                        continue
+                    try:
+                        ocls = chart_rules.asset_class(other)
+                    except Exception:  # noqa: BLE001
+                        ocls = ''
+                    if ocls == cls and getattr(op, 'side', 0) != side:
+                        return f'{symbol}: opposite-side trade already open in {cls}; no hedge.'
         if self._rate_limited(now):
             return self._rl_note or self._rate_limit_text(RATE_LIMIT_MIN_BACKOFF)
         closed_until = self._closed_until.get(symbol, 0.0)
@@ -3725,11 +3795,32 @@ class AllOutScanner:
         rnd_stop, rnd_tgt = (math.floor, math.ceil) if side > 0 else (math.ceil, math.floor)
         raw_stop = fixed_stop if fixed_stop is not None else (price - side * risk)
         stop = rnd_stop(raw_stop / tick) * tick
+        # Active rules may carry an exact target level (ATM range target).
+        tgt_level = None
+        if chart_like and target_level is not None:
+            try:
+                tl = float(target_level)
+                if math.isfinite(tl) and tl > 0:
+                    tgt_level = tl
+            except (TypeError, ValueError):
+                tgt_level = None
         # Keep the alert's own R:R: a stop-hunt setup can pay under 1R, and a
         # runner can aim far. Only the fees still have to be covered (checked below).
-        target = rnd_tgt((price + side * abs(price - stop) * max(0.05, rr)) / tick) * tick
+        if tgt_level is not None:
+            target = rnd_tgt(tgt_level / tick) * tick
+        else:
+            target = rnd_tgt((price + side * abs(price - stop) * max(0.05, rr)) / tick) * tick
         if stop <= 0 or target <= 0 or abs(price - stop) < tick * 0.5:
             return 'stop distance is smaller than one tick.'
+        if tgt_level is not None:
+            try:
+                from bot import chart_rules
+                min_rr = chart_rules.min_rr_for_label(lab0) if chart_like else 0.0
+            except Exception:  # noqa: BLE001
+                min_rr = 0.0
+            reward = side * (target - price)
+            if reward <= 0 or reward + 1e-12 < max(0.0, min_rr) * abs(price - stop):
+                return 'target is too close (below the rule minimum R:R); no order sent.'
         try:
             from bot import discovery
             _slip = discovery.slippage_plan(self.uid, symbol, self.plan.mode, now=now,
@@ -3786,6 +3877,8 @@ class AllOutScanner:
                 pass
         if spread > cost:
             cost = spread
+        if chart_like and abs(price - stop) < 8.0 * max(cost, spread, 0.0):
+            return f'stop is too tight for {symbol} costs; no order sent.'
         if abs(target - price) + 1e-12 <= cost:
             return 'target is too close to cover the round-trip cost; no order sent.'
         market_ctx = self._market_ctx(None, symbol, price, spread=spread)
@@ -3865,11 +3958,18 @@ class AllOutScanner:
             setup_label=label, market=market_ctx, risk_mult=mult, risk_why=rank_why,
             planned_rr=planned_rr, note=note_txt, source='chart', now=now, plan=plan,
             entry=price, stop=stop, target=target, qty=qty, risk_pct=risk_pct)
+        be_at = 0.0
+        if chart_like:
+            try:
+                from bot import chart_rules
+                be_at = chart_rules.be_for_label(lab0)
+            except Exception:  # noqa: BLE001
+                be_at = 0.0
         trade = PaperTrade(symbol, 'chart_setup', bar_tf, side, price, stop, target, qty, cost * value * qty, value,
                            qty * per_unit_risk, risk_pct, mult, now, 0.0, note_txt, False,
                            trail=trail, flip=False, best=price, activate=act, lock=lock,
                            initial_stop=stop, base_qty=qty, setup_label=label,
-                           flip_from_side=flip_from_side, context=ctx)
+                           flip_from_side=flip_from_side, context=ctx, be_at_r=be_at)
         async with self._entry_lock:
             if symbol in self.positions or len(self.positions) >= self.max_open:
                 return 'a slot was taken first.'

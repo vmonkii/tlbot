@@ -88,6 +88,11 @@ class TradovateCredentials:
         )
 
 
+# Overhaul 2026-12-31: one-time settings migration for the active rule plan
+# (best balance of growth and drawdown on the 9-rule cash portfolio).
+PORTFOLIO_PLAN_VERSION = 1
+
+
 @dataclass
 class StrategySettings:
     symbol: str = "MESM6"
@@ -100,8 +105,8 @@ class StrategySettings:
     supertrend_multiplier: float = 1.5
     supertrend_use_wilder: bool = True
     timeframe_seconds: int = MODE_TIMEFRAMES.get(BEST_PF_MODE, 300)  # tested best-PF bar size
-    min_risk_percent: float = 1.0
-    max_risk_percent: float = 5.0
+    min_risk_percent: float = 0.25
+    max_risk_percent: float = 1.5
     max_position_size_multiplier: float = 5.0
     account_balance_refresh_seconds: float = 15.0
     cooldown_seconds: int = 1
@@ -109,7 +114,7 @@ class StrategySettings:
     max_trades_per_day: int = 0                # 0 = no daily cap (Code of Honor presets use 2)
     loss_streak_pause: int = 0                 # consecutive losses that pause new entries (0 = off)
     loss_streak_pause_minutes: int = 0         # pause length in minutes (0 = rest of the trading day, 15:00 MST)
-    max_daily_loss: float = 300.0
+    max_daily_loss: float = 0.0
     # Default exits: the setup's own structural stop, no fixed target, and a
     # trailing stop 0.8R behind price once the trade is +1R. /settargets and
     # /settrailing still override each leg for a user who wants something else.
@@ -165,12 +170,13 @@ class StrategySettings:
     # Margin-aware sizing: risk is taken off AVAILABLE margin and qty is capped to fit it.
     margin_per_contract_override: float = 0.0   # 0 = broker value, else built-in table
     margin_buffer: float = 0.95                 # use at most this share of free margin
-    risk_mode: str = "auto"                     # /risk: auto | usd | pct (per trade)
-    risk_value: float = 0.0
-    daily_loss_mode: str = "legacy"             # /risk daily: auto | usd | pct | legacy
+    risk_mode: str = "pct"                      # /risk: auto | usd | pct (per trade)
+    risk_value: float = 0.5
+    daily_loss_mode: str = "off"                # /risk daily: auto | usd | pct | legacy | off
     daily_loss_value: float = 0.0
     daily_target_mode: str = "off"              # /risk target: off | usd | pct
     daily_target_value: float = 0.0
+    portfolio_version: int = PORTFOLIO_PLAN_VERSION
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -208,6 +214,20 @@ class StrategySettings:
             })
             if int(raw.get("timeframe_seconds", 3) or 3) in (2, 3, 5):
                 raw["timeframe_seconds"] = 300
+        # Overhaul 2026-12-31: settings chosen for the best equity curve of the
+        # nine active rules: 0.5% risk per trade, no daily loss cap, no daily
+        # profit lock and no trades-per-day cap. Applied once to old configs.
+        if int(raw.get("portfolio_version", 0) or 0) < PORTFOLIO_PLAN_VERSION:
+            if not isinstance(raw, dict):
+                raw = {}
+            raw = dict(raw)
+            raw.update({
+                "risk_mode": "pct", "risk_value": 0.5,
+                "min_risk_percent": 0.25, "max_risk_percent": 1.5,
+                "daily_loss_mode": "off", "daily_loss_value": 0.0, "max_daily_loss": 0.0,
+                "daily_target_mode": "off", "daily_target_value": 0.0,
+                "max_trades_per_day": 0, "loss_streak_pause": 0,
+            })
         return cls(
             symbol=str(raw.get("symbol", "MESM6")),
             quantity=float(raw.get("quantity", 1.0)),
@@ -222,8 +242,8 @@ class StrategySettings:
                 default=True,
             ),
             timeframe_seconds=int(raw.get("timeframe_seconds", MODE_TIMEFRAMES.get(BEST_PF_MODE, 300))),
-            min_risk_percent=float(raw.get("min_risk_percent", 1.0)),
-            max_risk_percent=float(raw.get("max_risk_percent", 5.0)),
+            min_risk_percent=float(raw.get("min_risk_percent", 0.25)),
+            max_risk_percent=float(raw.get("max_risk_percent", 1.5)),
             max_position_size_multiplier=float(
                 raw.get("max_position_size_multiplier", 5.0)
             ),
@@ -235,7 +255,7 @@ class StrategySettings:
             max_trades_per_day=int(raw.get("max_trades_per_day", 0)),
             loss_streak_pause=int(raw.get("loss_streak_pause", 0)),
             loss_streak_pause_minutes=int(raw.get("loss_streak_pause_minutes", 0)),
-            max_daily_loss=float(raw.get("max_daily_loss", 300.0)),
+            max_daily_loss=float(raw.get("max_daily_loss", 0.0)),
             stop_loss_points=float(raw.get("stop_loss_points", raw.get("stop_loss_percent", 0.0))),
             take_profit_points=float(raw.get("take_profit_points", raw.get("take_profit_percent", 0.0))),
             trailing_stop_points=float(raw.get("trailing_stop_points", raw.get("trailing_stop_percent", 0.0))),
@@ -277,12 +297,13 @@ class StrategySettings:
             flip_use_trend_filter=_to_bool(raw.get("flip_use_trend_filter", False), default=False),
             margin_per_contract_override=float(raw.get("margin_per_contract_override", 0.0)),
             margin_buffer=float(raw.get("margin_buffer", 0.95)),
-            risk_mode=str(raw.get("risk_mode", "auto")),
-            risk_value=float(raw.get("risk_value", 0.0)),
-            daily_loss_mode=str(raw.get("daily_loss_mode", "legacy")),
+            risk_mode=str(raw.get("risk_mode", "pct")),
+            risk_value=float(raw.get("risk_value", 0.5)),
+            daily_loss_mode=str(raw.get("daily_loss_mode", "off")),
             daily_loss_value=float(raw.get("daily_loss_value", 0.0)),
             daily_target_mode=str(raw.get("daily_target_mode", "off")),
             daily_target_value=float(raw.get("daily_target_value", 0.0)),
+            portfolio_version=PORTFOLIO_PLAN_VERSION,
         )
 
 

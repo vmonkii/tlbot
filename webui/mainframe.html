@@ -670,6 +670,11 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
         <div class="empty" style="margin-top:8px">Green = your current mode. Gold = Code of Honor.</div>
       </div>
     </div>
+    <div class="card" id="active-rules-card" style="margin-top:16px">
+      <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l4 4L19 6"/></svg>Active Rules — Only These Trade <span class="right" id="active-rules-note">9 validated setups</span></h3>
+      <div class="tbl-wrap"><table class="tbl" id="active-rules-table"><thead><tr><th>Rule</th><th>Market</th><th>TF</th><th>Time (ET)</th><th class="num">Stop</th><th class="num">Target</th><th class="num">Live n</th><th class="num">Live R</th><th class="num">Replay R</th><th>Status</th></tr></thead><tbody><tr><td colspan="10"><div class="skeleton" style="width:80%;height:12px"></div></td></tr></tbody></table></div>
+      <div class="empty" style="margin-top:8px" id="active-rules-foot">Paused rules come back by themselves when their fresh replay turns positive again.</div>
+    </div>
   </section>
 
   <!-- QUANT DESK -->
@@ -1630,6 +1635,41 @@ function renderStrategies(){
       }).join('');
     }
   }
+  renderActiveRules();
+}
+
+/* ---------- active rules (overhaul 2026-12-31) ---------- */
+function renderActiveRules(){
+  const body = $('#active-rules-table') && $('#active-rules-table').querySelector('tbody');
+  if (!body) return;
+  const rows = (S && Array.isArray(S.active_rules)) ? S.active_rules : [];
+  const plan = (S && S.active_plan) || {};
+  const note = $('#active-rules-note');
+  if (note) note.textContent = plan && plan.risk_pct ? ('risk ' + num(plan.risk_pct, 2).replace(/\.00$/, '') + '% per trade · only these ' + rows.length + ' can trade') : 'only these validated setups can trade';
+  if (!rows.length) {
+    body.innerHTML = '<tr><td colspan="10"><div class="empty">Active rule list is not loaded yet.</div></td></tr>';
+    return;
+  }
+  const pad = h => String(h).padStart(2, '0') + ':00';
+  body.innerHTML = rows.map(r => {
+    const live = r.live || {}, rep = r.replay || {};
+    const when = r.sessions && r.sessions.length ? ('NY ' + r.sessions.join(', ')) : (r.window && r.window.length ? (pad(r.window[0]) + '–' + pad(r.window[1])) : '—');
+    const stop = r.stop_atr ? (num(r.stop_atr, 1).replace(/\.0$/, '') + '× ATR') : '—';
+    const tgt = r.rr ? (num(r.rr, 1).replace(/\.0$/, '') + 'R') : '—';
+    const status = r.paused ? ('<span class="badge remove">PAUSED</span> ' + esc(r.pause_reason || '')) : '<span class="badge keep">ACTIVE</span>';
+    return '<tr>' +
+      '<td class="name">' + esc(r.id) + '</td>' +
+      '<td>' + esc(r.market === 'all' ? 'all 7' : String(r.market || '')) + '</td>' +
+      '<td>' + esc(r.timeframe || '') + '</td>' +
+      '<td>' + esc(when) + '</td>' +
+      '<td class="num">' + esc(stop) + '</td>' +
+      '<td class="num">' + esc(tgt) + '</td>' +
+      '<td class="num">' + num(live.n || 0, 0) + '</td>' +
+      '<td class="num ' + signCls(live.sum_r) + '">' + (live.n ? kicker(live.sum_r) + 'R' : '—') + '</td>' +
+      '<td class="num ' + signCls(rep.sum_r) + '">' + (rep.n ? kicker(rep.sum_r) + 'R (' + num(rep.n, 0) + ')' : '—') + '</td>' +
+      '<td>' + status + '</td>' +
+    '</tr>';
+  }).join('');
 }
 
 /* ---------- quant desk ---------- */

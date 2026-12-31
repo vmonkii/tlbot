@@ -1039,6 +1039,15 @@ def state() -> dict:
         out["strategy_mode"] = str(_user_cfg(uid).strategy.strategy_mode)
     except Exception:
         out["strategy_mode"] = ""
+    try:
+        # Active rules: the only setups that may trade, with live/replay stats
+        # and the learning guard state (read fresh from disk for the web view).
+        from bot import chart_rules
+        out["active_rules"] = chart_rules.rule_report(uid, fresh=True)
+        out["active_plan"] = dict(chart_rules.PORTFOLIO, ids=chart_rules.active_ids())
+    except Exception as exc:  # noqa: BLE001
+        out["active_rules"] = []
+        out["active_plan"] = {"available": False, "error": str(exc)[:120]}
     return out
 
 
