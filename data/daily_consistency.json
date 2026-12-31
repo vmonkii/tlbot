@@ -11080,7 +11080,7 @@
    "CHART_RSI2_15m_22_24"
   ],
   "overhaul_2026_12_31": {
-   "generated_at": "2026-12-31T19:36:56Z",
+   "generated_at": "2026-12-31 23:44 UTC",
    "what": "Bot overhaul: trades ONLY the 9 active rules (6 universal chart rules + 3 ATM rules), tuned portfolio settings, fixed-bracket execution, learning guard; old scan modes and pollers disabled.",
    "active_ids": [
     "ATM_NAS100_all",
@@ -11261,6 +11261,260 @@
      "evidence": "MongoDB bot_files shows chart_rules_state.json (3418 bytes) saved at 21:56:53 UTC and bot.db at 21:56:22 UTC by this run; bot step in_progress.",
      "note": "Render service tlbot1 is suspended for billing and is not used by the live bot."
     }
+   },
+   "ict_ote_lab": {
+    "generated_at": "2026-12-31 23:43 UTC",
+    "what": "ICT liquidity sweep + OTE retracement entries, 7 cash markets 2026",
+    "source": "phase4o4 Instagram reel DgfFKepyxZG (Dow Jones: liquidity sweep, confirmation, OTE entry, next liquidity target)",
+    "gates": [
+     "cash 1m 2026 (spread-only cost): pooled total > 0, train > 0, val > 0, test > 0",
+     "US30 (the reel market) total > 0 and at least 4 of 7 markets total > 0",
+     "futures Dec 1m (true CME, tick/fee/slippage): micro and std total > 0 and test > 0; stress total > 0 and test >= 0"
+    ],
+    "data": "Dukascopy 1m cash CFD proxy Jan-Dec 2026, 7 markets, spread-only cost; folds train to 2026-06-15, val to 2026-09-11, test after; futures checks only for cash passers (none reached them)",
+    "versions": {
+     "v1_ote62_range_am": {
+      "params": {
+       "sessions": "am",
+       "fib": 0.62,
+       "entry_mode": "ote",
+       "target": "range",
+       "rr": 2.0,
+       "mss": "latest",
+       "disp": 0.5,
+       "hold": "day",
+       "first": "session"
+      },
+      "pooled_n": 179,
+      "pooled_total_r": 16.994,
+      "pooled_pf": 1.118,
+      "train_r": 43.532,
+      "val_r": -13.253,
+      "test_r": -13.285,
+      "us30_total_r": -3.732,
+      "positive_markets": 3,
+      "pass_cash": false,
+      "pass_futures": null
+     },
+     "v2_ote705_range_am": {
+      "params": {
+       "sessions": "am",
+       "fib": 0.705,
+       "entry_mode": "ote",
+       "target": "range",
+       "rr": 2.0,
+       "mss": "latest",
+       "disp": 0.5,
+       "hold": "day",
+       "first": "session"
+      },
+      "pooled_n": 104,
+      "pooled_total_r": 13.676,
+      "pooled_pf": 1.156,
+      "train_r": 26.241,
+      "val_r": 2.047,
+      "test_r": -14.612,
+      "us30_total_r": 5.732,
+      "positive_markets": 3,
+      "pass_cash": false,
+      "pass_futures": null
+     },
+     "v3_ote79_range_am": {
+      "params": {
+       "sessions": "am",
+       "fib": 0.79,
+       "entry_mode": "ote",
+       "target": "range",
+       "rr": 2.0,
+       "mss": "latest",
+       "disp": 0.5,
+       "hold": "day",
+       "first": "session"
+      },
+      "pooled_n": 46,
+      "pooled_total_r": 10.166,
+      "pooled_pf": 1.253,
+      "train_r": 7.964,
+      "val_r": 9.428,
+      "test_r": -7.226,
+      "us30_total_r": -0.041,
+      "positive_markets": 1,
+      "pass_cash": false,
+      "pass_futures": null
+     },
+     "v4_ote62_rr2_am": {
+      "params": {
+       "sessions": "am",
+       "fib": 0.62,
+       "entry_mode": "ote",
+       "target": "rr",
+       "rr": 2.0,
+       "mss": "latest",
+       "disp": 0.5,
+       "hold": "day",
+       "first": "session"
+      },
+      "pooled_n": 179,
+      "pooled_total_r": -3.458,
+      "pooled_pf": 0.972,
+      "train_r": 7.222,
+      "val_r": -13.169,
+      "test_r": 2.489,
+      "us30_total_r": -0.99,
+      "positive_markets": 2,
+      "pass_cash": false,
+      "pass_futures": null
+     },
+     "v5_ote62_rr3_am": {
+      "params": {
+       "sessions": "am",
+       "fib": 0.62,
+       "entry_mode": "ote",
+       "target": "rr",
+       "rr": 3.0,
+       "mss": "latest",
+       "disp": 0.5,
+       "hold": "day",
+       "first": "session"
+      },
+      "pooled_n": 179,
+      "pooled_total_r": 4.982,
+      "pooled_pf": 1.036,
+      "train_r": 19.662,
+      "val_r": -11.169,
+      "test_r": -3.511,
+      "us30_total_r": 0.45,
+      "positive_markets": 3,
+      "pass_cash": false,
+      "pass_futures": null
+     },
+     "v6_ote62_range_am_presweep": {
+      "params": {
+       "sessions": "am",
+       "fib": 0.62,
+       "entry_mode": "ote",
+       "target": "range",
+       "rr": 2.0,
+       "mss": "presweep",
+       "disp": 0.5,
+       "hold": "day",
+       "first": "session"
+      },
+      "pooled_n": 103,
+      "pooled_total_r": -4.9,
+      "pooled_pf": 0.938,
+      "train_r": 8.295,
+      "val_r": 0.886,
+      "test_r": -14.081,
+      "us30_total_r": -4.265,
+      "positive_markets": 1,
+      "pass_cash": false,
+      "pass_futures": null
+     },
+     "v7_ote62_range_am_nodisp": {
+      "params": {
+       "sessions": "am",
+       "fib": 0.62,
+       "entry_mode": "ote",
+       "target": "range",
+       "rr": 2.0,
+       "mss": "latest",
+       "disp": 0.0,
+       "hold": "day",
+       "first": "session"
+      },
+      "pooled_n": 190,
+      "pooled_total_r": 13.41,
+      "pooled_pf": 1.088,
+      "train_r": 44.026,
+      "val_r": -9.917,
+      "test_r": -20.699,
+      "us30_total_r": 0.01,
+      "positive_markets": 4,
+      "pass_cash": false,
+      "pass_futures": null
+     },
+     "v8_ote62_range_all": {
+      "params": {
+       "sessions": "all",
+       "fib": 0.62,
+       "entry_mode": "ote",
+       "target": "range",
+       "rr": 2.0,
+       "mss": "latest",
+       "disp": 0.5,
+       "hold": "day",
+       "first": "session"
+      },
+      "pooled_n": 267,
+      "pooled_total_r": -1.251,
+      "pooled_pf": 0.994,
+      "train_r": 28.327,
+      "val_r": -6.679,
+      "test_r": -22.899,
+      "us30_total_r": -11.302,
+      "positive_markets": 2,
+      "pass_cash": false,
+      "pass_futures": null
+     },
+     "v9_ote62_range_am_window": {
+      "params": {
+       "sessions": "am",
+       "fib": 0.62,
+       "entry_mode": "ote",
+       "target": "range",
+       "rr": 2.0,
+       "mss": "latest",
+       "disp": 0.5,
+       "hold": "window",
+       "first": "session"
+      },
+      "pooled_n": 179,
+      "pooled_total_r": 22.95,
+      "pooled_pf": 1.177,
+      "train_r": 40.13,
+      "val_r": -14.011,
+      "test_r": -3.169,
+      "us30_total_r": 8.962,
+      "positive_markets": 5,
+      "pass_cash": false,
+      "pass_futures": null
+     },
+     "v10_open_noote_am": {
+      "params": {
+       "sessions": "am",
+       "fib": 0.62,
+       "entry_mode": "open",
+       "target": "range",
+       "rr": 2.0,
+       "mss": "latest",
+       "disp": 0.5,
+       "hold": "day",
+       "first": "session"
+      },
+      "pooled_n": 653,
+      "pooled_total_r": -12.439,
+      "pooled_pf": 0.968,
+      "train_r": 6.94,
+      "val_r": 16.943,
+      "test_r": -36.322,
+      "us30_total_r": -24.219,
+      "positive_markets": 3,
+      "pass_cash": false,
+      "pass_futures": null
+     }
+    },
+    "passing_versions": [],
+    "added_to_bot": false,
+    "note": "No version passed the cash gate. The OTE entry improved results over the no-OTE next-bar-open baseline (pooled -12.44R), but every version lost money in the validation/test folds. For example v1_ote62_range_am: train +43.53R, val -13.25R, test -13.29R; 3/7 markets positive; US30 -3.73R. Nothing was enabled."
+   },
+   "reset_changes_command": {
+    "command": "/resetchanges",
+    "commit": "cebc3ba",
+    "what": "Reverts every active recorded bot change (disabled setups, daily-plan changes, You pick updates) newest first and restores the settings from before them.",
+    "does_not_change": "It does not undo the 9-rule switch or other code changes. The current basket stays as it is.",
+    "checks": "py_compile ok; focused pytest 59 passed (test_change_log with 5 saved-settings versions 0/1/3/4/99, test_telegram_menu_audit, test_allout, test_chart_rules).",
+    "live_run": "Workflow run 53056491921 on commit cebc3ba started 2026-12-31 23:37 UTC; MongoDB bot.db and brain.db updated 23:38-23:43 UTC."
    }
   }
  }
