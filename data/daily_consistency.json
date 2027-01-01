@@ -11082,6 +11082,8 @@
    "CHART_OF_FP_IMB_15M_00_24",
    "CHART_OF_FP_IMB_15M_09_11",
    "CHART_OF_FP_IMB_15M_FX",
+   "CHART_OF_FP_POC_5M_FX",
+   "CHART_OF_FP_POC_5M_NAS100",
    "ATM_NAS100_all",
    "ATM_SPX500_am",
    "ATM_XAUUSD_am"
@@ -12110,6 +12112,91 @@
     "NQ preview is Feb-Mar 2025 only; no live forward test yet. No profit is guaranteed."
    ],
    "live_run": "dispatched after code commit 91a009f; check latest Live bot run"
+  },
+  "poc_watch_execution_2027_01_01": {
+   "date": "2027-01-01",
+   "commit": "f38bfaf",
+   "what": "POC-retest execution. Footprint POC (price with the most volume) comes from the free footprint feed. A rule arms a POC level; bot.poc_watch watches every live broker quote and the bot enters only when price touches the level inside an 8-bar window.",
+   "how_it_works": {
+    "footprint": "aligned bars now carry poc, vah, val; footprint_arrays exposes fp_poc, fp_vah, fp_val; has_bar checks for the exact footprint bar a signal bar needs",
+    "signal": "new rule kind of_fp_poc: short when a 5m bar closes below POC with a negative delta ratio (optional POC imbalance and stacked levels); long is the mirror",
+    "live_watch": "chart_rules.poll arms poc_watch (poc_watch.json) instead of queueing an entry; allout._tick checks every broker quote (US100 maps to NAS100); a hit queues request_chart_entry with ref_price = hit quote and the normal stop/target/risk",
+    "replay": "orderflow.replay fills POC-touch entries at the POC price inside touch_bars; a later bar that opens through POC fills at the bar open",
+    "retry": "footprint rules poll only after their exact footprint bar exists, so late free-feed bars are not missed and no broker fetch is wasted while waiting",
+    "expiry": "a level expires at bar_t + (1+touch_bars)*tf; no touch means no trade"
+   },
+   "rules_added": [
+    {
+     "id": "CHART_OF_FP_POC_5M_NAS100",
+     "market": "NAS100",
+     "setup": "of_fp_poc_5m_nas100",
+     "timeframe": "5m",
+     "params": {
+      "kind": "of_fp_poc",
+      "fp_ratio": 0.05,
+      "fp_levels": 0,
+      "fp_poc": 0.0,
+      "side_mode": "short",
+      "window": [0, 24],
+      "touch_bars": 8,
+      "stop_atr": 3.0,
+      "rr": 8.0,
+      "max_hold": 96,
+      "fp_lag": 3
+     },
+     "real_nq_preview": {
+      "lag3": {"n": 157, "wr_pct": 32.5, "pf": 1.66, "total_r": 68.73, "train_r": 21.57, "val_r": 20.86, "test_r": 26.30, "test_n": 42, "test_pf": 2.00},
+      "lag0": {"n": 175, "pf": 1.62, "total_r": 69.34},
+      "lag1": {"n": 160, "pf": 1.67, "total_r": 69.12}
+     }
+    },
+    {
+     "id": "CHART_OF_FP_POC_5M_FX",
+     "market": "EURUSD",
+     "setup": "of_fp_poc_5m_fx",
+     "timeframe": "5m",
+     "params": {
+      "kind": "of_fp_poc",
+      "fp_ratio": 0.15,
+      "fp_levels": 0,
+      "fp_poc": 0.15,
+      "side_mode": "short",
+      "window": [0, 24],
+      "touch_bars": 8,
+      "stop_atr": 3.0,
+      "rr": 8.0,
+      "max_hold": 96,
+      "fp_lag": 3
+     },
+     "dukascopy": {
+      "lag3": {"n": 38, "wr_pct": 55.3, "pf": 2.16, "total_r": 20.74, "train_r": 10.69, "val_r": 1.97, "test_r": 8.08},
+      "lag0": {"n": 45, "pf": 2.03},
+      "lag1": {"n": 43, "pf": 2.27}
+     }
+    }
+   ],
+   "scan": {
+    "tool": "tools/poc_scan.py (vectorized POC-retest scan: bases, filters, touch windows 1/2/4/8, 320 exits, 50/25/25 splits, exact recheck with orderflow.replay)",
+    "files": [
+     "live_state/footprint_dukascopy/poc_scan_lag0.json",
+     "live_state/footprint_dukascopy/poc_scan_lag1.json",
+     "live_state/footprint_dukascopy/poc_scan_lag3.json",
+     "live_state/footprint_nq/poc_scan_lag0.json",
+     "live_state/footprint_nq/poc_scan_lag1.json",
+     "live_state/footprint_nq/poc_scan_lag3.json"
+    ],
+    "passing": {"dukascopy_lag0": 67, "dukascopy_lag1": 28, "dukascopy_lag3": 52, "nq_lag0": 127, "nq_lag1": 132, "nq_lag3": 143},
+    "selected": "Only two POC rules passed at every scanned lag (0, 1 and 3). Both are 5m shorts with touch_bars=8. Other passing candidates passed at one lag only or had too few trades and were skipped."
+   },
+   "fp_lag": "3, because the free tickstream plan has a 15-minute delay (3 x 5m bars); Dukascopy finished hours give 5m footprint bars only for the first 3 bars of each hour, so the rules fire less often without TICKSTREAM_API_KEY.",
+   "in_process_smoke": "With the saved Dukascopy state and EURUSD 5m bars, poll() armed one short at POC 1.0595; a quote 0.0005 below POC did not hit; a quote at POC hit and queued one entry with ref_price 1.0595; the profit gate accepted the label.",
+   "tests": "43 passed: tests/test_chart_rules.py, test_orderflow.py, test_footprint.py, test_footprint_free.py, test_poc_execution.py; py_compile passed for footprint, orderflow, chart_rules, poc_watch, allout, poc_scan",
+   "not_verified": [
+    "No live GitHub Actions POC hit yet (no broker quote at an armed POC seen so far).",
+    "TICKSTREAM_API_KEY is not set in repo secrets; live POC rules rely on Dukascopy and fire only when the needed prior 5m footprint bar exists.",
+    "Signal-bar scans use stored history, not forward trades. No profit is guaranteed."
+   ],
+   "live_run": "dispatched after code commit f38bfaf; check latest Live bot run"
   }
  }
 }
