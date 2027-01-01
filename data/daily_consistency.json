@@ -11762,7 +11762,7 @@
     "rate_limit_fix": "Rule review now caches one broker read per market and timeframe (17 unique series instead of 49), retries a rate-limited read once, uses 1,200-bar chart windows, and the first candle request covers twice the requested bars so normal gaps fit in one broker call. A paced live broker test produced 73 replay trades with 1 failed series.",
     "tests": "py_compile ok; 110 passed in tests/test_chart_rules.py tests/test_orderflow.py tests/test_profit_gate.py tests/test_risk_rules.py tests/test_tradelocker_account.py tests/test_allout.py.",
     "commit": "3e372e3 on main (initial flow and guard-rail commit cb1f0a6)",
-    "live_run": "Workflow run 53151603263 on commit 3e372e3 entered the Run bot step at 2027-01-01 14:26 UTC; old runs 53146699546 and 53137900391 cancelled. Mongo bot.db updated 14:27 UTC. chart_rules_state.json will refresh at the first 30-minute review of this run (~14:57 UTC).",
+    "live_run": "Workflow run 53151603263 on commit 3e372e3 entered the Run bot step at 2027-01-01 14:26 UTC; older runs 53146699546 and 53137900391 cancelled. Mongo bot.db updated 14:27 UTC. Live rule review ran at 14:57:07 UTC (state saved 14:58:00 UTC): 13 rules, 0 paused, 65 replay trades, 6 series read errors from broker rate limiting. Flow replay: CHART_OF_EMA_PB_5M_22_24 7 trades +12.396R, CHART_OF_VA_FADE_15M_08_10 2 trades +6.939R, CHART_OF_VA_FADE_15M_18_20 1 trade +0.977R, CHART_OF_VWAP_5M_18_20 0 trades (no signal in the 1,200-bar window).",
     "not_verified": "True footprint and order-book depth do not exist in the broker API. Scan statistics are historical and do not promise future profit."
    }
   }
