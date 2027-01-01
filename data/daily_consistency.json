@@ -11526,6 +11526,17 @@
     "tests": "py_compile ok; pytest tests/test_chart_rules.py tests/test_profit_gate.py -> 21 passed (7 new tests: replay order, stay paused on latest losses, return on 5 positive trades, background replay for a paused rule, rank report, paused rule does not block, best recent rule wins).",
     "commit": "a36f2a1",
     "live_run": "Workflow run 53078102662 on commit a36f2a1 started 2027-01-01 02:48 UTC; old run 53056491921 cancelled. Job 164361247435 reached step 'Run bot until handoff time' at 02:49:37 UTC; MongoDB bot.db updated 02:49:33 UTC."
+   },
+   "broker_entry_bars_2027_01_01": {
+    "what": "Rule entries and the background replay now read the active broker's own chart candles (TradeLocker price history), not public spot bars.",
+    "why": "The bot and the broker chart now see the same candle. Entries were already sent at the broker's live ask with a broker-side stop and target; only the signal bars came from a public feed.",
+    "no_fallback": "If the broker candles cannot be read, no entry is sent. Public bars are not used for rule entries.",
+    "forming_bar": "The still-forming broker candle is dropped; a rule fires only on a closed broker candle and only inside the existing bar-age limit.",
+    "exits": "Exits stay broker-side: the stop and target are sent with the order and fill on the broker's own price.",
+    "guard": "The 30-minute background replay also reads the broker candles, so pause and return decisions use the same feed as live entries.",
+    "tests": "py_compile ok; pytest tests/test_chart_rules.py tests/test_tradelocker_account.py tests/test_profit_gate.py tests/test_allout.py -> 85 passed (5 new tests: broker history read + forming bar drop + short cache, chunked history, poll uses broker candles only, no entry on broker failure, replay fetch bind).",
+    "commit": "e124e39",
+    "live_run": "Workflow run 53137900391 on commit e124e39 entered the 'Run bot until handoff time' step at 2027-01-01 12:24:05 UTC; old run 53113280420 cancelled. MongoDB bot.db updated 12:24 UTC. chart_rules_state.json will refresh on the next 30-minute replay review."
    }
   }
  }
