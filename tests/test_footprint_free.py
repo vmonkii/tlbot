@@ -124,6 +124,31 @@ def test_tickstream_keeps_identical_fills_and_pages_by_last_second(monkeypatch):
     assert int(q2["start"][0]) == t1 // 1000
 
 
+def test_tickstream_pagination_never_sends_equal_start_and_end(monkeypatch):
+    calls = []
+    start_ms = BASE_MS
+    stop_ms = BASE_MS + 3_600_000
+    stop_sec = stop_ms // 1000
+    fill = {"tsu": stop_sec * 1_000_000, "price": 101.0, "size": 2, "side": "buy"}
+    pages = [
+        {"ticks": [{"tsu": (stop_sec - 5) * 1_000_000, "price": 100.0, "size": 1,
+                   "side": "buy"}, dict(fill)], "truncated": True},
+        {"ticks": [dict(fill)], "truncated": False},
+    ]
+
+    def fake_http(url, headers=None, timeout=30.0):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        a, b = int(q["start"][0]), int(q["end"][0])
+        assert a < b, f"bad_range: start={a} end={b}"
+        calls.append((a, b))
+        return json.dumps(pages[len(calls) - 1]).encode("utf-8")
+
+    monkeypatch.setattr(FP, "_http_bytes", fake_http)
+    rows = FP.tickstream_ticks("NAS100", start_ms, stop_ms, key="ts-test")
+    assert len(rows) == 2 and int(rows[-1]["ts_event"]) == stop_sec * 1000
+    assert calls[1][0] == stop_sec and calls[1][1] == stop_sec + 1
+
+
 def test_tickstream_http_error_shows_api_code_and_message(monkeypatch):
     import io
     import urllib.error

@@ -609,17 +609,25 @@ def tickstream_ticks(market: str, start_ms: int, end_ms: int, *, key: str | None
     sym = tickstream_symbol(market)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     out: list[dict[str, Any]] = []
-    cur_ms = int(start_ms)
-    end_ms = int(end_ms)
-    while cur_ms < end_ms and len(out) < max_ticks:
-        stop_ms = min(end_ms, cur_ms + 3600_000)
-        window_start = cur_ms
+    # Work in whole Unix seconds like the API does; end includes its whole
+    # second. This keeps start strictly before end on every request.
+    start_sec = int(start_ms) // 1000
+    end_sec = int(end_ms) // 1000
+    if end_sec <= start_sec:
+        return out
+    cur_sec = start_sec
+    while cur_sec <= end_sec and len(out) < max_ticks:
+        stop_sec = min(end_sec, cur_sec + 3600)
+        window_sec = cur_sec
         guard = 0
         while guard < 20 and len(out) < max_ticks:
             guard += 1
+            # A single remaining second still needs start < end; ask one second
+            # past it and drop that extra second in the row filter below.
+            end_param = stop_sec if window_sec < stop_sec else stop_sec + 1
             params = {
-                "symbol": sym, "start": int(window_start // 1000),
-                "end": int(stop_ms // 1000), "limit": 10000, "order": "asc",
+                "symbol": sym, "start": int(window_sec),
+                "end": int(end_param), "limit": 10000, "order": "asc",
             }
             url = f"{TICKSTREAM_API}/ticks?" + urllib.parse.urlencode(params)
             raw = _tickstream_http(url, headers, timeout=35)
@@ -628,7 +636,6 @@ def tickstream_ticks(market: str, start_ms: int, end_ms: int, *, key: str | None
             if not isinstance(rows, list) or not rows:
                 break
             last_tsu = 0
-            added = 0
             for row in rows:
                 if not isinstance(row, dict):
                     continue
@@ -638,8 +645,8 @@ def tickstream_ticks(market: str, start_ms: int, end_ms: int, *, key: str | None
                 last_tsu = max(last_tsu, tsu)
                 if tsu <= after_tsu:
                     continue
-                t_ms = tsu / 1000.0
-                if t_ms < start_ms or t_ms > end_ms:
+                t_sec = int(tsu // 1_000_000)
+                if t_sec < window_sec or t_sec > stop_sec or t_sec < start_sec or t_sec > end_sec:
                     continue
                 try:
                     price = float(row.get("price"))
@@ -650,14 +657,12 @@ def tickstream_ticks(market: str, start_ms: int, end_ms: int, *, key: str | None
                     continue
                 side = str(row.get("side", "unknown"))
                 # Identical rows are separate fills: never drop duplicates.
-                out.append({"ts_event": t_ms, "tsu": tsu, "price": price, "size": size,
-                            "side": side})
-                added += 1
+                out.append({"ts_event": tsu / 1000.0, "tsu": tsu, "price": price,
+                            "size": size, "side": side})
             truncated = bool(doc.get("truncated")) if isinstance(doc, dict) else False
             if not truncated or last_tsu <= 0:
                 break
             last_sec = int(last_tsu // 1_000_000)
-            start_sec = int(window_start // 1000)
             # Docs: when truncated, discard the last second from this page and
             # request again from that second, so every fill in it arrives once.
             keep = [r for r in out if int(r["tsu"]) // 1_000_000 < last_sec]
@@ -667,12 +672,12 @@ def tickstream_ticks(market: str, start_ms: int, end_ms: int, *, key: str | None
             else:
                 out = keep
                 next_sec = last_sec
-            if next_sec <= start_sec:
-                next_sec = start_sec + 1
-            if next_sec * 1000 >= stop_ms:
+            if next_sec <= window_sec:
+                next_sec = window_sec + 1
+            if next_sec > stop_sec:
                 break
-            window_start = next_sec * 1000
-        cur_ms = stop_ms
+            window_sec = next_sec
+        cur_sec = stop_sec + 1
     return out
 
 
@@ -1127,7 +1132,7 @@ class FootprintFeed:
                 while start_cur < now_ms and len(trades) < 500_000 and not self._stop.is_set():
                     stop = min(now_ms, start_cur + 6 * 3600_000)
                     rows = tickstream_ticks(market, start_cur, stop, key=self.key,
-                                            after_tsu=cursor_us if not first else 0)
+                                            after_tsu=cursor_us)
                     if rows:
                         trades.extend(rows)
                         cursor_us = max(cursor_us, max(int(r.get("tsu") or 0) for r in rows))
