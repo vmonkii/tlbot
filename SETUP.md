@@ -88,7 +88,9 @@ STORAGE_PATH=./data/bot.db
 
 Optional AI keys go in the same file: `GEMINI_API_KEY`, `GROQ_API_KEY`,
 `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `TAVILY_API_KEY`, and so on. You can add
-any subset. More keys give Nova more fallbacks.
+any subset. More keys give Nova more fallbacks. For real CME footprint data,
+add `DATABENTO_API_KEY` (historical uses pay-as-you-go credits; live needs a
+Databento Standard plan). `FOOTPRINT_LIVE=0` turns the live feed off.
 
 Start the bot:
 
@@ -117,6 +119,7 @@ the bot cleanly after 5h40m, uploads state to MongoDB, and queues the next run. 
    | `MONGODB_URI` | Yes on Actions | Your own MongoDB Atlas link (section 5). Without it every run starts from zero. |
    | `MAINFRAME_PASSWORD` | Optional | Password for the web dashboard |
    | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `TAVILY_API_KEY`, `CLOUDFARE_*` | Optional AI/search | Your own AI and web-search keys |
+   | `DATABENTO_API_KEY` | Optional footprint data | CME futures trades with buy/sell aggressor side from databento.com. Historical uses free signup credits; live streaming needs a Standard plan. |
    | `TLBOT_GITHUB_TOKEN` | Optional code push | Your own fine-grained GitHub token for **your** repo with Contents read/write (and Workflows read/write only if you want the bot to edit workflow files) |
 
    The workflow already sets `GITHUB_REPO` to your own `owner/repo` automatically.
@@ -208,6 +211,8 @@ can restore your data.
 | `REDEPLOY_HOOK_URL` | Optional | Deploy hook for `/redeploy` on Render/Railway/Fly and other hosts (Render: Settings → Deploy Hook). GitHub Actions needs no hook. |
 | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY` | Optional | Nova's AI providers. Use your own keys. |
 | `TAVILY_API_KEY`, `CLOUDFARE_*` | Optional | Web search and Cloudflare Workers AI. Use your own keys. |
+| `DATABENTO_API_KEY` | Optional footprint data | Real CME trade tape for NAS100, SPX500, US30, XAUUSD, EURUSD, GBPUSD and USDJPY footprint. Historical pulls use pay-as-you-go credits; live feed needs a Databento Standard plan. |
+| `FOOTPRINT_LIVE` | Optional | `1` (default) starts the live footprint feed when `DATABENTO_API_KEY` is set. Set `0` to turn it off. |
 | `NOVA_BRIDGE_URL`, `NOVA_BRIDGE_TOKEN` | Optional | Connect your own Nova bridge on your PC. Set URL to `off` to disable. |
 | `BOT_SELF_STOP_SECONDS` | Cloud only | Set automatically by the Actions supervisor; do not set by hand. |
 

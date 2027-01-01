@@ -223,17 +223,46 @@ def _prior_session_profiles(dates: list, h: np.ndarray, l: np.ndarray, v: np.nda
 
 
 def build_features(parsed: dict[str, np.ndarray], *, profile_days: tuple[int, ...] = (1, 2),
-                   bins: int = DEFAULT_BINS, value_area: float = DEFAULT_VA) -> dict[str, Any]:
-    """All indicator arrays shared by the order-flow rules and the scanner."""
+                   bins: int = DEFAULT_BINS, value_area: float = DEFAULT_VA,
+                   footprint: dict[str, np.ndarray] | None = None) -> dict[str, Any]:
+    """All indicator arrays shared by the order-flow rules and the scanner.
+
+    When true footprint delta is aligned to these bars, it replaces the
+    bar-shape delta proxy on the matched bars. Missing bars keep the proxy.
+    """
     o, h, l, c, v, t = parsed["o"], parsed["h"], parsed["l"], parsed["c"], parsed["v"], parsed["t"]
     n = len(c)
     clv = _clv(o, h, l, c)
-    delta = clv * v
+    delta_proxy = clv * v
+    delta = delta_proxy
+    fp_has = np.zeros(n, dtype=bool)
+    fp_delta = np.zeros(n, dtype=float)
+    fp_ratio = np.zeros(n, dtype=float)
+    fp_poc_imb = np.zeros(n, dtype=float)
+    fp_poc_delta = np.zeros(n, dtype=float)
+    if footprint is not None:
+        try:
+            has = np.asarray(footprint.get("has"), dtype=bool)
+            if len(has) == n:
+                def _fp(name: str) -> np.ndarray:
+                    arr = np.asarray(footprint.get(name, np.zeros(n)), dtype=float)
+                    return arr if len(arr) == n else np.zeros(n, dtype=float)
+                fp_has = has
+                fp_delta = _fp("delta")
+                fp_ratio = _fp("delta_ratio")
+                fp_poc_imb = _fp("poc_imb")
+                fp_poc_delta = _fp("poc_delta")
+                delta = np.where(fp_has, fp_delta, delta_proxy)
+        except (TypeError, ValueError):
+            pass
     dates = _ny_dates(t)
     vol_avg = _sma(v, 50)
     f: dict[str, Any] = {
         "o": o, "h": h, "l": l, "c": c, "v": v, "t": t, "n": n,
         "atr": _atr(h, l, c, 14), "clv": clv, "delta": delta,
+        "delta_proxy": delta_proxy,
+        "fp_has": fp_has, "fp_delta": fp_delta, "fp_ratio": fp_ratio,
+        "fp_poc_imb": fp_poc_imb, "fp_poc_delta": fp_poc_delta,
         "vol_avg": vol_avg,
         "vol_ratio": np.where(vol_avg > 0, v / np.where(vol_avg > 0, vol_avg, 1.0), 0.0),
         "dates": dates,
@@ -443,21 +472,30 @@ def signal_masks(rule: dict[str, Any], f: dict[str, Any],
     return _apply_filters(rule, f, tf, long_m, short_m)
 
 
-def _signal_indices(bars: list[dict[str, Any]], rule: dict[str, Any]) -> tuple[dict[str, np.ndarray] | None, np.ndarray, np.ndarray]:
+def _signal_indices(bars: list[dict[str, Any]], rule: dict[str, Any], *, market: str | None = None,
+                    use_footprint: bool = False) -> tuple[dict[str, np.ndarray] | None, np.ndarray, np.ndarray]:
     parsed = _ordered(bars)
     if parsed is None:
         return None, np.empty(0), np.empty(0)
     kind = str(rule.get("kind") or "")
+    tf = int(rule.get("tf", 300))
     days = (int(rule.get("prof_days", 1)),) if kind in ("of_poc", "of_va") else ()
-    f = build_features(parsed, profile_days=days)
-    lm, sm = signal_masks(rule, f, int(rule.get("tf", 300)))
+    fp = None
+    if use_footprint and market:
+        try:
+            from bot import footprint
+            fp = footprint.aligned(market, tf, parsed["t"])
+        except Exception:  # noqa: BLE001 - missing footprint must not stop a signal
+            fp = None
+    f = build_features(parsed, profile_days=days, footprint=fp)
+    lm, sm = signal_masks(rule, f, tf)
     return f, np.flatnonzero(lm), np.flatnonzero(sm)
 
 
 def signal(rule: dict[str, Any], market: str, bars: list[dict[str, Any]],
            tf_seconds: int | None = None) -> dict[str, Any] | None:
     """Live signal for the last completed bar, or None."""
-    f, idx_l, idx_s = _signal_indices(bars, rule)
+    f, idx_l, idx_s = _signal_indices(bars, rule, market=market, use_footprint=True)
     if f is None:
         return None
     n = int(f["n"])
@@ -488,7 +526,7 @@ def replay(rule: dict[str, Any], market: str, bars: list[dict[str, Any]]) -> lis
         cfrac = float(lowtf.spread_fraction(market))
     except Exception:  # noqa: BLE001
         cfrac = 0.0002
-    f, idx_l, idx_s = _signal_indices(bars, rule)
+    f, idx_l, idx_s = _signal_indices(bars, rule, market=market, use_footprint=False)
     if f is None:
         return []
     n = int(f["n"])

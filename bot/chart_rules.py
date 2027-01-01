@@ -1064,6 +1064,11 @@ def revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str, Any]
     state["last_revalidate"] = now
     state["last_revalidate_errors"] = int(out["errors"])
     state["last_revalidate_trades"] = int(out["trades"])
+    try:
+        from bot import footprint
+        state["footprint"] = footprint.feed_status()
+    except Exception:  # noqa: BLE001 - status only
+        pass
     _MEM["last_revalidate"] = now
     _user_state(uid)["last_revalidate"] = now
     _save_state()
@@ -1185,6 +1190,11 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
         return []
     if sc is None or not getattr(sc, "running", False):
         return []
+    try:
+        from bot import footprint
+        footprint.ensure_feed()          # starts once when DATABENTO_API_KEY is set
+    except Exception:  # noqa: BLE001 - footprint feed must never stop a scan
+        pass
     if fetch is None:
         fetch = _broker_fetch(sc)          # entries always read the broker's own bars
     now = time.time() if now is None else float(now)

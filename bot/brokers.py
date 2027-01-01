@@ -2064,6 +2064,26 @@ class TradeLockerBrokerClient:
                     return float(value)
         return float(bid_price)
 
+    def get_market_depth(self, symbol: str) -> dict[str, list[list[float]]]:
+        """Resting bids and asks from the broker depth route (not traded footprint)."""
+        instrument_id = self._resolve_instrument_id(symbol)
+        fn = getattr(self._tl, "get_market_depth", None)
+        if not callable(fn):
+            raise BrokerApiError("TradeLocker market depth is not available in this SDK.")
+        raw = self._call_with_retry(fn, instrument_id)
+        out: dict[str, list[list[float]]] = {"bids": [], "asks": []}
+        if isinstance(raw, dict):
+            for side in ("bids", "asks"):
+                for row in raw.get(side) or []:
+                    try:
+                        price = float(row[0])
+                        size = float(row[1])
+                    except (TypeError, ValueError, IndexError):
+                        continue
+                    if math.isfinite(price) and math.isfinite(size) and price > 0 and size >= 0:
+                        out[side].append([price, size])
+        return out
+
     # ---- broker chart candles (rule entries use the broker's own feed) ----
     _HISTORY_RESOLUTION = {
         "1": ("1m", 60_000), "5": ("5m", 300_000), "15": ("15m", 900_000),
