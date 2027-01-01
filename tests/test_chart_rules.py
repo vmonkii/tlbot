@@ -72,17 +72,17 @@ def _isolated(tmp_path, monkeypatch):
 
 
 # ------------------------------------------------------------- active plan ---
-def test_sixteen_active_rules_and_gate_pairs():
-    assert len(CR.RULES) == 16 and len(CR.active_ids()) == 16
+def test_eighteen_active_rules_and_gate_pairs():
+    assert len(CR.RULES) == 18 and len(CR.active_ids()) == 18
     assert {r["prefix"] for r in CR.RULES} == {"chart", "atm"}
     chart = [r for r in CR.RULES if r["prefix"] == "chart"]
     atm = [r for r in CR.RULES if r["prefix"] == "atm"]
     flow = [r for r in CR.RULES if str(r.get("kind") or "").startswith("of_")]
     base_chart = [r for r in chart if r not in flow]
-    assert len(chart) == 13 and len(base_chart) == 6 and len(flow) == 7 and len(atm) == 3
-    # 6 universal chart rules on 7 markets, 7 flow rules (8 market pairs), 3 ATM pairs.
-    assert len(CR.CHART_PAIRS) == 6 * 7 and len(CR.FLOW_PAIRS) == 8 and len(CR.ATM_PAIRS) == 3
-    assert len(CR.PAIRS) == 53
+    assert len(chart) == 15 and len(base_chart) == 6 and len(flow) == 9 and len(atm) == 3
+    # 6 universal chart rules on 7 markets, 9 flow rules (10 market pairs), 3 ATM pairs.
+    assert len(CR.CHART_PAIRS) == 6 * 7 and len(CR.FLOW_PAIRS) == 10 and len(CR.ATM_PAIRS) == 3
+    assert len(CR.PAIRS) == 55
     assert CR.MARKETS == ("NAS100", "SPX500", "US30", "XAUUSD", "EURUSD", "GBPUSD", "USDJPY")
     for m in CR.MARKETS:
         for r in base_chart:
@@ -131,6 +131,9 @@ def test_exit_times_and_break_even_match_the_rules():
     assert CR.exit_ts("chart US30 of_fp_imb_15m_09_11 15m", t0) == pytest.approx(t0 + 24 * 3600)
     assert CR.exit_ts("chart EURUSD of_fp_imb_15m_fx 15m", t0) == pytest.approx(t0 + 24 * 3600)
     assert CR.exit_ts("chart GBPUSD of_fp_imb_15m_fx 15m", t0) == pytest.approx(t0 + 24 * 3600)
+    assert CR.exit_ts("chart NAS100 of_fp_poc_5m_nas100 5m", t0) == pytest.approx(t0 + 8 * 3600)
+    assert CR.exit_ts("chart EURUSD of_fp_poc_5m_fx 5m", t0) == pytest.approx(t0 + 8 * 3600)
+    assert CR.be_for_label("chart NAS100 of_fp_poc_5m_nas100 5m") == 0.0
     assert CR.be_for_label("atm XAUUSD xauusd_am 1m") == 0.5
     assert CR.be_for_label("atm NAS100 nas100_all 1m") == 0.0
     assert CR.be_for_label("chart NAS100 rsi2_5m_22_24 5m") == 0.0
@@ -364,7 +367,7 @@ def test_rule_report_ranks_rules_by_recent_replay_profitability():
     assert rows[best["id"]]["rank"] == 1
     assert rows[best["id"]]["replay"]["n"] == 8
     assert rows[best["id"]]["replay"]["exp_r"] == 0.5
-    assert rows[worst["id"]]["rank"] == 16
+    assert rows[worst["id"]]["rank"] == 18
     assert rows[worst["id"]]["replay"]["sum_r"] == -4.0
 
 

@@ -19,8 +19,15 @@ Footprint data
     * absorption: volume spike with a narrow range and a close against the
       move (delta divergence).
 
-Every rule reads COMPLETED bars only, enters at the next bar open, and uses a
-fixed stop/target with no trailing. Costs use the measured spread fraction.
+Footprint bars also carry POC/VAH/VAL. The `of_fp_poc` rules arm on a bar
+closing away from POC (short below, long above). Live trading arms the level
+in bot.poc_watch and enters only when a broker quote touches POC inside the
+touch window; replay fills at that POC touch (or at the bar open when a later
+bar opens through the level).
+
+Bar-close rules read COMPLETED bars only and enter at the next bar open.
+Every rule uses a fixed stop/target with no trailing. Costs use the measured
+spread fraction.
 """
 from __future__ import annotations
 
@@ -244,6 +251,9 @@ def build_features(parsed: dict[str, np.ndarray], *, profile_days: tuple[int, ..
     fp_poc_delta = np.zeros(n, dtype=float)
     fp_buy_levels = np.zeros(n, dtype=float)
     fp_sell_levels = np.zeros(n, dtype=float)
+    fp_poc = np.zeros(n, dtype=float)
+    fp_vah = np.zeros(n, dtype=float)
+    fp_val = np.zeros(n, dtype=float)
     if footprint is not None:
         try:
             has = np.asarray(footprint.get("has"), dtype=bool)
@@ -258,6 +268,9 @@ def build_features(parsed: dict[str, np.ndarray], *, profile_days: tuple[int, ..
                 fp_poc_delta = _fp("poc_delta")
                 fp_buy_levels = _fp("buy_levels")
                 fp_sell_levels = _fp("sell_levels")
+                fp_poc = _fp("poc")
+                fp_vah = _fp("vah")
+                fp_val = _fp("val")
                 delta = np.where(fp_has, fp_delta, delta_proxy)
         except (TypeError, ValueError):
             pass
@@ -270,6 +283,7 @@ def build_features(parsed: dict[str, np.ndarray], *, profile_days: tuple[int, ..
         "fp_has": fp_has, "fp_delta": fp_delta, "fp_ratio": fp_ratio,
         "fp_poc_imb": fp_poc_imb, "fp_poc_delta": fp_poc_delta,
         "fp_buy_levels": fp_buy_levels, "fp_sell_levels": fp_sell_levels,
+        "fp_poc": fp_poc, "fp_vah": fp_vah, "fp_val": fp_val,
         "vol_avg": vol_avg,
         "vol_ratio": np.where(vol_avg > 0, v / np.where(vol_avg > 0, vol_avg, 1.0), 0.0),
         "dates": dates,
@@ -468,6 +482,32 @@ def _base_masks(rule: dict[str, Any], f: dict[str, Any], tf_seconds: int) -> tup
         ratio = f["fp_ratio"]
         long_m = _first(has & (f["fp_buy_levels"] >= k) & (fp_delta > 0) & (ratio >= min_ratio))
         short_m = _first(has & (f["fp_sell_levels"] >= k) & (fp_delta < 0) & (ratio <= -min_ratio))
+    elif kind == "of_fp_poc":
+        # POC retest setup: the footprint bar shows one-sided aggressive flow
+        # and price closed on the far side of that bar's POC. The trade is
+        # armed at the POC level instead of entering at market; the entry fires
+        # only when the live price touches POC (entry_mode='poc_touch').
+        min_ratio = float(rule.get("fp_ratio", 0.1))
+        min_poc = float(rule.get("fp_poc", 0.0) or 0.0)
+        k = int(rule.get("fp_levels", 0) or 0)
+        has = f["fp_has"]
+        fp_delta = f["fp_delta"]
+        ratio = f["fp_ratio"]
+        pim = f["fp_poc_imb"]
+        lvl = f.get("fp_poc")
+        if lvl is None:
+            lvl = np.zeros(n, dtype=float)
+        ok = has & np.isfinite(lvl) & (lvl > 0)
+        long_raw = ok & (fp_delta > 0) & (ratio >= min_ratio) & (c > lvl)
+        short_raw = ok & (fp_delta < 0) & (ratio <= -min_ratio) & (c < lvl)
+        if min_poc > 0:
+            long_raw &= pim >= min_poc
+            short_raw &= pim <= -min_poc
+        if k > 0:
+            long_raw &= f["fp_buy_levels"] >= k
+            short_raw &= f["fp_sell_levels"] >= k
+        long_m = _first(long_raw)
+        short_m = _first(short_raw)
     return long_m, short_m
 
 
@@ -602,12 +642,21 @@ def signal(rule: dict[str, Any], market: str, bars: list[dict[str, Any]],
     if not (math.isfinite(risk) and risk > 0) or risk >= close * 0.10:
         return None
     tf = int(tf_seconds if tf_seconds is not None else rule.get("tf", 300))
-    return {
+    out = {
         "market": market, "side": side, "risk": risk, "rr": float(rule.get("rr", 2.0)),
         "label": "", "tf": tf, "bar_t": int(f["t"][-1]), "close": close,
         "stop_level": None, "target_level": None, "rule_id": rule.get("id", ""),
         "kind": rule.get("kind", ""),
     }
+    if str(rule.get("entry_mode") or "") == "poc_touch":
+        lvl = float(f["fp_poc"][-1]) if len(f.get("fp_poc", ())) else 0.0
+        if not (math.isfinite(lvl) and lvl > 0):
+            return None
+        if (side > 0 and close <= lvl) or (side < 0 and close >= lvl):
+            return None
+        out.update({"entry_mode": "poc_touch", "poc_level": lvl,
+                    "touch_bars": max(1, int(rule.get("touch_bars", 2)))})
+    return out
 
 
 def replay(rule: dict[str, Any], market: str, bars: list[dict[str, Any]], *,
@@ -640,6 +689,8 @@ def replay(rule: dict[str, Any], market: str, bars: list[dict[str, Any]], *,
     stop_atr = float(rule.get("stop_atr", 1.5))
     max_hold = int(rule.get("max_hold", 48))
     be = float(rule.get("be", 0.0) or 0.0)
+    if str(rule.get("entry_mode") or "") == "poc_touch":
+        return _replay_poc_touch(rule, market, f, side_at, cfrac)
     out: list[dict[str, Any]] = []
     pos_until = -1
     for i in sorted(side_at):
@@ -687,5 +738,86 @@ def replay(rule: dict[str, Any], market: str, bars: list[dict[str, Any]], *,
                     "bar_t": int(t[i]), "entry_t": int(t[e]), "side": s,
                     "r": float(r), "reason": reason, "exit_t": int(t[exit_i]),
                     "entry": entry, "stop": stop, "target": tgt})
+        pos_until = exit_i
+    return out
+
+
+def _replay_poc_touch(rule: dict[str, Any], market: str, f: dict[str, Any],
+                      side_at: dict[int, int], cfrac: float) -> list[dict[str, Any]]:
+    """Backtest POC-retest entries: fill only when price touches the bar POC.
+
+    A signal bar arms the POC level of its lag-safe footprint bar. The entry
+    fills at the POC touch in the next `touch_bars` bars (a gap through POC
+    fills at the bar open, which is better for a limit order). Stop, target
+    and max hold start at the touch bar, the same as the live POC watcher.
+    """
+    n = int(f["n"])
+    o, h, l, c, t = f["o"], f["h"], f["l"], f["c"], f["t"]
+    atr = f["atr"]
+    lvl_arr = f.get("fp_poc")
+    if lvl_arr is None:
+        return []
+    rr = float(rule.get("rr", 2.0))
+    stop_atr = float(rule.get("stop_atr", 1.5))
+    max_hold = int(rule.get("max_hold", 48))
+    touch_bars = max(1, int(rule.get("touch_bars", 2)))
+    out: list[dict[str, Any]] = []
+    pos_until = -1
+    for i in sorted(side_at):
+        s = side_at[i]
+        if i + 1 <= pos_until:
+            continue
+        lvl = float(lvl_arr[i]) if i < len(lvl_arr) else 0.0
+        if not (math.isfinite(lvl) and lvl > 0):
+            continue
+        if (s > 0 and c[i] <= lvl) or (s < 0 and c[i] >= lvl):
+            continue
+        entry_i = -1
+        entry = 0.0
+        for j in range(i + 1, min(n - 1, i + touch_bars) + 1):
+            if s > 0:
+                if l[j] <= lvl:
+                    entry_i = j
+                    entry = float(o[j]) if o[j] < lvl else lvl
+                    break
+            else:
+                if h[j] >= lvl:
+                    entry_i = j
+                    entry = float(o[j]) if o[j] > lvl else lvl
+                    break
+        if entry_i < 0 or entry <= 0:
+            continue
+        risk = stop_atr * float(atr[i])
+        if not (math.isfinite(risk) and risk > 0):
+            continue
+        if risk < 8.0 * cfrac * entry:
+            continue
+        stop = entry - s * risk
+        tgt = entry + s * rr * risk
+        last = min(n - 1, entry_i + max_hold - 1)
+        exit_i = last
+        exit_px = float(c[last])
+        reason = "time"
+        for j in range(entry_i, last + 1):
+            if s > 0:
+                if l[j] <= stop:
+                    exit_i, exit_px, reason = j, (o[j] if o[j] < stop else stop), "stop"
+                    break
+                if h[j] >= tgt:
+                    exit_i, exit_px, reason = j, tgt, "target"
+                    break
+            else:
+                if h[j] >= stop:
+                    exit_i, exit_px, reason = j, (o[j] if o[j] > stop else stop), "stop"
+                    break
+                if l[j] <= tgt:
+                    exit_i, exit_px, reason = j, tgt, "target"
+                    break
+        r = (s * (exit_px - entry) - cfrac * entry) / risk
+        out.append({"rule_id": rule.get("id", ""), "market": market,
+                    "bar_t": int(t[i]), "entry_t": int(t[entry_i]), "side": s,
+                    "r": float(r), "reason": reason, "exit_t": int(t[exit_i]),
+                    "entry": entry, "stop": stop, "target": tgt, "poc": lvl,
+                    "signal_i": int(i)})
         pos_until = exit_i
     return out

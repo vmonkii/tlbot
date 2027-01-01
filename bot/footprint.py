@@ -697,6 +697,16 @@ def read_state(path: Path | str | None = None) -> dict[str, Any]:
 _CACHE: dict[str, Any] = {"path": "", "stamp": None, "data": {}}
 
 
+def state_stamp(path: Path | str | None = None) -> tuple[int, int]:
+    """(mtime_ns, size) of the footprint state file; (0, 0) when it is missing."""
+    p = Path(path) if path is not None else state_path()
+    try:
+        st = p.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (0, 0)
+
+
 def load_state(path: Path | str | None = None) -> dict[str, Any]:
     p = Path(path) if path is not None else state_path()
     try:
@@ -740,15 +750,22 @@ def aligned(market: str, tf_seconds: int, timestamps_ms: Iterable[Any],
     ts = np.asarray(list(timestamps_ms), dtype=np.int64)
     n = len(ts)
     keys = ("buy", "sell", "delta", "delta_ratio", "v", "poc_imb", "poc_delta",
-            "buy_levels", "sell_levels")
+            "buy_levels", "sell_levels", "poc", "vah", "val")
     out = {k: np.zeros(n, dtype=float) for k in keys}
     out["has"] = np.zeros(n, dtype=bool)
     bars = load_bars(market, tf_seconds, path=path)
     if not bars or n == 0:
         return out
-    by_t = {int(b.get("t", 0)): b for b in bars if isinstance(b, dict)}
+    tf_ms = max(1, int(tf_seconds)) * 1000
+    by_t: dict[int, dict[str, Any]] = {}
+    for b in bars:
+        if isinstance(b, dict):
+            try:
+                by_t[int(float(b.get("t", 0))) // tf_ms * tf_ms] = b
+            except (TypeError, ValueError):
+                continue
     for i in range(n):
-        b = by_t.get(int(ts[i]))
+        b = by_t.get(int(ts[i]) // tf_ms * tf_ms)
         if b is None:
             continue
         out["has"][i] = True
@@ -761,11 +778,30 @@ def aligned(market: str, tf_seconds: int, timestamps_ms: Iterable[Any],
     return out
 
 
+def has_bar(market: str, tf_seconds: int, t_ms: Any,
+            path: Path | str | None = None) -> bool:
+    """True when the footprint state holds a completed bar at this bucket."""
+    tf_ms = max(1, int(tf_seconds)) * 1000
+    try:
+        want = int(float(t_ms)) // tf_ms * tf_ms
+    except (TypeError, ValueError):
+        return False
+    for b in load_bars(market, tf_seconds, path=path):
+        if not isinstance(b, dict):
+            continue
+        try:
+            if int(float(b.get("t", 0))) // tf_ms * tf_ms == want:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
 def footprint_arrays(bars: list[dict[str, Any]]) -> dict[str, np.ndarray]:
     """Aligned-style footprint arrays from footprint bars themselves (for scans)."""
     n = len(bars)
     keys = ("buy", "sell", "delta", "delta_ratio", "v", "poc_imb", "poc_delta",
-            "buy_levels", "sell_levels")
+            "buy_levels", "sell_levels", "poc", "vah", "val")
     out = {k: np.zeros(n, dtype=float) for k in keys}
     out["has"] = np.zeros(n, dtype=bool)
     for i, b in enumerate(bars):
@@ -779,6 +815,26 @@ def footprint_arrays(bars: list[dict[str, Any]]) -> dict[str, np.ndarray]:
             except (TypeError, ValueError):
                 out[k][i] = 0.0
     return out
+
+
+def latest_poc(market: str, tf_seconds: int,
+               path: Path | str | None = None) -> dict[str, Any] | None:
+    """Newest completed footprint bar with a valid POC for this market/timeframe."""
+    for b in reversed(load_bars(market, tf_seconds, path=path)):
+        if not isinstance(b, dict):
+            continue
+        try:
+            poc = float(b.get("poc") or 0.0)
+            vah = float(b.get("vah") or 0.0)
+            val = float(b.get("val") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(poc) and poc > 0):
+            continue
+        return {"market": _mkt(market), "tf": int(tf_seconds),
+                "t": int(b.get("t", 0) or 0), "poc": poc, "vah": vah, "val": val,
+                "high": float(b.get("h") or 0.0), "low": float(b.get("l") or 0.0)}
+    return None
 
 
 # --------------------------------------------------------------- live feed ---

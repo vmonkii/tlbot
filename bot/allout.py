@@ -2516,6 +2516,48 @@ class AllOutScanner:
         cache[key] = (now, why)
         return why
 
+    def _poc_watch_hits(self, symbol: str, price: float, now: float) -> list[dict[str, Any]]:
+        """Queue POC-retest entries only when the live quote touches the armed POC."""
+        try:
+            from bot import poc_watch
+            hits = poc_watch.check(symbol, price, now)
+        except Exception:  # noqa: BLE001 - a level watch must never stop the scan
+            return []
+        if not hits:
+            return []
+        taken: set[str] = set()
+        try:
+            taken.update(str(k) for k in (self.positions or {}))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            for item in self.chart_queue or ():
+                if item:
+                    taken.add(str(item[0]))
+        except Exception:  # noqa: BLE001
+            pass
+        done: list[dict[str, Any]] = []
+        for hit in hits:
+            if symbol in taken:
+                continue
+            try:
+                why = self.request_chart_entry(
+                    symbol, int(hit["side"]), float(hit["risk"]), float(hit["rr"]),
+                    label=str(hit.get("label") or ""), tf=int(hit.get("tf") or 300),
+                    ref_price=float(hit.get("price") or price))
+            except Exception as exc:  # noqa: BLE001
+                why = f'poc queue failed ({type(exc).__name__})'
+            if why:
+                hit["note"] = str(why)
+                log.debug("poc hit skipped %s: %s", symbol, why)
+                continue
+            taken.add(symbol)
+            done.append(hit)
+            log.info("poc hit queued: %s side=%+d level=%.6g quote=%.6g",
+                     hit.get("label") or symbol, int(hit.get("side") or 0),
+                     float(hit.get("level") or 0.0), price)
+        return done
+
     async def _tick(self, symbol: str, price: float, now: float, bid: float | None = None) -> None:
         from bot.engine import _symbol_meta
         tick_meta, tick_value_meta = _symbol_meta(symbol)
@@ -2530,6 +2572,7 @@ class AllOutScanner:
             pass
         self._quote_ts[symbol] = now
         self.last_symbol, self.last_price = symbol, price
+        self._poc_watch_hits(symbol, price, now)
         p = self.positions.get(symbol)
         holding = p is not None
         if not holding:

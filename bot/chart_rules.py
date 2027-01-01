@@ -1,13 +1,14 @@
 """Active trading rules for the bot (overhaul 2026-12-31).
 
-The bot trades ONLY these sixteen rules. Six are universal chart rules (the
-same settings on all seven markets), four are NAS100 order-flow rules found
-by a 26.1M-sequence scan of broker bars (tools/sequence_scan.py), three are
-footprint-imbalance rules for NAS100, US30 and EURUSD/GBPUSD, and three are
-the ATM session rules. Every rule below was tested with measured spread
-costs; see data/daily_consistency.json ->
-atm_model_futures_recheck.chart_winlab_2026_12_31, the sequence scan and
-footprint_orderflow_2027_01_01.
+The bot trades ONLY these eighteen rules. Six are universal chart rules (the
+same settings on all seven markets), nine are order-flow rules: four NAS100
+rules found by a 26.1M-sequence scan of broker bars (tools/sequence_scan.py),
+three footprint-imbalance rules for NAS100, US30 and EURUSD/GBPUSD, and two
+POC-retest rules for NAS100 and EURUSD, and three are the ATM session rules.
+Every rule below was tested with measured spread costs; see
+data/daily_consistency.json ->
+atm_model_futures_recheck.chart_winlab_2026_12_31, the sequence scan,
+footprint_orderflow_2027_01_01 and poc_watch_execution_2027_01_01.
 
 Entry bars come from the ACTIVE BROKER's own candle feed (TradeLocker), the
 same price series as the broker chart. There is no fallback to public data:
@@ -30,6 +31,11 @@ ATM rules (1m bars, New York sessions):
                             displacement, stop at the sweep extreme + 0.1 ATR,
                             break-even at +0.5R, target 1.5R
 
+The two POC-retest rules do not enter at market on the signal bar close. They
+arm the footprint bar POC (the price with the most traded volume) and
+bot.poc_watch enters only when the broker quote touches that level. The stop
+and target are measured from the real fill with the signal bar ATR.
+
 Fixed exits only: stop and target are set at entry; there is NO trailing stop
 and NO partial exit. Break-even is used only where the ATM rule was tested
 with it (xauusd_am). Hold time: chart rules exit at the close of the last
@@ -37,7 +43,7 @@ tested bar (48 bars on 5m = 4h, 72 bars on 15m = 18h, 48 bars on 15m = 12h);
 ATM rules exit at the end of the New York day.
 
 Learning over time: every closed trade is logged per rule, and a fresh replay
-on the latest bars runs every 30 minutes for ALL sixteen rules. There are NO
+on the latest bars runs every 30 minutes for ALL eighteen rules. There are NO
 performance guard rails: no rule is paused, no daily loss/target/trade cap, no
 loss-streak pause and no same-day cooldown block a rule trade. A losing rule
 keeps replaying and reporting its stats. When two rules signal the same market
@@ -185,6 +191,22 @@ FLOW_RULES = (
     _flow("CHART_OF_FP_IMB_15M_FX", "of_fp_imb_15m_fx", "15m", "of_fp_imb", 0, 3.0, 8.0,
           96, (0, 24), fp_levels=2, fp_ratio=0.1, fp_filter="strong", fp_min=0.15,
           side_mode="short", fp_lag=1, markets=("EURUSD", "GBPUSD")),
+    # Real CME NQ footprint preview (Feb-Mar 2025): short POC retest all day.
+    # Price closed below the lag-safe footprint POC after strong sell flow and
+    # the short fires only when price rallies back to that POC. Three-bar lag
+    # (15 minutes on 5m) fits the free delayed tickstream feed. Positive in
+    # train, validation and test at 0, 1 and 3 bars of footprint lag.
+    _flow("CHART_OF_FP_POC_5M_NAS100", "of_fp_poc_5m_nas100", "5m", "of_fp_poc", 0, 3.0, 8.0,
+          96, (0, 24), fp_ratio=0.05, fp_levels=0, fp_poc=0.0, fp_filter="none",
+          side_mode="short", fp_lag=3, touch_bars=8, entry_mode="poc_touch",
+          markets=("NAS100",)),
+    # Dukascopy EURUSD footprint (Dec 2026): short POC retest after sell flow
+    # with negative POC imbalance. Positive in train, validation and test at
+    # 0, 1 and 3 bars of footprint lag.
+    _flow("CHART_OF_FP_POC_5M_FX", "of_fp_poc_5m_fx", "5m", "of_fp_poc", 0, 3.0, 8.0,
+          96, (0, 24), fp_ratio=0.15, fp_levels=0, fp_poc=0.15, fp_filter="none",
+          side_mode="short", fp_lag=3, touch_bars=8, entry_mode="poc_touch",
+          markets=("EURUSD",)),
 )
 ATM_RULES = (
     _atm("ATM_NAS100_all", "NAS100", "nas100_all", "all", "presweep", "extreme", 0.05, "range", 1.0,
@@ -1089,6 +1111,11 @@ def revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str, Any]
         state["footprint"] = footprint.feed_status()
     except Exception:  # noqa: BLE001 - status only
         pass
+    try:
+        from bot import poc_watch
+        state["poc_watch"] = poc_watch.status(now=now)
+    except Exception:  # noqa: BLE001 - status only
+        pass
     _MEM["last_revalidate"] = now
     _user_state(uid)["last_revalidate"] = now
     _save_state()
@@ -1147,6 +1174,15 @@ def rule_report(uid: Any, fresh: bool = False) -> list[dict[str, Any]]:
 # -------------------------------------------------------------------- poll ---
 def _age_ms(now: float, tf_ms: int) -> float:
     return (float(now) * 1000.0) % tf_ms
+
+
+def _footprint_ready(market: str, tf_seconds: int, t_ms: int) -> bool:
+    """True when the footprint bar this signal bar needs is already stored."""
+    try:
+        from bot import footprint
+        return bool(footprint.has_bar(market, tf_seconds, t_ms))
+    except Exception:  # noqa: BLE001 - missing state must not stop other rules
+        return False
 
 
 def _chart_due(rule: dict[str, Any], now: float) -> bool:
@@ -1301,6 +1337,8 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
         tfs = int(rule["tf"])
         tf_ms = tfs * 1000
         expected = int((now * 1000.0) // tf_ms * tf_ms) - tf_ms
+        fp_rule = str(rule.get("kind") or "").startswith("of_fp_")
+        fp_lag = int(rule.get("fp_lag", 0) or 0) if fp_rule else 0
         for market in (rule.get("markets") or MARKETS):
             if wanted is not None and (market, rule["setup"], tfs) not in wanted:
                 continue
@@ -1308,6 +1346,10 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
                 continue
             ck = ("chart", rule["id"], market)
             if _CHECKED.get(ck) == expected:
+                continue
+            # Wait for the exact footprint bar this rule reads. The poll retries
+            # on the next pass when the free feed writes it a few seconds late.
+            if fp_rule and not _footprint_ready(market, tfs, expected - fp_lag * tf_ms):
                 continue
             try:
                 bars = (fetch(market, INTERVAL[rule["timeframe"]], 1200) if fetch is not None
@@ -1323,6 +1365,28 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
                 pass
             sig = evaluate_chart(rule, market, bars, now=now)
             if sig is None:
+                continue
+            if str(rule.get("entry_mode") or "") == "poc_touch":
+                key = f"{rule['prefix']}|{market}|{rule['setup']}|{sig['bar_t']}"
+                if key in seen:
+                    continue
+                try:
+                    from bot import poc_watch
+                    armed = poc_watch.arm(
+                        market, rule_id=rule["id"], label=sig["label"], side=sig["side"],
+                        level=float(sig.get("poc_level") or 0.0), risk=float(sig["risk"]),
+                        rr=float(sig["rr"]), tf=tfs, bar_t=int(sig["bar_t"]),
+                        touch_bars=int(sig.get("touch_bars") or 2), uid=uid, now=now)
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("poc arm failed for %s (%s)", market, type(exc).__name__)
+                    continue
+                if not armed:
+                    continue
+                seen[key] = now
+                _save_seen()
+                log.info("poc watch armed: %s side=%+d level=%.6g touch_bars=%d",
+                         sig["label"], int(sig["side"]), float(sig.get("poc_level") or 0.0),
+                         int(sig.get("touch_bars") or 2))
                 continue
             _queue(rule, market, sig)
     return queued
