@@ -39,17 +39,17 @@ _TL_STRIKES = 0
 _TL_COOLDOWN_NOTE = ""
 _TL_LAST_LIMIT_AT = 0.0
 _TL_QUIET_RESET_SECONDS = 600.0   # keep growing backoff for 10 min after a 1015
-_TL_GLOBAL_INTERVAL = 0.40         # at most ~2.5 TradeLocker requests per second overall
-_TL_QUOTE_INTERVAL = 0.50          # max 2 quote calls per second
+_TL_GLOBAL_INTERVAL = 1.00         # at most ~1 TradeLocker request per second overall
+_TL_QUOTE_INTERVAL = 1.00          # max 1 quote call per second (Cloudflare blocks faster polls)
 _TL_BUCKET_INTERVAL = {
     "quotes": _TL_QUOTE_INTERVAL,
-    "positions": 2.50,             # position reads are the strictest endpoint
+    "positions": 3.00,             # position reads are the strictest endpoint
     "accounts": 2.00,
     "orders": 1.00,
     "instruments": 2.00,
     "history": 1.50,
     "session": 1.00,
-    "default": 0.75,
+    "default": 1.00,
 }
 _TL_POSITIONS_CACHE_TTL = 4.0
 
