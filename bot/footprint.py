@@ -574,6 +574,32 @@ def _tsu_of(row: dict[str, Any]) -> int:
     return int(ts * 1_000_000.0)
 
 
+def _tickstream_http(url: str, headers: dict[str, str], timeout: float = 35.0) -> bytes:
+    """GET a tickstream URL and keep its API error code and message on failure."""
+    try:
+        return _http_bytes(url, headers=headers, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        code = ""
+        message = ""
+        try:
+            body = exc.read(600).decode("utf-8", "replace")
+            try:
+                doc = json.loads(body)
+                err = doc.get("error") if isinstance(doc, dict) else None
+                if isinstance(err, dict):
+                    code = str(err.get("code") or "")
+                    message = str(err.get("message") or "")
+                else:
+                    message = body
+            except Exception:  # noqa: BLE001 - non-JSON error page
+                message = body
+        except Exception:  # noqa: BLE001 - error body may be unavailable
+            pass
+        detail = " ".join(x.strip() for x in (code, message) if x and x.strip())[:260]
+        raise RuntimeError(f"tickstream HTTP {exc.code}" +
+                           (f": {detail}" if detail else "")) from None
+
+
 def tickstream_ticks(market: str, start_ms: int, end_ms: int, *, key: str | None = None,
                      max_ticks: int = 500_000, after_tsu: int = 0) -> list[dict[str, Any]]:
     """Free tickstream REST ticks for one market (15-minute delayed on free plan)."""
@@ -583,7 +609,6 @@ def tickstream_ticks(market: str, start_ms: int, end_ms: int, *, key: str | None
     sym = tickstream_symbol(market)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     out: list[dict[str, Any]] = []
-    seen: set[tuple[int, float, float, str]] = set()
     cur_ms = int(start_ms)
     end_ms = int(end_ms)
     while cur_ms < end_ms and len(out) < max_ticks:
@@ -594,10 +619,10 @@ def tickstream_ticks(market: str, start_ms: int, end_ms: int, *, key: str | None
             guard += 1
             params = {
                 "symbol": sym, "start": int(window_start // 1000),
-                "end": int(stop_ms // 1000), "limit": 100000, "order": "asc",
+                "end": int(stop_ms // 1000), "limit": 10000, "order": "asc",
             }
             url = f"{TICKSTREAM_API}/ticks?" + urllib.parse.urlencode(params)
-            raw = _http_bytes(url, headers=headers, timeout=35)
+            raw = _tickstream_http(url, headers, timeout=35)
             doc = json.loads(raw.decode("utf-8"))
             rows = doc.get("ticks") if isinstance(doc, dict) else doc
             if not isinstance(rows, list) or not rows:
@@ -608,9 +633,11 @@ def tickstream_ticks(market: str, start_ms: int, end_ms: int, *, key: str | None
                 if not isinstance(row, dict):
                     continue
                 tsu = _tsu_of(row)
+                # Track the page's last tick even when it is a duplicate of
+                # the previous poll, so pagination can still move forward.
+                last_tsu = max(last_tsu, tsu)
                 if tsu <= after_tsu:
                     continue
-                last_tsu = max(last_tsu, tsu)
                 t_ms = tsu / 1000.0
                 if t_ms < start_ms or t_ms > end_ms:
                     continue
@@ -622,22 +649,29 @@ def tickstream_ticks(market: str, start_ms: int, end_ms: int, *, key: str | None
                 if price <= 0 or size <= 0:
                     continue
                 side = str(row.get("side", "unknown"))
-                sig = (tsu, price, size, side)
-                if sig in seen:
-                    continue
-                seen.add(sig)
+                # Identical rows are separate fills: never drop duplicates.
                 out.append({"ts_event": t_ms, "tsu": tsu, "price": price, "size": size,
                             "side": side})
                 added += 1
             truncated = bool(doc.get("truncated")) if isinstance(doc, dict) else False
-            if not truncated or added == 0 or last_tsu <= 0:
+            if not truncated or last_tsu <= 0:
                 break
-            next_start = int(last_tsu // 1_000_000)
-            if next_start <= int(window_start // 1000):
-                next_start = int(window_start // 1000) + 1
-            if next_start * 1000 >= stop_ms:
+            last_sec = int(last_tsu // 1_000_000)
+            start_sec = int(window_start // 1000)
+            # Docs: when truncated, discard the last second from this page and
+            # request again from that second, so every fill in it arrives once.
+            keep = [r for r in out if int(r["tsu"]) // 1_000_000 < last_sec]
+            if len(keep) == len(out):
+                # All rows sit in the last second; move past it so the loop ends.
+                next_sec = last_sec + 1
+            else:
+                out = keep
+                next_sec = last_sec
+            if next_sec <= start_sec:
+                next_sec = start_sec + 1
+            if next_sec * 1000 >= stop_ms:
                 break
-            window_start = next_start * 1000
+            window_start = next_sec * 1000
         cur_ms = stop_ms
     return out
 

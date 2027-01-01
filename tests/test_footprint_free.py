@@ -4,6 +4,7 @@ import urllib.parse
 from datetime import datetime, timezone
 
 import numpy as np
+import pytest
 
 from bot import footprint as FP
 from bot import orderflow as OF
@@ -85,6 +86,7 @@ def test_tickstream_rest_parses_real_cme_ticks(monkeypatch):
     assert rows[1]["ts_event"] == BASE_MS + 1000 and rows[1]["side"] == "sell"
     query = urllib.parse.parse_qs(urllib.parse.urlparse(calls["url"]).query)
     assert query["symbol"] == ["NQ"] and query["order"] == ["asc"]
+    assert query["limit"] == ["10000"]
     assert calls["auth"] == "Bearer ts-test"
     assert FP.tickstream_symbol("NAS100") == "NQ" and FP.tickstream_symbol("US30") == "YM"
     assert FP.TICKSTREAM["USDJPY"]["flip"] is True
@@ -94,6 +96,49 @@ def test_tickstream_rest_parses_real_cme_ticks(monkeypatch):
     bars = FP.tickstream_bars("NAS100", start, end, tfs=(300,))[300]
     assert len(bars) == 1
     assert bars[0]["buy"] == 3 and bars[0]["sell"] == 2 and bars[0]["delta"] == 1
+
+
+def test_tickstream_keeps_identical_fills_and_pages_by_last_second(monkeypatch):
+    calls = []
+    t0, t1, t2 = BASE_MS, BASE_MS + 1000, BASE_MS + 2000
+    fill = {"tsu": t1 * 1000, "price": 101.0, "size": 2, "side": "buy"}
+    pages = [
+        {"ticks": [{"tsu": t0 * 1000, "price": 100.0, "size": 1, "side": "buy"},
+                   dict(fill), dict(fill)], "truncated": True, "count": 3},
+        {"ticks": [dict(fill), dict(fill),
+                   {"tsu": t2 * 1000, "price": 102.0, "size": 1, "side": "sell"}],
+         "truncated": False, "count": 3},
+    ]
+
+    def fake_http(url, headers=None, timeout=30.0):
+        calls.append(url)
+        return json.dumps(pages[len(calls) - 1]).encode("utf-8")
+
+    monkeypatch.setattr(FP, "_http_bytes", fake_http)
+    rows = FP.tickstream_ticks("NAS100", BASE_MS, BASE_MS + 3_600_000, key="ts-test")
+    # The partial last second of page 1 is dropped, then page 2 returns all
+    # fills in that second. Identical rows stay as separate fills.
+    assert [int(r["ts_event"]) for r in rows] == [t0, t1, t1, t2]
+    assert len(calls) == 2
+    q2 = urllib.parse.parse_qs(urllib.parse.urlparse(calls[1]).query)
+    assert int(q2["start"][0]) == t1 // 1000
+
+
+def test_tickstream_http_error_shows_api_code_and_message(monkeypatch):
+    import io
+    import urllib.error
+
+    def boom(url, headers=None, timeout=30.0):
+        raise urllib.error.HTTPError(
+            url, 400, "Bad Request", {},
+            io.BytesIO(b'{"error":{"code":"bad_request","message":"limit must be 10000 or less","status":400}}'))
+
+    monkeypatch.setattr(FP, "_http_bytes", boom)
+    with pytest.raises(RuntimeError) as excinfo:
+        FP.tickstream_ticks("NAS100", BASE_MS, BASE_MS + 3_600_000, key="ts-test")
+    msg = str(excinfo.value)
+    assert "tickstream HTTP 400" in msg
+    assert "bad_request" in msg and "limit must be 10000 or less" in msg
 
 
 def test_footprint_imbalance_rule_uses_prior_bar_with_fp_lag():
