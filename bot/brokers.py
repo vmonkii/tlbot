@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
+import random
 import threading
 import time
 import uuid
@@ -20,26 +22,34 @@ class BrokerApiError(RuntimeError):
     pass
 
 
+log = logging.getLogger(__name__)
+
 # ---------------------------------------------------------------------------
 # TradeLocker request gate (shared by every client in this process)
 #
-# TradeLocker's API sits behind Cloudflare and has strict per-endpoint limits.
-# This gate ONLY spaces requests so the bot does not send bursts. It never
-# pauses trading: a rate-limit error is reported and retried on the next scan.
+# TradeLocker's API sits behind Cloudflare. The gate spaces every request,
+# caps the total request rate, and puts ALL callers on one shared cooldown
+# when Cloudflare answers 1015 or HTTP 429. Without the shared cooldown one
+# blocked thread kept retrying and extended the IP ban for every component.
 # ---------------------------------------------------------------------------
 _TL_GATE_LOCK = threading.Lock()
 _TL_NEXT_SLOT_AT: dict[str, float] = {}
-_TL_GLOBAL_INTERVAL = 0.10
-_TL_QUOTE_INTERVAL = 0.20          # max ~5 quote calls per second
+_TL_COOLDOWN_UNTIL = 0.0
+_TL_STRIKES = 0
+_TL_COOLDOWN_NOTE = ""
+_TL_GLOBAL_INTERVAL = 0.40         # at most ~2.5 TradeLocker requests per second overall
+_TL_QUOTE_INTERVAL = 0.50          # max 2 quote calls per second
 _TL_BUCKET_INTERVAL = {
     "quotes": _TL_QUOTE_INTERVAL,
-    "positions": 1.05,             # TradeLocker allows ~1 position read per second
-    "accounts": 0.55,              # account state ~4 calls per 2 seconds
-    "orders": 0.50,
-    "instruments": 0.50,
-    "session": 0.20,
-    "default": 0.25,
+    "positions": 2.50,             # position reads are the strictest endpoint
+    "accounts": 2.00,
+    "orders": 1.00,
+    "instruments": 2.00,
+    "history": 1.50,
+    "session": 1.00,
+    "default": 0.75,
 }
+_TL_POSITIONS_CACHE_TTL = 4.0
 
 # The broker's instrument list is reused for a short time so a scan of many
 # markets does not fetch it once per market.
@@ -51,10 +61,13 @@ _TL_SYMBOL_MISS_TTL = 900.0
 
 
 def _reset_tradelocker_rate_limit_state() -> None:
-    """Test helper: clear the shared TradeLocker gate state."""
+    """Test helper: clear the shared TradeLocker gate and cooldown state."""
+    global _TL_COOLDOWN_UNTIL, _TL_STRIKES, _TL_COOLDOWN_NOTE
     with _TL_GATE_LOCK:
         _TL_NEXT_SLOT_AT.clear()
-
+        _TL_COOLDOWN_UNTIL = 0.0
+        _TL_STRIKES = 0
+        _TL_COOLDOWN_NOTE = ""
 
 def _tl_bucket_for(fn_name: str) -> str:
     n = (fn_name or "").lower()
@@ -66,6 +79,8 @@ def _tl_bucket_for(fn_name: str) -> str:
         return "orders"
     if "position" in n:
         return "positions"
+    if any(k in n for k in ("history", "candle")):
+        return "history"
     if any(k in n for k in ("quote", "asking_price", "last_price", "latest_price", "price")):
         return "quotes"
     if "instrument" in n:
@@ -143,12 +158,55 @@ def _tl_retry_after_seconds(exc: Exception) -> float | None:
     return min(value, 3600.0)
 
 
+def _tl_cooldown_remaining(now: float | None = None) -> float:
+    """Seconds left on the shared TradeLocker cooldown (0 when open)."""
+    now = time.time() if now is None else float(now)
+    with _TL_GATE_LOCK:
+        return max(0.0, _TL_COOLDOWN_UNTIL - now)
+
+
+def _tl_note_rate_limit(exc: Exception) -> tuple[float, str]:
+    """One 1015/429 pauses every TradeLocker caller with growing backoff."""
+    global _TL_COOLDOWN_UNTIL, _TL_STRIKES, _TL_COOLDOWN_NOTE
+    retry_after = _tl_retry_after_seconds(exc)
+    kind = _tl_rate_limit_kind(exc)
+    now = time.time()
+    with _TL_GATE_LOCK:
+        if now < _TL_COOLDOWN_UNTIL:
+            return _TL_COOLDOWN_UNTIL - now, _TL_COOLDOWN_NOTE or kind
+        _TL_STRIKES += 1
+        if retry_after:
+            delay = min(max(retry_after, 1.0), 3600.0)
+        else:
+            base = 45.0 * (2 ** min(_TL_STRIKES - 1, 3))   # 45, 90, 180, 300
+            delay = min(300.0, max(45.0, base * random.uniform(0.85, 1.15)))
+        _TL_COOLDOWN_UNTIL = now + delay
+        _TL_COOLDOWN_NOTE = (f"TradeLocker {kind}; pausing all TradeLocker calls "
+                             f"~{int(math.ceil(delay))}s.")
+        log.warning("%s", _TL_COOLDOWN_NOTE)
+        return delay, _TL_COOLDOWN_NOTE
+
+
+def _tl_note_success() -> None:
+    """A real TradeLocker call worked: reset the strike count after cooldown."""
+    global _TL_STRIKES, _TL_COOLDOWN_NOTE
+    with _TL_GATE_LOCK:
+        if time.time() >= _TL_COOLDOWN_UNTIL:
+            _TL_STRIKES = 0
+            _TL_COOLDOWN_NOTE = ""
+
+
 def _tl_wait_for_slot(fn_name: str) -> None:
-    """Space TradeLocker calls with a shared gate; never busy-spin on a block."""
+    """Space TradeLocker calls; fail fast during the shared cooldown."""
     bucket = _tl_bucket_for(fn_name)
     interval = _TL_BUCKET_INTERVAL.get(bucket, _TL_BUCKET_INTERVAL["default"])
     while True:
         with _TL_GATE_LOCK:
+            remaining = _TL_COOLDOWN_UNTIL - time.time()
+            if remaining > 0:
+                raise BrokerApiError(
+                    f"TradeLocker rate limit; cooling down ~{int(math.ceil(remaining))}s; retry later."
+                )
             now = time.monotonic()
             wait = max(
                 _TL_NEXT_SLOT_AT.get("_global", 0.0),
@@ -891,11 +949,21 @@ class TradeLockerBrokerClient:
                 log_level="error",
             )
         _tl_disable_sdk_retry(self._tl)
+        # Never dump Cloudflare HTML pages into the log. The bot logs one clean
+        # warning from the shared cooldown instead.
+        try:
+            tl_log = getattr(self._tl, "log", None)
+            if tl_log is not None:
+                tl_log.setLevel(logging.CRITICAL)
+        except Exception:  # noqa: BLE001 - logging must never block login
+            pass
+        logging.getLogger("tradelocker.tradelocker_api").setLevel(logging.CRITICAL)
         self._account_acc_num: dict[str, int] = {}
         self._symbol_cache: dict[str, int] = {}
         self._symbol_specs_cache: dict[str, dict[str, Any]] = {}
         self._symbol_fail_until: dict[str, float] = {}
         self._instrument_list_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._positions_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
         self._selected_acc_num = credentials.get("selected_acc_num")
         self._instrument_map_raw = credentials.get("instrument_map_json")
 
@@ -961,23 +1029,27 @@ class TradeLockerBrokerClient:
         for attempt in range(1, max_attempts + 1):
             _tl_wait_for_slot(fn_name)
             try:
-                return fn(*args, **kwargs)
+                result = fn(*args, **kwargs)
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 if _tl_is_rate_limit_error(exc):
                     retry_after = _tl_retry_after_seconds(exc)
+                    delay, _note = _tl_note_rate_limit(exc)
                     wait_note = (f"; broker asks to wait ~{int(math.ceil(retry_after))}s"
-                                 if retry_after else "")
+                                 if retry_after else f"; pausing ~{int(math.ceil(delay))}s")
                     err = BrokerApiError(
                         f"TradeLocker {_tl_rate_limit_kind(exc)}; broker-side rate limit"
                         f"{wait_note}; retrying on the next scan."
                     )
-                    err.retry_after = retry_after   # type: ignore[attr-defined]
+                    err.retry_after = retry_after or delay   # type: ignore[attr-defined]
                     raise err from exc
                 if attempt >= max_attempts or not self._is_transient_tl_error(exc):
                     raise
                 time.sleep(delay_seconds)
                 delay_seconds = min(delay_seconds * 2.0, 4.0)
+            else:
+                _tl_note_success()
+                return result
         if last_error:
             raise last_error
         raise BrokerApiError("TradeLocker call failed after retries.")
@@ -1563,7 +1635,8 @@ class TradeLockerBrokerClient:
         every lookup uses the active account only.
         """
         for name in ("_symbol_cache", "_symbol_specs_cache", "_details_cache", "_fx_usd_cache",
-                     "_instrument_names_cache", "_session_cache", "_symbol_fail_until"):
+                     "_instrument_names_cache", "_session_cache", "_symbol_fail_until",
+                     "_positions_cache"):
             cache = self.__dict__.get(name)
             if isinstance(cache, dict):
                 cache.clear()
@@ -2143,7 +2216,7 @@ class TradeLockerBrokerClient:
         cache = self.__dict__.setdefault("_candle_cache", {})
         key = (instrument_id, resolution, limit)
         hit = cache.get(key)
-        if hit and hit[1] == closed_open and time.time() - hit[0] <= 6.0:
+        if hit and hit[1] == closed_open and time.time() - hit[0] <= 120.0:
             return [dict(b) for b in hit[2]]
         fetch = getattr(self._tl, "get_price_history", None)
         if not callable(fetch):
@@ -2232,8 +2305,19 @@ class TradeLockerBrokerClient:
         return account_report._rows_from_orders(self, records, {})
 
     # ---- open positions (read side) --------------------------------------
-    def _open_position_records(self, account_id: str | None) -> list[dict[str, Any]] | None:
-        """Raw open position rows for the selected account; None if the SDK cannot list them."""
+    def _invalidate_positions_cache(self) -> None:
+        """Forget cached position rows after any order, close or stop change."""
+        cache = self.__dict__.get("_positions_cache")
+        if isinstance(cache, dict):
+            cache.clear()
+
+    def _open_position_records(self, account_id: str | None, *,
+                               force: bool = False) -> list[dict[str, Any]] | None:
+        """Raw open position rows for the selected account; None if the SDK cannot list them.
+
+        Rows are cached briefly so adoption, exit sync and UI reads share one
+        position request instead of several calls per second.
+        """
         selected_account_id = str(account_id).strip() if account_id is not None else ""
         account_context_selected, _ = self._select_account_context(account_id)
         if selected_account_id and not account_context_selected:
@@ -2243,7 +2327,15 @@ class TradeLockerBrokerClient:
         getter = getattr(self._tl, "get_all_positions", None)
         if not callable(getter):
             return None
-        return _records_from_any(self._call_with_retry(getter))
+        cache = self.__dict__.setdefault("_positions_cache", {})
+        cache_key = selected_account_id or ""
+        now = time.monotonic()
+        hit = cache.get(cache_key)
+        if not force and hit and now - hit[0] <= _TL_POSITIONS_CACHE_TTL:
+            return [dict(r) for r in hit[1]]
+        rows = [r for r in _records_from_any(self._call_with_retry(getter)) if isinstance(r, dict)]
+        cache[cache_key] = (now, [dict(r) for r in rows])
+        return rows
 
     def _instrument_id_names(self) -> dict[int, str]:
         """Instrument id -> broker name map, cached until the account changes."""
@@ -2430,8 +2522,7 @@ class TradeLockerBrokerClient:
             )
 
         instrument_id = self._resolve_instrument_id(symbol)
-        positions_payload = self._call_with_retry(get_positions)
-        records = _records_from_any(positions_payload)
+        records = self._open_position_records(account_id, force=True) or []
 
         closed = 0
         last_error: Exception | None = None
@@ -2497,6 +2588,7 @@ class TradeLockerBrokerClient:
                 if partial_remaining is not None:
                     partial_remaining -= float(close_quantity or 0.0)
 
+        self._invalidate_positions_cache()
         if closed == 0 and last_error is not None:
             raise BrokerApiError(
                 f"TradeLocker close_position failed for {symbol}: {last_error}"
@@ -2533,8 +2625,7 @@ class TradeLockerBrokerClient:
 
         instrument_id = self._resolve_instrument_id(symbol)
         opposite_side = "sell" if normalized_desired_side == "buy" else "buy"
-        positions_payload = self._call_with_retry(get_positions)
-        records = _records_from_any(positions_payload)
+        records = self._open_position_records(account_id, force=True) or []
         closed_positions = 0
         for row in records:
             raw_instrument_id = (
@@ -2584,6 +2675,7 @@ class TradeLockerBrokerClient:
                 ) from exc
             if close_result is not False:
                 closed_positions += 1
+        self._invalidate_positions_cache()
         return {"closed_positions": closed_positions}
 
     def place_market_order(
@@ -2739,6 +2831,7 @@ class TradeLockerBrokerClient:
                 continue
             if order_id is None or order_id is False:
                 continue
+            self._invalidate_positions_cache()
             return {"order": "placed", "order_id": str(order_id), "quantity": float(quantity)}
 
         last_error = first_error or type_error
@@ -2811,8 +2904,7 @@ class TradeLockerBrokerClient:
             if side < 0 and snapped <= current_price:
                 return {"modified": False, "reason": "stop_below_market_short"}
 
-        positions_payload = self._call_with_retry(get_positions)
-        records = _records_from_any(positions_payload)
+        records = self._open_position_records(account_id, force=False) or []
 
         modified = 0
         skipped_worse = 0
@@ -2892,6 +2984,8 @@ class TradeLockerBrokerClient:
             if result is not False and result is not None:
                 modified += 1
 
+        if modified > 0:
+            self._invalidate_positions_cache()
         if modified == 0 and last_error is not None:
             raise BrokerApiError(
                 f"TradeLocker modify_position failed for {symbol}: {last_error}"

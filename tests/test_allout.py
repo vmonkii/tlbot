@@ -763,7 +763,10 @@ def test_tradelocker_rate_limit_mapping_and_retry_after():
 
     from types import SimpleNamespace
 
+    from bot import brokers
     from bot.brokers import TradeLockerBrokerClient, BrokerApiError, _tl_is_rate_limit_error, _tl_retry_after_seconds
+
+    brokers._reset_tradelocker_rate_limit_state()
 
     class Boom(Exception):
         def __init__(self):
@@ -787,6 +790,7 @@ def test_tradelocker_rate_limit_mapping_and_retry_after():
     assert "broker-side rate limit" in msg
     assert "wait ~45s" in msg
     assert "retrying on the next scan" in msg
+    brokers._reset_tradelocker_rate_limit_state()
     assert got.value.retry_after == 45.0
 
 

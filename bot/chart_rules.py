@@ -1078,7 +1078,10 @@ def revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str, Any]
                 raise
         return None
 
+    rate_blocked = False
     for rule in RULES:
+        if rate_blocked:
+            break
         rs = _rule_state(uid, rule["id"])
         parts: dict[str, float] = dict(rs.get("replay") or {})
         markets = (rule["market"],) if rule.get("market") else tuple(rule.get("markets") or MARKETS)
@@ -1086,8 +1089,14 @@ def revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str, Any]
             try:
                 bars = _load_bars(market, INTERVAL[rule["timeframe"]],
                                   limit_atm if rule["kind"] == "atm" else limit_chart)
-            except Exception:  # noqa: BLE001 - one data error must not stop the review
+            except Exception as exc:  # noqa: BLE001 - one data error must not stop the review
                 out["errors"] += 1
+                low = str(exc).lower()
+                if any(k in low for k in ("rate limit", "1015", "429", "too many", "cooling down")):
+                    # Stop the whole review during a broker cooldown instead of
+                    # cycling through every rule and extending the block.
+                    rate_blocked = True
+                    break
                 continue
             if not bars:
                 continue

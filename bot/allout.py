@@ -125,7 +125,7 @@ def _trim_instrument_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 HISTORY_ATTEMPTS = 3          # candle-seed retries before we fall back to ticking
-TRAIL_SYNC_SECONDS = 1.0      # how often a real account's trailing stop is pushed
+TRAIL_SYNC_SECONDS = 15.0     # how often a real account's trailing stop is pushed
 FADE_CHASE_ATR = 0.8          # alert already stretched this far from its prior 5 bars -> fade other side
 PROTECT_ACT_R = 0.10          # arm protection once a trade reaches +0.10R
 PROTECT_LOCK_R = 0.05         # locked profit floor (in R) after activation
@@ -137,7 +137,7 @@ ADOPT_PROTECT_LOCK_R = 0.05   # adopted positions: lock +0.05R
 ADOPT_PROTECT_TRAIL_R = 0.15  # adopted positions: trail 0.15R behind the best price
 LEVEL_MAP = {'gex_call_wall': 'call_wall', 'gex_put_wall': 'put_wall',
              'gex_flip': 'gamma_flip', 'iv_upper': 'iv_upper', 'iv_lower': 'iv_lower'}
-QUOTE_INTERVAL = 2.0          # calm polling: 10 markets need far fewer broker calls than 0.75s
+QUOTE_INTERVAL = 3.0          # calm polling: fewer broker calls per minute
 LEVEL_TTL = 900
 ERROR_TTL = 90.0      # an error stays visible this long (longer than a dashboard refresh), unless a position is orphaned
 RATE_LIMIT_MIN_BACKOFF = 30.0   # first broker rate-limit pause before jitter (seconds)
@@ -1445,7 +1445,7 @@ class AllOutScanner:
             return
         if self._rate_limited(now):
             return
-        self._pos_check_at = now + 5.0
+        self._pos_check_at = now + 15.0
         rows: list[dict[str, Any]] | None = None
         lister = getattr(client, 'list_open_positions', None)
         if callable(lister):
@@ -1544,7 +1544,7 @@ class AllOutScanner:
         return None
 
     async def _refresh_balance(self, now: float) -> None:
-        if not self.plan.real or now - self._balance_ts < 15.0 or self._rate_limited(now):
+        if not self.plan.real or now - self._balance_ts < 30.0 or self._rate_limited(now):
             return
         self._balance_ts = now
         try:
@@ -2398,7 +2398,8 @@ class AllOutScanner:
             return
         if self._rate_limited(now):
             return
-        if now - self._stop_sync_ts < TRAIL_SYNC_SECONDS or abs(p.stop - p.sent_stop) < 1e-12:
+        min_step = max(abs(float(p.entry)) * 0.0002, abs(float(p.trail)) * 0.05, 1e-12)
+        if now - self._stop_sync_ts < TRAIL_SYNC_SECONDS or abs(p.stop - p.sent_stop) < min_step:
             return
         pusher = getattr(self._client, 'update_stop', None) or getattr(self._client, 'modify_position_stop', None)
         if callable(pusher):
@@ -2630,7 +2631,7 @@ class AllOutScanner:
                     await self._reverse(p, exit_px, now)
             else:
                 await self._push_stop(p, now)
-                if self.plan.real and now - self._last_sync.get(symbol, 0.0) >= 2.0:
+                if self.plan.real and now - self._last_sync.get(symbol, 0.0) >= 10.0:
                     await self._sync_position(p, exit_px, now)
             # Falls through on purpose: the market we are in keeps building its
             # bar series, so the indicators are current the moment we are flat.

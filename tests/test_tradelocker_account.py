@@ -267,7 +267,29 @@ def test_get_open_position_reports_open_and_flat():
     assert pos["entry_price"] == pytest.approx(1.07)
     assert client.get_open_position(account_id="2284270", symbol="ETHUSD") is None
     client._tl.rows = []
+    client._invalidate_positions_cache()
     assert client.get_open_position(account_id="2284270", symbol="EURUSD") is None
+
+
+def test_position_reads_share_one_short_cache():
+    client = _positions_client([
+        {"id": 3, "tradableInstrumentId": 4664, "side": "sell", "qty": 1.0, "avgPrice": 1.07},
+    ])
+    calls = []
+    original = client._tl.get_all_positions
+
+    def counted():
+        calls.append(1)
+        return original()
+
+    client._tl.get_all_positions = counted
+    assert client.list_open_positions(account_id="2284270")
+    assert client.get_open_position(account_id="2284270", symbol="EURUSD")
+    assert client.list_open_positions(account_id="2284270")
+    assert len(calls) == 1
+    client._invalidate_positions_cache()
+    assert client.list_open_positions(account_id="2284270")
+    assert len(calls) == 2
 
 
 def test_select_account_context_clears_old_account_caches():
@@ -439,8 +461,9 @@ def _reset_tl_rate_gate():
     brokers._reset_tradelocker_rate_limit_state()
 
 
-def test_tradelocker_rate_limit_does_not_block_next_call():
+def test_tradelocker_rate_limit_pauses_every_caller():
     import requests
+    from bot import brokers
 
     calls = []
 
@@ -456,8 +479,12 @@ def test_tradelocker_rate_limit_does_not_block_next_call():
     client._tl = TL()
     with pytest.raises(BrokerApiError, match="Cloudflare 1015"):
         client._call_with_retry(client._tl.get_quotes, 4709)
-    # No long cooldown: the next attempt is allowed right away (only gate spacing).
-    with pytest.raises(BrokerApiError, match="retrying on the next scan"):
+    # Shared cooldown blocks the next call without touching the broker network.
+    with pytest.raises(BrokerApiError, match="cooling down"):
+        client._call_with_retry(client._tl.get_quotes, 4690)
+    assert calls == [4709]
+    brokers._reset_tradelocker_rate_limit_state()
+    with pytest.raises(BrokerApiError, match="Cloudflare 1015"):
         client._call_with_retry(client._tl.get_quotes, 4690)
     assert calls == [4709, 4690]
 
@@ -533,7 +560,7 @@ def test_sdk_shaped_429_html_error_without_response_is_rate_limit():
     assert brokers._tl_is_rate_limit_error(html403) is True
 
 
-def test_plain_429_does_not_block_next_call():
+def test_plain_429_pauses_next_call():
     import requests
 
     calls = []
@@ -548,10 +575,11 @@ def test_plain_429_does_not_block_next_call():
 
     client = object.__new__(TradeLockerBrokerClient)
     client._tl = TL()
-    for instrument_id in (4709, 4690):
-        with pytest.raises(BrokerApiError, match="HTTP 429"):
-            client._call_with_retry(client._tl.get_quotes, instrument_id)
-    assert calls == [4709, 4690]
+    with pytest.raises(BrokerApiError, match="HTTP 429"):
+        client._call_with_retry(client._tl.get_quotes, 4709)
+    with pytest.raises(BrokerApiError, match="cooling down"):
+        client._call_with_retry(client._tl.get_quotes, 4690)
+    assert calls == [4709]
 
 
 def test_sdk_builtin_retry_is_disabled_on_client():
