@@ -261,3 +261,124 @@ def test_allout_scanner_offers_no_old_modes_without_legacy_flag(tmp_path):
     old = AllOutScanner(1, cfg, Brain(tmp_path / "b.db"),
                         {"exec": "paper", "scope": "all", "style": "rapid", "legacy_modes": True})
     assert old.modes and old.modes != ()
+
+
+# ------------------------------------------ background watch / auto-return ---
+def _fake_sig(rule: dict, market: str) -> dict:
+    return {"market": market, "side": 1, "risk": 1.0, "rr": float(rule.get("rr") or 3.0),
+            "label": CR.label_for(rule, market), "tf": int(rule["tf"]),
+            "bar_t": 1700000000000, "close": 100.0, "stop_level": None,
+            "target_level": None, "rule_id": rule["id"]}
+
+
+def _fake_eval(ids: set[str]):
+    def fake_eval(rule, market, bars, now=None):
+        rid = rule["id"] if isinstance(rule, dict) else rule
+        if rid not in ids:
+            return None
+        obj = rule if isinstance(rule, dict) else CR.RULE_BY_ID[rid]
+        return _fake_sig(obj, market)
+    return fake_eval
+
+
+def test_replay_guard_uses_newest_trades_and_pauses_after_recent_losses():
+    rule = CR.RULE_BY_ID["CHART_RSI2_5m_22_24"]
+    rs = CR._rule_state(1, rule["id"])
+    replay = {f"NAS100|{i}": 5.0 for i in range(12)}           # old winners
+    replay.update({f"NAS100|{12 + i}": -0.5 for i in range(20)})  # recent losers
+    rs["replay"] = replay
+    rows = CR._replay_rows(replay)
+    assert [x["k"] for x in rows[-2:]] == ["NAS100|30", "NAS100|31"]
+    CR._apply_replay_guard(1, rule, rs, 5000.0)
+    assert rs["paused"] is True and rs.get("paused_by") == "replay"
+    assert rs["replay_stats"]["n"] == 20 and rs["replay_stats"]["sum_r"] == -10.0
+
+
+def test_paused_rule_stays_paused_when_latest_replay_trades_lose():
+    rule = CR.RULE_BY_ID["ATM_NAS100_all"]
+    rs = CR._rule_state(1, rule["id"])
+    rs["paused"] = True
+    rs["paused_by"] = "replay"
+    replay = {f"NAS100|{i}": 1.0 for i in range(15)}
+    replay.update({f"NAS100|{15 + i}": -0.4 for i in range(5)})   # latest 5 lose
+    rs["replay"] = replay
+    CR._apply_replay_guard(1, rule, rs, 5000.0)
+    assert rs["paused"] is True
+
+
+def test_paused_rule_returns_on_five_fresh_profitable_replay_trades():
+    rule = CR.RULE_BY_ID["CHART_EMA_PB_5m_00_02"]
+    label = CR.label_for(rule, "EURUSD")
+    for _ in range(15):
+        CR.note_trade(1, label, symbol="EURUSD", net=-50.0, risk_money=100.0, mode="demo", now=1000.0)
+    rs = CR._rule_state(1, rule["id"])
+    assert rs["paused"] is True and rs["paused_by"] == "live" and len(rs["live"]) == 15
+    rs["replay"] = {f"EURUSD|{i}": 0.3 for i in range(5)}
+    CR._apply_replay_guard(1, rule, rs, 5000.0)
+    assert rs["paused"] is False
+    assert rs["live"] == [] and rs["stats"]["n"] == 0
+
+
+def test_paused_rule_keeps_replaying_in_background_and_returns(monkeypatch):
+    rule = CR.RULE_BY_ID["CHART_RSI2_5m_22_24"]
+    label = CR.label_for(rule, "NAS100")
+    for _ in range(15):
+        CR.note_trade(1, label, symbol="NAS100", net=-50.0, risk_money=100.0, mode="demo", now=1000.0)
+    assert CR._rule_state(1, rule["id"])["paused"] is True
+    trades = [{"rule_id": rule["id"], "market": "NAS100", "bar_t": 500 + i, "side": 1,
+               "r": 0.4, "reason": "target", "exit_t": 500 + i + 1} for i in range(6)]
+    monkeypatch.setattr(CR, "replay_chart",
+                        lambda r, m, b: trades if r["id"] == rule["id"] and m == "NAS100" else [])
+    bars = [{"t": 10_000 + i * 300_000, "o": 1.0, "h": 1.1, "l": 0.9, "c": 1.0} for i in range(3)]
+    out = CR.revalidate(1, fetch=lambda m, i, l: bars, now=5000.0)
+    rs = CR._rule_state(1, rule["id"])
+    assert len(rs["replay"]) == 6          # the paused rule kept replaying
+    assert rs["paused"] is False
+    assert rule["id"] in out["resumed"]
+    assert CR.paused_reason(1, label) == ""
+
+
+def test_rule_report_ranks_rules_by_recent_replay_profitability():
+    best = CR.RULE_BY_ID["CHART_EMA_PB_5m_00_02"]
+    worst = CR.RULE_BY_ID["ATM_NAS100_all"]
+    CR._rule_state(1, best["id"])["replay"] = {f"NAS100|{i}": 0.5 for i in range(8)}
+    CR._rule_state(1, worst["id"])["replay"] = {f"NAS100|{i}": -0.5 for i in range(8)}
+    rows = {r["id"]: r for r in CR.rule_report(1)}
+    assert rows[best["id"]]["rank"] == 1
+    assert rows[best["id"]]["replay"]["n"] == 8
+    assert rows[best["id"]]["replay"]["exp_r"] == 0.5
+    assert rows[worst["id"]]["rank"] == 9
+    assert rows[worst["id"]]["replay"]["sum_r"] == -4.0
+
+
+def test_paused_rule_does_not_block_an_active_rule_on_the_same_market(monkeypatch):
+    stale = "chart NAS100 rsi2_5m_22_24 5m"
+    for _ in range(15):
+        CR.note_trade(1, stale, symbol="NAS100", net=-50.0, risk_money=100.0, mode="demo", now=1000.0)
+    assert "CHART_RSI2_5m_22_24 is paused" in CR.paused_reason(1, stale)
+    monkeypatch.setattr(CR, "evaluate_chart", _fake_eval({"CHART_RSI2_5m_22_24", "CHART_EMA_PB_5m_22_24"}))
+    monkeypatch.setenv("CHART_RULES_ONLY", "RSI2_5M_22_24,EMA_PB_5M_22_24")
+    end = datetime(2026, 12, 29, 21, 55, tzinfo=NY)
+    bars = _chart_bars(end)
+    now = end.timestamp() + 300 + 1.0
+    sc = _Sc()
+    queued = CR.poll(_Bot(sc), 1, fetch=lambda m, i, l: bars, now=now)
+    assert len(queued) == 7
+    assert all("ema_pb_5m_22_24" in q for q in queued)
+    assert len(sc.calls) == 7 and all("ema_pb_5m_22_24" in c["label"] for c in sc.calls)
+
+
+def test_more_profitable_recent_rule_wins_the_same_market_signal(monkeypatch):
+    good = CR.RULE_BY_ID["CHART_EMA_PB_5m_22_24"]
+    CR._rule_state(1, good["id"])["replay"] = {f"NAS100|{i}": 0.5 for i in range(10)}
+    assert CR.recent_expectancy(1, good["id"]) == pytest.approx(0.5)
+    monkeypatch.setattr(CR, "evaluate_chart", _fake_eval({"CHART_RSI2_5m_22_24", "CHART_EMA_PB_5m_22_24"}))
+    monkeypatch.setenv("CHART_RULES_ONLY", "RSI2_5M_22_24,EMA_PB_5M_22_24")
+    end = datetime(2026, 12, 29, 21, 55, tzinfo=NY)
+    bars = _chart_bars(end)
+    now = end.timestamp() + 300 + 1.0
+    sc = _Sc()
+    queued = CR.poll(_Bot(sc), 1, fetch=lambda m, i, l: bars, now=now)
+    assert len(queued) == 7
+    assert all("ema_pb_5m_22_24" in q for q in queued)
+    assert len(sc.calls) == 7 and all("ema_pb_5m_22_24" in c["label"] for c in sc.calls)

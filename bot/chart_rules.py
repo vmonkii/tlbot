@@ -30,11 +30,15 @@ tested bar (48 bars on 5m = 4h, 72 bars on 15m = 18h, 48 bars on 15m = 12h);
 ATM rules exit at the end of the New York day.
 
 Learning over time: every closed trade is logged per rule, and a fresh replay
-on the latest bars runs every 30 minutes. A rule is paused automatically when
-its recent live results or its fresh replay turn clearly negative, and it
-comes back only when the fresh replay turns positive again. Decisions are
-written to <storage>/chart_rules_state.json. No other setup can be switched on
-by the learning code.
+on the latest bars runs every 30 minutes for ALL nine rules, including paused
+ones. A paused rule keeps running in that background replay; it is never
+deleted or forgotten. It comes back automatically when its last 20 fresh
+replay trades are net positive with at least 5 trades and the latest 5 are
+also net positive. A rule is paused automatically when its recent live results
+or its fresh replay turn clearly negative. When two rules signal the same
+market at the same bar, the rule with the better recent replay expectancy is
+queued first. Decisions are written to <storage>/chart_rules_state.json. No
+other setup can be switched on by the learning code.
 """
 from __future__ import annotations
 
@@ -732,8 +736,11 @@ GUARD_LIVE_N = 15
 GUARD_LIVE_SUM = -4.0
 GUARD_REPLAY_N = 10
 GUARD_REPLAY_SUM = -4.0
+RECENT_N = 20              # recent fresh replay trades used for guard + ranking
+RETURN_MIN_N = 5           # recent replay trades needed to bring a paused rule back
 _LIVE_KEEP = 40
 _REPLAY_KEEP = 60
+_RULE_ORDER = {r["id"]: i for i, r in enumerate(RULES)}
 
 
 def _base_dir() -> Path:
@@ -909,38 +916,64 @@ def _resume(uid: Any, rule: dict[str, Any], reason: str, now: float, *, by: str)
         log.info("chart rule resumed: %s (%s)", rule["id"], reason)
 
 
-def _replay_rows(parts: dict[str, float]) -> list[dict[str, Any]]:
+def _bar_t(key: Any) -> int:
+    """Bar time (ms) from a replay key 'MARKET|bar_t'; 0 when unknown."""
     try:
-        items = sorted(parts.items(), key=lambda kv: float(kv[1]))
+        return int(str(key).rsplit("|", 1)[-1])
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _replay_rows(parts: dict[str, float]) -> list[dict[str, Any]]:
+    """Replay trades in entry-bar time order (newest last)."""
+    try:
+        items = sorted(parts.items(), key=lambda kv: (_bar_t(kv[0]), str(kv[0])))
+        return [{"k": k, "r": float(v)} for k, v in items]
     except Exception:  # noqa: BLE001
         return []
-    return [{"k": k, "r": float(v)} for k, v in items]
+
+
+def recent_expectancy(uid: Any, rule_id: str) -> float:
+    """Average R of this rule's last RECENT_N fresh replay trades (0.0 when few)."""
+    try:
+        rs = _rule_state(uid, rule_id)
+        st = _summ(_replay_rows(rs.get("replay") or {})[-RECENT_N:])
+        if int(st.get("n") or 0) < RETURN_MIN_N:
+            return 0.0
+        return float(st.get("exp_r") or 0.0)
+    except Exception:  # noqa: BLE001
+        return 0.0
 
 
 def _apply_replay_guard(uid: Any, rule: dict[str, Any], rs: dict[str, Any], now: float) -> None:
     rows = _replay_rows(rs.get("replay") or {})
-    n, total = _recent_sum(rows, 20)
-    rs["replay_stats"] = _summ(rows[-20:]) if rows else _summ([])
+    n, total = _recent_sum(rows, RECENT_N)
+    rs["replay_stats"] = _summ(rows[-RECENT_N:]) if rows else _summ([])
     if not rows:
         return
     if not rs.get("paused"):
         if n >= GUARD_REPLAY_N and total <= GUARD_REPLAY_SUM:
             _pause(uid, rule, f"fresh replay last {n} trades sum {total:+.2f}R", now, by="replay")
         return
-    # paused: come back only when the fresh replay has turned positive again
-    if rs.get("paused_by") == "replay":
-        if n >= GUARD_REPLAY_N and total > 0 and rs["replay_stats"].get("exp_r", 0.0) > 0:
-            _resume(uid, rule, f"fresh replay turned positive ({total:+.2f}R / {n} trades)", now, by="replay")
-    elif rs.get("paused_by") == "live":
-        if n >= GUARD_REPLAY_N and total > 0 and rs["replay_stats"].get("exp_r", 0.0) > 0:
-            rs["live"] = []          # fresh start after a replay-verified resume
-            rs["stats"] = _summ([])
-            _resume(uid, rule, f"fresh replay positive ({total:+.2f}R / {n} trades)", now, by="replay")
+    # A paused rule stays in the background replay. It comes back when the fresh
+    # replay on recent bars is profitable again: the last RECENT_N replay trades
+    # sum positive with positive expectancy, and the latest RETURN_MIN_N trades
+    # are also net positive.
+    tail_n, tail_sum = _recent_sum(rows, RETURN_MIN_N)
+    positive = bool(n >= RETURN_MIN_N and total > 0 and tail_n >= RETURN_MIN_N and tail_sum > 0
+                    and float(rs["replay_stats"].get("exp_r") or 0.0) > 0)
+    if not positive:
+        return
+    if rs.get("paused_by") == "live":
+        rs["live"] = []          # fresh start after a replay-verified resume
+        rs["stats"] = _summ([])
+    why = f"fresh replay profitable again ({total:+.2f}R / {n} trades, latest {tail_n} {tail_sum:+.2f}R)"
+    _resume(uid, rule, why, now, by="replay")
 
 
 def revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str, Any]]] | None = None,
                now: float | None = None, limit_chart: int = 400, limit_atm: int = 1000) -> dict[str, Any]:
-    """Replay every active rule on the latest real bars and update the guard."""
+    """Replay every rule (paused or active) on the latest real bars and update the guard."""
     now = time.time() if now is None else float(now)
     out: dict[str, Any] = {"trades": 0, "paused": [], "resumed": [], "errors": 0}
     for rule in RULES:
@@ -972,7 +1005,7 @@ def revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str, Any]
                 parts[f"{market}|{x['bar_t']}"] = round(float(x["r"]), 4)
                 out["trades"] += 1
         if len(parts) > _REPLAY_KEEP:
-            newest = sorted(parts.items(), key=lambda kv: kv[1])[-_REPLAY_KEEP:]
+            newest = sorted(parts.items(), key=lambda kv: (_bar_t(kv[0]), str(kv[0])))[-_REPLAY_KEEP:]
             parts = dict(newest)
         rs["replay"] = parts
         was_paused = bool(rs.get("paused"))
@@ -1011,10 +1044,13 @@ def rule_report(uid: Any, fresh: bool = False) -> list[dict[str, Any]]:
     if fresh:
         _STATE = None
     rows: list[dict[str, Any]] = []
+    scores: list[float] = []
     for rule in RULES:
         rs = _rule_state(uid, rule["id"])
         live = _summ(list(rs.get("live") or []))
-        replay = _replay_rows(rs.get("replay") or {})[-20:]
+        replay = _replay_rows(rs.get("replay") or {})[-RECENT_N:]
+        recent = _summ(replay)
+        scores.append(float(recent.get("exp_r") or 0.0) if int(recent.get("n") or 0) >= RETURN_MIN_N else 0.0)
         rows.append({
             "id": rule["id"], "prefix": rule["prefix"], "setup": rule["setup"],
             "market": rule.get("market") or "all", "timeframe": rule["timeframe"],
@@ -1023,8 +1059,13 @@ def rule_report(uid: Any, fresh: bool = False) -> list[dict[str, Any]]:
             "stop_atr": rule.get("stop_atr"), "rr": rule.get("rr"),
             "hold_hours": rule.get("hold_hours"), "be": rule.get("be", 0.0),
             "paused": bool(rs.get("paused")), "pause_reason": rs.get("pause_reason") or "",
-            "live": live, "replay": _summ(replay), "replay_n": len(rs.get("replay") or {}),
+            "paused_by": rs.get("paused_by") or "", "resumed_at": rs.get("resumed_at") or 0.0,
+            "live": live, "replay": recent, "replay_n": len(rs.get("replay") or {}),
+            "rank": 0,
         })
+    order = sorted(range(len(rows)), key=lambda i: (-scores[i], i))
+    for pos, i in enumerate(order, 1):
+        rows[i]["rank"] = pos
     return rows
 
 
@@ -1088,27 +1129,30 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
         if key in seen:
             return
         reason = paused_reason(uid, sig["label"])
-        taken_now.add(market)
-        why = ""
-        if not reason:
-            try:
-                try:
-                    why = sc.request_chart_entry(
-                        market, sig["side"], sig["risk"], sig["rr"], label=sig["label"], tf=tf,
-                        ref_price=sig["close"], stop_level=sig.get("stop_level"),
-                        target_level=sig.get("target_level"))
-                except TypeError:  # lightweight test/custom scanner without target_level
-                    why = sc.request_chart_entry(
-                        market, sig["side"], sig["risk"], sig["rr"], label=sig["label"], tf=tf,
-                        ref_price=sig["close"], stop_level=sig.get("stop_level"))
-            except Exception as exc:  # noqa: BLE001
-                log.debug("chart rule queue failed for %s (%s)", market, type(exc).__name__)
-                return
-        seen[key] = now
-        _save_seen()
         if reason:
+            # A paused rule stays in the background replay, but it must not
+            # block another (active) rule from taking this market this bar.
+            seen[key] = now
+            _save_seen()
             log.info("chart rule paused, skipped %s: %s", sig["label"], reason)
             return
+        taken_now.add(market)
+        why = ""
+        try:
+            try:
+                why = sc.request_chart_entry(
+                    market, sig["side"], sig["risk"], sig["rr"], label=sig["label"], tf=tf,
+                    ref_price=sig["close"], stop_level=sig.get("stop_level"),
+                    target_level=sig.get("target_level"))
+            except TypeError:  # lightweight test/custom scanner without target_level
+                why = sc.request_chart_entry(
+                    market, sig["side"], sig["risk"], sig["rr"], label=sig["label"], tf=tf,
+                    ref_price=sig["close"], stop_level=sig.get("stop_level"))
+        except Exception as exc:  # noqa: BLE001
+            log.debug("chart rule queue failed for %s (%s)", market, type(exc).__name__)
+            return
+        seen[key] = now
+        _save_seen()
         if why:
             log.debug("chart rule skipped %s: %s", market, why)
             return
@@ -1116,9 +1160,37 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
         log.info("chart rule queued: %s side=%+d risk=%.6g rr=%.2f",
                  sig["label"], sig["side"], sig["risk"], sig["rr"])
 
-    # --- universal chart rules -------------------------------------------
-    for rule in CHART_RULES:
+    # Most profitable first: the rule with the best recent fresh-replay
+    # expectancy gets the market when two active rules signal the same bar.
+    ranked = sorted(RULES, key=lambda r: (-recent_expectancy(uid, r["id"]), _RULE_ORDER.get(r["id"], 0)))
+    for rule in ranked:
         if only is not None and rule["id"] not in only and rule["setup"].upper() not in only:
+            continue
+        if rule["kind"] == "atm":
+            market = rule["market"]
+            if wanted is not None and (market, rule["setup"], 60) not in wanted:
+                continue
+            if not _atm_due(rule, now) or market in blocked or market in taken_now:
+                continue
+            expected = int((now * 1000.0) // 60_000 * 60_000) - 60_000
+            ck = ("atm", rule["id"], market)
+            if _CHECKED.get(ck) == expected:
+                continue
+            try:
+                bars = (fetch(market, "1", 1000) if fetch is not None
+                        else tradingview.history_bars(market, "1", 1000))
+            except Exception as exc:  # noqa: BLE001
+                log.debug("atm rule bars failed for %s (%s)", market, type(exc).__name__)
+                continue
+            if not bars:
+                continue
+            try:
+                _CHECKED[ck] = int(float(sorted(bars, key=lambda b: float(b["t"]))[-1]["t"]))
+            except Exception:  # noqa: BLE001
+                pass
+            sig = evaluate_atm(rule, market, bars, now=now)
+            if sig is not None:
+                _queue(rule, market, sig)
             continue
         if not _chart_due(rule, now):
             continue
@@ -1149,34 +1221,4 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
             if sig is None:
                 continue
             _queue(rule, market, sig)
-
-    # --- ATM session rules -----------------------------------------------
-    for rule in ATM_RULES:
-        if only is not None and rule["id"] not in only and rule["setup"].upper() not in only:
-            continue
-        market = rule["market"]
-        if wanted is not None and (market, rule["setup"], 60) not in wanted:
-            continue
-        if not _atm_due(rule, now) or market in blocked or market in taken_now:
-            continue
-        expected = int((now * 1000.0) // 60_000 * 60_000) - 60_000
-        ck = ("atm", rule["id"], market)
-        if _CHECKED.get(ck) == expected:
-            continue
-        try:
-            bars = (fetch(market, "1", 1000) if fetch is not None
-                    else tradingview.history_bars(market, "1", 1000))
-        except Exception as exc:  # noqa: BLE001
-            log.debug("atm rule bars failed for %s (%s)", market, type(exc).__name__)
-            continue
-        if not bars:
-            continue
-        try:
-            _CHECKED[ck] = int(float(sorted(bars, key=lambda b: float(b["t"]))[-1]["t"]))
-        except Exception:  # noqa: BLE001
-            pass
-        sig = evaluate_atm(rule, market, bars, now=now)
-        if sig is None:
-            continue
-        _queue(rule, market, sig)
     return queued
