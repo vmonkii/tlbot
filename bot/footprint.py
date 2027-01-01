@@ -630,7 +630,16 @@ def tickstream_ticks(market: str, start_ms: int, end_ms: int, *, key: str | None
                 "end": int(end_param), "limit": 10000, "order": "asc",
             }
             url = f"{TICKSTREAM_API}/ticks?" + urllib.parse.urlencode(params)
-            raw = _tickstream_http(url, headers, timeout=35)
+            try:
+                raw = _tickstream_http(url, headers, timeout=35)
+            except RuntimeError as exc:
+                if "bad_range" in str(exc).lower():
+                    # The free plan clamps end to its latest delayed tick; when
+                    # no newer tick exists yet, start can reach the clamped end.
+                    # Treat that as end of data, not a feed error.
+                    return out
+                raise RuntimeError(f"{exc} [symbol={sym} start={window_sec} end={end_param}]"
+                                   ) from None
             doc = json.loads(raw.decode("utf-8"))
             rows = doc.get("ticks") if isinstance(doc, dict) else doc
             if not isinstance(rows, list) or not rows:
@@ -1122,9 +1131,11 @@ class FootprintFeed:
                 if first:
                     start_ms = now_ms - int(max(1.0, self.backfill_hours) * 3600_000)
                 elif cursor_us > 0:
-                    start_ms = max(0, int(cursor_us // 1000))
+                    # Overlap by 2 seconds so start stays before the API's
+                    # latest tick even before any newer tick arrives.
+                    start_ms = max(0, (int(cursor_us // 1_000_000) - 2) * 1000)
                 else:
-                    start_ms = max(0, last_end_ms - 60_000)
+                    start_ms = max(0, last_end_ms - 3600_000)
                 last_end_ms = now_ms
                 trades: list[dict[str, Any]] = []
                 start_cur = start_ms
@@ -1147,6 +1158,8 @@ class FootprintFeed:
                             agg.add(float(tr["ts_event"]), float(tr["price"]),
                                     float(tr["size"]), sign)
                         self._dirty.set()
+                if first:
+                    log.info("Footprint tickstream %s: initial poll trades=%d", market, len(trades))
                 first = False
                 with self._lock:
                     self._connected.add(market)

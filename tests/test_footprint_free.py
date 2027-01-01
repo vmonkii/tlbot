@@ -166,6 +166,27 @@ def test_tickstream_http_error_shows_api_code_and_message(monkeypatch):
     assert "bad_request" in msg and "limit must be 10000 or less" in msg
 
 
+def test_tickstream_bad_range_returns_rows_collected_so_far(monkeypatch):
+    import io
+    import urllib.error
+
+    calls = []
+
+    def fake_http(url, headers=None, timeout=30.0):
+        calls.append(url)
+        if len(calls) == 1:
+            row = {"tsu": BASE_MS * 1000, "price": 100.5, "size": 1, "side": "buy"}
+            return json.dumps({"ticks": [row], "truncated": False}).encode("utf-8")
+        raise urllib.error.HTTPError(
+            url, 400, "Bad Request", {},
+            io.BytesIO(b'{"error":{"code":"bad_range","message":"start must be before end","status":400}}'))
+
+    monkeypatch.setattr(FP, "_http_bytes", fake_http)
+    # Two hourly windows: first returns one tick, second meets the clamped end.
+    rows = FP.tickstream_ticks("NAS100", BASE_MS, BASE_MS + 7_200_000, key="ts-test")
+    assert len(rows) == 1 and len(calls) == 2
+
+
 def test_footprint_imbalance_rule_uses_prior_bar_with_fp_lag():
     n = 7
     t0 = BASE_MS
