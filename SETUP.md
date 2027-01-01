@@ -107,10 +107,12 @@ Footprint data (buy/sell volume at each price) is free for all seven markets:
 (default 12) sets the startup backfill depth.
 
 Footprint bars also give the POC (price with the most volume). Two rules
-(`CHART_OF_FP_POC_5M_NAS100` on NAS100 and `CHART_OF_FP_POC_5M_FX` on EURUSD)
-wait for a 5m close below POC, then watch every live broker quote. The bot
-sells short only when price touches the POC level inside the next 8 bars.
-If price does not touch the level, the level expires and there is no trade.
+(`CHART_OF_FP_POC_5M_NAS100` on NAS100 and `CHART_OF_FP_POC_15M_FX` on EURUSD)
+wait for a close below POC with strong sell flow, then watch every live broker
+quote. They read a footprint bar delayed by 3 bars (15 minutes on 5m, 45
+minutes on 15m) so a free delayed feed is safe. The bot sells short only when
+price touches the POC level inside the next 8 bars. If price does not touch
+the level, the level expires and there is no trade.
 Armed levels are saved in `poc_watch.json` next to the bot database.
 `chart_rules.revalidate()` reports `poc_watch.hits_total`, `expired_total`
 and `armed_count`.

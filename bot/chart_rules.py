@@ -133,19 +133,26 @@ def _atm(rid, market, setup, sessions, mss, stop, buf, target, rr, *, min_sweep_
     }
 
 
+# Each chart rule trades only the markets where it made money over full-year
+# 2026 cash data (n >= 10 trades, total R > 0). Losing legs were removed:
+# USDJPY on five rules, US30 on the two 5m EMA pullback rules, SPX500 on
+# EMA 5m 00:00-02:00, EURUSD on two rules, plus legs with under 10 trades.
+# Full-year result: +541.7R vs +460.3R, max drawdown 35.6R vs 45.8R, and all
+# 12 months positive instead of 10. Futures Dec 2026 agreed on the big cuts.
 CHART_RULES = (
     _chart("CHART_RSI2_5m_22_24", "rsi2_5m_22_24", "5m", "rsi2", "e50", 2.0, 5.0, 48, (22, 24),
-           lo=10.0, hi=90.0),
+           lo=10.0, hi=90.0, markets=("NAS100", "XAUUSD")),
     _chart("CHART_EMA_PB_5m_22_24", "ema_pb_5m_22_24", "5m", "ema_pullback", "e200", 1.5, 3.0, 48,
-           (22, 24), touch=0.1),
+           (22, 24), touch=0.1, markets=("NAS100", "SPX500", "XAUUSD")),
     _chart("CHART_EMA_PB_5m_00_02", "ema_pb_5m_00_02", "5m", "ema_pullback", "none", 1.5, 5.0, 48,
-           (0, 2), touch=0.1),
+           (0, 2), touch=0.1, markets=("NAS100", "XAUUSD")),
     _chart("CHART_RSI2_15m_08_10", "rsi2_15m_08_10", "15m", "rsi2", "e50", 1.5, 4.0, 72, (8, 10),
-           lo=10.0, hi=90.0),
+           lo=10.0, hi=90.0, markets=("NAS100", "SPX500", "US30", "XAUUSD", "EURUSD")),
     _chart("CHART_RSI2_15m_09_11", "rsi2_15m_09_11", "15m", "rsi2", "e50", 2.0, 4.0, 72, (9, 11),
-           lo=10.0, hi=90.0),
+           lo=10.0, hi=90.0,
+           markets=("NAS100", "SPX500", "US30", "XAUUSD", "EURUSD", "GBPUSD")),
     _chart("CHART_RSI2_15m_22_24", "rsi2_15m_22_24", "15m", "rsi2", "e50", 1.5, 3.0, 48, (22, 24),
-           lo=10.0, hi=90.0),
+           lo=10.0, hi=90.0, markets=("NAS100", "SPX500", "US30", "XAUUSD")),
 )
 def _flow(rid, setup, timeframe, kind, trend, stop_atr, rr, max_hold, window, **extra):
     """Order-flow chart rule built from broker OHLCV bars plus footprint data."""
@@ -200,11 +207,13 @@ FLOW_RULES = (
           96, (0, 24), fp_ratio=0.05, fp_levels=0, fp_poc=0.0, fp_filter="none",
           side_mode="short", fp_lag=3, touch_bars=8, entry_mode="poc_touch",
           markets=("NAS100",)),
-    # Dukascopy EURUSD footprint (Dec 2026): short POC retest after sell flow
-    # with negative POC imbalance. Positive in train, validation and test at
-    # 0, 1 and 3 bars of footprint lag.
-    _flow("CHART_OF_FP_POC_5M_FX", "of_fp_poc_5m_fx", "5m", "of_fp_poc", 0, 3.0, 8.0,
-          96, (0, 24), fp_ratio=0.15, fp_levels=0, fp_poc=0.15, fp_filter="none",
+    # Dukascopy EURUSD 15m footprint (Oct-Nov 2026 scan, confirmed on Dec 2026):
+    # short POC retest after strong sell flow. Oct-Nov n=55 +28.4R (folds
+    # +13.5/+10.1/+4.8); Dec n=28 +22.2R (folds +7.4/+4.8/+10.1); positive at
+    # 0, 1 and 3 bars of footprint lag. Three 15m bars = 45 minutes of delay.
+    # Replaces the 5m EURUSD POC rule that was only +0.1R on Oct-Nov.
+    _flow("CHART_OF_FP_POC_15M_FX", "of_fp_poc_15m_fx", "15m", "of_fp_poc", 0, 3.0, 8.0,
+          96, (0, 24), fp_ratio=0.15, fp_levels=0, fp_poc=0.0, fp_filter="none",
           side_mode="short", fp_lag=3, touch_bars=8, entry_mode="poc_touch",
           markets=("EURUSD",)),
 )

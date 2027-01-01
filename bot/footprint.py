@@ -381,6 +381,11 @@ def trades_from_dukascopy(doc: dict[str, Any], *, flip: bool = False,
     askVolumes are trades at the ask (buy aggressor), bidVolumes are trades at
     the bid (sell aggressor). The footprint price is the mid quote. Volumes are
     divided by 1e6 like Dukascopy's own SDK (relative size is what matters).
+
+    Some hours publish one fixed volume on every quote (for example 290 ask
+    and 220 bid on indices). That is a placeholder, not real size: trusting
+    it makes every bar the same positive delta. When both arrays are constant,
+    use the tick rule instead (up-tick buys, down-tick sells, flat splits).
     """
     if not isinstance(doc, dict):
         return []
@@ -402,6 +407,21 @@ def trades_from_dukascopy(doc: dict[str, Any], *, flip: bool = False,
         ask_i = int(round(float(ask0) / mult))
     except (TypeError, ValueError, OverflowError):
         return []
+    def _constant_volumes(seq: Any) -> bool:
+        first: float | None = None
+        for idx, x in enumerate(seq or ()):
+            try:
+                v = float(x or 0.0)
+            except (TypeError, ValueError):
+                return False
+            if idx == 0:
+                first = v
+            elif v != first:
+                return False
+        return first is not None
+
+    placeholder_volumes = (_constant_volumes(doc.get("bidVolumes"))
+                           and _constant_volumes(doc.get("askVolumes")))
     ts = 0
     out: list[dict[str, Any]] = []
     scale = float(volume_scale) if volume_scale else 1.0
@@ -420,10 +440,19 @@ def trades_from_dukascopy(doc: dict[str, Any], *, flip: bool = False,
         price = (bid_i + ask_i) * 0.5 * mult
         if price <= 0 or not math.isfinite(price):
             continue
-        # Some Dukascopy instruments (US30, quiet gold ticks) publish equal
-        # bid/ask volumes. Then use the tick rule: an up-tick is buying volume
-        # and a down-tick is selling volume. Unchanged ticks stay split evenly.
-        if ask_vol == bid_vol and ask_vol > 0:
+        # Constant volume arrays are placeholders. Also use the tick rule for
+        # equal bid/ask volumes: an up-tick is buying volume and a down-tick is
+        # selling volume. Unchanged ticks stay split evenly.
+        if placeholder_volumes:
+            total = ask_vol + bid_vol
+            if total > 0:
+                if prev_price is None or price > prev_price:
+                    ask_vol, bid_vol = total, 0.0
+                elif price < prev_price:
+                    ask_vol, bid_vol = 0.0, total
+                else:
+                    ask_vol = bid_vol = total * 0.5
+        elif ask_vol == bid_vol and ask_vol > 0:
             if prev_price is None or price > prev_price:
                 ask_vol, bid_vol = ask_vol + bid_vol, 0.0
             elif price < prev_price:

@@ -11082,7 +11082,7 @@
    "CHART_OF_FP_IMB_15M_00_24",
    "CHART_OF_FP_IMB_15M_09_11",
    "CHART_OF_FP_IMB_15M_FX",
-   "CHART_OF_FP_POC_5M_FX",
+   "CHART_OF_FP_POC_15M_FX",
    "CHART_OF_FP_POC_5M_NAS100",
    "ATM_NAS100_all",
    "ATM_SPX500_am",
@@ -12197,6 +12197,38 @@
     "Signal-bar scans use stored history, not forward trades. No profit is guaranteed."
    ],
    "live_run": "dispatched after code commit f38bfaf; check latest Live bot run"
+  },
+  "upgrade_loops_2027_01_01": {
+   "generated_at": "2027-01-01 21:15 UTC",
+   "what": "Upgrade loops over the whole bot: 3 upgrades accepted, then 5 loops in a row with no upgrade.",
+   "accepted": {
+    "loop1_footprint_decoder": {
+     "change": "Dukascopy constant placeholder bid/ask volumes now fall back to the tick rule.",
+     "evidence": "NAS100 290/220 and US30 120/120 constant arrays made every bar delta +0.137255; fixed in bot/footprint.py; test_dukascopy_constant_placeholder_volumes_use_tick_rule passes."
+    },
+    "loop2_chart_market_restriction": {
+     "change": "6 chart rules limited to 22 market legs with full-year 2026 cash total_r > 0 and n >= 10.",
+     "evidence": "Universal: n=2115, +460.3R, PF 1.321, max DD 45.8R, 10/12 positive months. Restricted: n=1811, +541.7R, PF 1.453, max DD 35.6R, 12/12 positive months. Futures Dec micro kept legs +171.5R vs +159.1R."
+    },
+    "loop3_eurusd_15m_poc": {
+     "change": "Replaced CHART_OF_FP_POC_5M_FX with CHART_OF_FP_POC_15M_FX: EURUSD 15m short POC retest, fp_ratio 0.15, fp_levels 0, fp_poc 0.0, fp_lag 3, touch 8, stop 3 ATR, rr 8, hold 96.",
+     "evidence": "Oct-Nov 2026: n=55, +28.44R, PF 1.88, folds +13.52/+10.10/+4.82, lags 0/1/3 +43.7/+25.5/+28.4R. Dec 2026 holdout: n=28, +22.24R, PF 2.49, folds +7.40/+4.78/+10.07, lags 0/1/3 +23.2/+24.9/+22.2R. Old 5m rule Oct-Nov: n=74, +0.10R, PF 1.00."
+    }
+   },
+   "no_upgrade_loops": [
+    {"loop": 4, "area": "non-POC footprint scan", "checked": "footprint_scan lag 3 on Oct-Nov EURUSD/GBPUSD/USDJPY/XAUUSD: 85.9M combos, 21 passed train/val/test, top 15 replayed on Dec holdout and lags 0/1/3.", "result": "0 passed holdout (most had negative Dec test fold or lag); no rule added."},
+    {"loop": 5, "area": "POC exit grid", "checked": "47 stop/rr/hold exit sets on both live POC rules across samples and lags 0/1/3.", "result": "New EURUSD 15m rule: 0 candidates beat baseline in both Oct-Nov and Dec; best candidate lost 1.78R in Dec. NAS100: best +1.08R only on the single NQ preview sample; rejected. No change."},
+    {"loop": 6, "area": "risk and guards", "checked": "daily_plan.json 9-rule portfolio study on 2026 data: daily loss caps and profit locks.", "result": "Guards cut results; keep them off, risk 0.5% per trade, 7 slots. No change."},
+    {"loop": 7, "area": "live tickstream path", "checked": "live-bot.yml passes TICKSTREAM_API_KEY and FOOTPRINT_LIVE=1; 7 markets map to NQ/ES/YM/GC/6E/6B/6J; DEFAULT_TFS=(300,900); select_source picks tickstream before Dukascopy when the key is set.", "result": "No code change needed. Real tickstream bars still not seen in run logs."},
+    {"loop": 8, "area": "chart cost sensitivity", "checked": "restricted chart portfolio on full-year 2026 cash bars at 1.5x and 2.0x spread.", "result": "1.5x: n=1238, +357.3R, PF 1.438, max DD 38.2R. 2.0x: n=812, +232.6R, PF 1.433, max DD 50.7R. Portfolio stays positive; only small-sample legs turn slightly negative at 2x. No change."}
+   ],
+   "loops_with_no_upgrade_in_a_row": 5,
+   "tests": "38 passed in focused suites (test_chart_rules.py, test_orderflow.py, test_footprint_free.py, test_poc_execution.py); full suite rerun pending after final edits (previous run: 705 passed excluding test_advisor.py, which has an unrelated pre-existing failure).",
+   "not_verified": [
+    "No 95% guarantee of future profit or of a rising equity curve is possible; results are stored-data backtests and selected in-sample.",
+    "Live bot run 53196364750 started before these changes; new code needs a fresh live run and logs to confirm tickstream bars and POC arming.",
+    "EURUSD 15m POC rule and chart restriction are only validated on stored Dukascopy data, not on forward live trades."
+   ]
   }
  }
 }

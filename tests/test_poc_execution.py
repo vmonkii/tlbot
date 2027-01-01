@@ -126,9 +126,9 @@ def test_poc_watch_arms_expires_and_detects_hits_long_and_short():
     assert PW.check("US100", 99.0, now=now + 3) == []
     # Short waits above POC: 1.095 is not a hit, 1.1 is.
     bar_t2 = bar_t + 300_000
-    now2 = bar_t2 / 1000.0 + 301.0
-    assert PW.arm("EURUSD", rule_id="R2", label="chart EURUSD of_fp_poc_5m_fx 5m",
-                  side=-1, level=1.1, risk=0.01, rr=8.0, tf=300, bar_t=bar_t2,
+    now2 = bar_t2 / 1000.0 + 901.0          # 1s after the 15m bar closes
+    assert PW.arm("EURUSD", rule_id="R2", label="chart EURUSD of_fp_poc_15m_fx 15m",
+                  side=-1, level=1.1, risk=0.01, rr=8.0, tf=900, bar_t=bar_t2,
                   touch_bars=1, now=now2) is True
     assert PW.check("EURUSD", 1.095, now=now2 + 1) == []
     hits = PW.check("EURUSD", 1.1, now=now2 + 2)
@@ -141,6 +141,20 @@ def test_poc_watch_arms_expires_and_detects_hits_long_and_short():
     assert PW.check("GBPUSD", 1.2, now=now3 + 301) == []
     st = PW.status(now=now3 + 301)
     assert st["armed_count"] == 0 and st["expired_total"] >= 1 and st["hits_total"] == 2
+
+
+def test_eurusd_15m_poc_rule_is_live_and_uses_safe_lag():
+    from bot import profit_gate
+    rule = CR.RULE_BY_ID["CHART_OF_FP_POC_15M_FX"]
+    assert rule["tf"] == 900 and rule["entry_mode"] == "poc_touch"
+    assert rule["markets"] == ("EURUSD",) and rule["side_mode"] == "short"
+    assert rule["fp_lag"] == 3 and rule["touch_bars"] == 8
+    assert rule["fp_ratio"] == 0.15 and rule["fp_poc"] == 0.0 and rule["fp_levels"] == 0
+    assert rule["stop_atr"] == 3.0 and rule["rr"] == 8.0 and rule["max_hold"] == 96
+    label = CR.label_for(rule, "EURUSD")
+    assert label == "chart EURUSD of_fp_poc_15m_fx 15m"
+    assert profit_gate.chart_strategy_reason("EURUSD", label, 900) == ""
+    assert "CHART_OF_FP_POC_5M_FX" not in CR.RULE_BY_ID
 
 
 def test_poc_rule_poll_arms_watch_instead_of_sending_a_market_entry(monkeypatch):

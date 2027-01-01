@@ -80,15 +80,22 @@ def test_eighteen_active_rules_and_gate_pairs():
     flow = [r for r in CR.RULES if str(r.get("kind") or "").startswith("of_")]
     base_chart = [r for r in chart if r not in flow]
     assert len(chart) == 15 and len(base_chart) == 6 and len(flow) == 9 and len(atm) == 3
-    # 6 universal chart rules on 7 markets, 9 flow rules (10 market pairs), 3 ATM pairs.
-    assert len(CR.CHART_PAIRS) == 6 * 7 and len(CR.FLOW_PAIRS) == 10 and len(CR.ATM_PAIRS) == 3
-    assert len(CR.PAIRS) == 55
+    # 6 chart rules on 22 validated market legs, 9 flow rules (10 market pairs), 3 ATM pairs.
+    assert len(CR.CHART_PAIRS) == 22 and len(CR.FLOW_PAIRS) == 10 and len(CR.ATM_PAIRS) == 3
+    assert len(CR.PAIRS) == 35
     assert CR.MARKETS == ("NAS100", "SPX500", "US30", "XAUUSD", "EURUSD", "GBPUSD", "USDJPY")
-    for m in CR.MARKETS:
-        for r in base_chart:
+    for r in base_chart:
+        allowed = tuple(r.get("markets") or ())
+        assert allowed and set(allowed) <= set(CR.MARKETS)
+        for m in allowed:
             label = CR.label_for(r, m)
             assert profit_gate.chart_strategy_reason(m, label, r["tf"]) == ""
             assert CR.rule_for_label(label)["id"] == r["id"]
+        for m in [x for x in CR.MARKETS if x not in allowed]:
+            label = CR.label_for(r, m)
+            assert profit_gate.chart_strategy_reason(m, label, r["tf"]) != ""
+            assert CR.rule_for_label(label) is None
+    for m in CR.MARKETS:
         # same setup on a wrong timeframe is blocked
         assert profit_gate.chart_strategy_reason(m, f"chart {m} rsi2_5m_22_24 15m", 900) != ""
     assert profit_gate.chart_strategy_reason("US100", "chart US100 rsi2_5m_22_24 5m", 300) == ""
@@ -116,7 +123,7 @@ def test_eighteen_active_rules_and_gate_pairs():
 def test_exit_times_and_break_even_match_the_rules():
     t0 = datetime(2026, 12, 29, 12, 0, tzinfo=NY).timestamp()
     assert CR.exit_ts("chart NAS100 rsi2_5m_22_24 5m", t0) == pytest.approx(t0 + 4 * 3600)
-    assert CR.exit_ts("chart EURUSD ema_pb_5m_00_02 5m", t0) == pytest.approx(t0 + 4 * 3600)
+    assert CR.exit_ts("chart XAUUSD ema_pb_5m_00_02 5m", t0) == pytest.approx(t0 + 4 * 3600)
     assert CR.exit_ts("chart XAUUSD rsi2_15m_08_10 15m", t0) == pytest.approx(t0 + 18 * 3600)
     assert CR.exit_ts("chart XAUUSD rsi2_15m_09_11 15m", t0) == pytest.approx(t0 + 18 * 3600)
     assert CR.exit_ts("chart XAUUSD rsi2_15m_22_24 15m", t0) == pytest.approx(t0 + 12 * 3600)
@@ -132,7 +139,7 @@ def test_exit_times_and_break_even_match_the_rules():
     assert CR.exit_ts("chart EURUSD of_fp_imb_15m_fx 15m", t0) == pytest.approx(t0 + 24 * 3600)
     assert CR.exit_ts("chart GBPUSD of_fp_imb_15m_fx 15m", t0) == pytest.approx(t0 + 24 * 3600)
     assert CR.exit_ts("chart NAS100 of_fp_poc_5m_nas100 5m", t0) == pytest.approx(t0 + 8 * 3600)
-    assert CR.exit_ts("chart EURUSD of_fp_poc_5m_fx 5m", t0) == pytest.approx(t0 + 8 * 3600)
+    assert CR.exit_ts("chart EURUSD of_fp_poc_15m_fx 15m", t0) == pytest.approx(t0 + 24 * 3600)
     assert CR.be_for_label("chart NAS100 of_fp_poc_5m_nas100 5m") == 0.0
     assert CR.be_for_label("atm XAUUSD xauusd_am 1m") == 0.5
     assert CR.be_for_label("atm NAS100 nas100_all 1m") == 0.0
@@ -189,7 +196,10 @@ def test_poll_queues_active_chart_rule_once_per_bar():
     bot = _Bot(sc)
     fetch = lambda market, interval, limit: bars
     queued = CR.poll(bot, 1, fetch=fetch, now=now)
-    assert len(queued) == 7                      # one signal per market, never two rules on one market
+    # One signal per market, never two rules on one market; only markets with
+    # a chart rule for the 22:00-24:00 window can fire here.
+    assert len(queued) == len(sc.calls) == len({c["market"] for c in sc.calls})
+    assert 0 < len(sc.calls) <= 4
     labels = {c["label"] for c in sc.calls}
     assert "chart NAS100 rsi2_5m_22_24 5m" in labels
     for c in sc.calls:
@@ -197,8 +207,9 @@ def test_poll_queues_active_chart_rule_once_per_bar():
         assert c["stop_level"] is None and c["target_level"] is None
         assert c["side"] == 1 and c["ref_price"] > 0 and c["risk"] > 0
     # second poll on the same bar does nothing
+    n_first = len(sc.calls)
     assert CR.poll(bot, 1, fetch=fetch, now=now) == []
-    assert len(sc.calls) == 7
+    assert len(sc.calls) == n_first
 
 
 def test_losing_live_trades_never_pause_or_block_a_rule():
@@ -217,8 +228,8 @@ def test_losing_live_trades_never_pause_or_block_a_rule():
     now = end.timestamp() + 300 + 1.0
     sc = _Sc()
     queued = CR.poll(_Bot(sc), 1, fetch=lambda m, i, l: bars, now=now)
-    assert len(queued) == 7 and all("rsi2_5m_22_24" in q for q in queued)
-    assert len(sc.calls) == 7
+    assert set(queued) == {"chart NAS100 rsi2_5m_22_24 5m", "chart XAUUSD rsi2_5m_22_24 5m"}
+    assert len(sc.calls) == 2
     # weak fresh replay only updates the stats; it never pauses either
     rs["replay"] = {f"NAS100|{i}": -0.5 for i in range(12)}
     CR._apply_replay_guard(1, CR.RULE_BY_ID["CHART_RSI2_5m_22_24"], rs, now + 5)
@@ -328,12 +339,12 @@ def test_legacy_paused_flag_never_blocks_or_shows_as_paused():
 
 def test_live_log_keeps_going_and_positive_replay_updates_stats_only():
     rule = CR.RULE_BY_ID["CHART_EMA_PB_5m_00_02"]
-    label = CR.label_for(rule, "EURUSD")
+    label = CR.label_for(rule, "XAUUSD")
     for _ in range(15):
-        CR.note_trade(1, label, symbol="EURUSD", net=-50.0, risk_money=100.0, mode="demo", now=1000.0)
+        CR.note_trade(1, label, symbol="XAUUSD", net=-50.0, risk_money=100.0, mode="demo", now=1000.0)
     rs = CR._rule_state(1, rule["id"])
     assert rs["paused"] is False and len(rs["live"]) == 15
-    rs["replay"] = {f"EURUSD|{i}": 0.3 for i in range(5)}
+    rs["replay"] = {f"XAUUSD|{i}": 0.3 for i in range(5)}
     CR._apply_replay_guard(1, rule, rs, 5000.0)
     assert rs["replay_stats"]["n"] == 5 and rs["replay_stats"]["sum_r"] == 1.5
     assert len(rs["live"]) == 15          # no guard reset of live results
@@ -385,9 +396,9 @@ def test_losing_rule_never_blocks_a_better_ranked_rule_on_the_same_market(monkey
     now = end.timestamp() + 300 + 1.0
     sc = _Sc()
     queued = CR.poll(_Bot(sc), 1, fetch=lambda m, i, l: bars, now=now)
-    assert len(queued) == 7
+    assert len(queued) == 3
     assert all("ema_pb_5m_22_24" in q for q in queued)
-    assert len(sc.calls) == 7 and all("ema_pb_5m_22_24" in c["label"] for c in sc.calls)
+    assert len(sc.calls) == 3 and all("ema_pb_5m_22_24" in c["label"] for c in sc.calls)
 
 
 def test_more_profitable_recent_rule_wins_the_same_market_signal(monkeypatch):
@@ -401,9 +412,9 @@ def test_more_profitable_recent_rule_wins_the_same_market_signal(monkeypatch):
     now = end.timestamp() + 300 + 1.0
     sc = _Sc()
     queued = CR.poll(_Bot(sc), 1, fetch=lambda m, i, l: bars, now=now)
-    assert len(queued) == 7
+    assert len(queued) == 3
     assert all("ema_pb_5m_22_24" in q for q in queued)
-    assert len(sc.calls) == 7 and all("ema_pb_5m_22_24" in c["label"] for c in sc.calls)
+    assert len(sc.calls) == 3 and all("ema_pb_5m_22_24" in c["label"] for c in sc.calls)
 
 
 # ---------------------------------------------- broker-native entry candles ---
@@ -437,9 +448,9 @@ def test_poll_entries_use_broker_candles_and_never_public_bars(monkeypatch):
     monkeypatch.setattr(CR.tradingview, "history_bars",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("public feed used")))
     queued = CR.poll(_Bot(sc), 1, now=now)
-    assert len(queued) == 7
+    assert set(queued) == {"chart NAS100 rsi2_5m_22_24 5m", "chart XAUUSD rsi2_5m_22_24 5m"}
     assert len(sc._client.calls) >= 1
-    assert all(interval == "5" and limit == 1200 for _sym, interval, limit in sc._client.calls)
+    assert all(interval in ("5", "15") and limit == 1200 for _sym, interval, limit in sc._client.calls)
     # NAS100 is fetched under the broker's own symbol name.
     assert "US100" in {sym for sym, _i, _l in sc._client.calls}
 
@@ -465,8 +476,18 @@ def test_revalidate_caches_each_market_series_once():
         return bars
 
     out = CR.revalidate(1, fetch=fetch, now=5000.0)
-    # 7 markets x (5m, 15m) shared by chart + flow rules, plus 3 ATM 1m series.
-    assert len(calls) == 17
+    # Every active rule's allowed markets and timeframe, fetched once per series;
+    # chart and flow rules share the same 5m / 15m series, ATM rules add 1m.
+    active = set(CR.active_ids())
+    want = set()
+    for r in CR.RULES:
+        if r["id"] not in active:
+            continue
+        markets = (r["market"],) if r.get("market") else (r.get("markets") or CR.MARKETS)
+        for m in markets:
+            want.add((m, str(int(r["tf"]) // 60)))
+    assert len(calls) == len(want) == len({(m, i) for m, i, _ in calls})
+    assert {(m, i) for m, i, _ in calls} == want
     assert calls.count(("NAS100", "5", 1200)) == 1
     assert calls.count(("NAS100", "15", 1200)) == 1
     assert out["errors"] == 0

@@ -42,6 +42,27 @@ def test_dukascopy_decodes_bid_ask_volume_and_tick_rule():
     assert set(FP.DUKASCOPY) == set(FP.CME) == set(FP.TICKSTREAM)
 
 
+def test_dukascopy_constant_placeholder_volumes_use_tick_rule():
+    # Indices publish one fixed ask/bid volume per quote (290/220). Do not
+    # turn that placeholder into a constant positive delta; follow the price.
+    doc = {
+        "timestamp": BASE_MS,
+        "multiplier": 0.01,
+        "bid": 100.0,
+        "ask": 100.02,
+        "times": [0, 1000, 1000],
+        "bids": [0, -1, -1],
+        "asks": [0, -1, -1],
+        "bidVolumes": [1_000_000, 1_000_000, 1_000_000],
+        "askVolumes": [2_000_000, 2_000_000, 2_000_000],
+    }
+    trades = FP.trades_from_dukascopy(doc)
+    assert sum(t["size"] for t in trades if t["side"] == "B") == 3.0
+    assert sum(t["size"] for t in trades if t["side"] == "A") == 6.0
+    down = [t for t in trades if t["ts_event"] == BASE_MS + 1000]
+    assert len(down) == 1 and down[0]["side"] == "A" and down[0]["size"] == 3.0
+
+
 def test_tickstream_rest_parses_real_cme_ticks(monkeypatch):
     calls = {}
 
