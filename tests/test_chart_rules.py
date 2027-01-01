@@ -72,18 +72,20 @@ def _isolated(tmp_path, monkeypatch):
 
 
 # ------------------------------------------------------------- active plan ---
-def test_nine_active_rules_and_gate_pairs():
-    assert len(CR.RULES) == 9 and len(CR.active_ids()) == 9
+def test_thirteen_active_rules_and_gate_pairs():
+    assert len(CR.RULES) == 13 and len(CR.active_ids()) == 13
     assert {r["prefix"] for r in CR.RULES} == {"chart", "atm"}
     chart = [r for r in CR.RULES if r["prefix"] == "chart"]
     atm = [r for r in CR.RULES if r["prefix"] == "atm"]
-    assert len(chart) == 6 and len(atm) == 3
-    # 6 chart rules run on all 7 markets; 3 ATM rules run on one market each.
-    assert len(CR.CHART_PAIRS) == 6 * 7 and len(CR.ATM_PAIRS) == 3
-    assert len(CR.PAIRS) == 45
+    flow = [r for r in CR.RULES if str(r.get("kind") or "").startswith("of_")]
+    base_chart = [r for r in chart if r not in flow]
+    assert len(chart) == 10 and len(base_chart) == 6 and len(flow) == 4 and len(atm) == 3
+    # 6 universal chart rules on 7 markets, 4 NAS100 flow rules, 3 single-market ATM rules.
+    assert len(CR.CHART_PAIRS) == 6 * 7 and len(CR.FLOW_PAIRS) == 4 and len(CR.ATM_PAIRS) == 3
+    assert len(CR.PAIRS) == 49
     assert CR.MARKETS == ("NAS100", "SPX500", "US30", "XAUUSD", "EURUSD", "GBPUSD", "USDJPY")
     for m in CR.MARKETS:
-        for r in chart:
+        for r in base_chart:
             label = CR.label_for(r, m)
             assert profit_gate.chart_strategy_reason(m, label, r["tf"]) == ""
             assert CR.rule_for_label(label)["id"] == r["id"]
@@ -91,6 +93,14 @@ def test_nine_active_rules_and_gate_pairs():
         assert profit_gate.chart_strategy_reason(m, f"chart {m} rsi2_5m_22_24 15m", 900) != ""
     assert profit_gate.chart_strategy_reason("US100", "chart US100 rsi2_5m_22_24 5m", 300) == ""
     assert profit_gate.chart_strategy_reason("BTCUSD", "chart BTCUSD rsi2_5m_22_24 5m", 300) != ""
+    for r in flow:
+        assert r["markets"] == ("NAS100",)
+        label = CR.label_for(r, "NAS100")
+        assert profit_gate.chart_strategy_reason("NAS100", label, r["tf"]) == ""
+        assert CR.rule_for_label(label)["id"] == r["id"]
+        assert profit_gate.chart_strategy_reason("SPX500", CR.label_for(r, "SPX500"), r["tf"]) != ""
+        assert CR.rule_for_label(CR.label_for(r, "SPX500")) is None
+    assert profit_gate.chart_strategy_reason("US100", "chart US100 of_vwap_5m_18_20 5m", 300) == ""
     for r in atm:
         label = CR.label_for(r, r["market"])
         assert profit_gate.chart_strategy_reason(r["market"], label, 60) == ""
@@ -109,6 +119,10 @@ def test_exit_times_and_break_even_match_the_rules():
     nxt = datetime(2026, 12, 30, 0, 0, tzinfo=NY).timestamp()
     assert CR.exit_ts("atm SPX500 spx500_am 1m", t0) == pytest.approx(nxt)
     assert CR.exit_ts("manual setup", t0) == 0.0
+    assert CR.exit_ts("chart NAS100 of_vwap_5m_18_20 5m", t0) == pytest.approx(t0 + 3600)
+    assert CR.exit_ts("chart NAS100 of_va_fade_15m_18_20 15m", t0) == pytest.approx(t0 + 12 * 3600)
+    assert CR.exit_ts("chart NAS100 of_va_fade_15m_08_10 15m", t0) == pytest.approx(t0 + 24 * 3600)
+    assert CR.exit_ts("chart NAS100 of_ema_pb_5m_22_24 5m", t0) == pytest.approx(t0 + 8 * 3600)
     assert CR.be_for_label("atm XAUUSD xauusd_am 1m") == 0.5
     assert CR.be_for_label("atm NAS100 nas100_all 1m") == 0.0
     assert CR.be_for_label("chart NAS100 rsi2_5m_22_24 5m") == 0.0
@@ -176,45 +190,39 @@ def test_poll_queues_active_chart_rule_once_per_bar():
     assert len(sc.calls) == 7
 
 
-def test_live_guard_pauses_rule_and_fresh_replay_resumes_it(monkeypatch):
+def test_losing_live_trades_never_pause_or_block_a_rule():
     label = "chart NAS100 rsi2_5m_22_24 5m"
-    for _ in range(14):
-        CR.note_trade(1, label, symbol="US100", net=-50.0, risk_money=100.0, mode="demo", now=1000.0)
-    assert CR.paused_reason(1, label) == ""          # 14 trades: guard needs 15
-    CR.note_trade(1, label, symbol="US100", net=-50.0, risk_money=100.0, mode="demo", now=1001.0)
-    why = CR.paused_reason(1, label)
-    assert "CHART_RSI2_5m_22_24 is paused" in why and "15" in why
-    # unknown labels are ignored
+    for i in range(20):
+        CR.note_trade(1, label, symbol="US100", net=-50.0, risk_money=100.0, mode="demo", now=1000.0 + i)
+    assert CR.paused_reason(1, label) == ""
+    rs = CR._rule_state(1, "CHART_RSI2_5m_22_24")
+    assert rs["paused"] is False and len(rs["live"]) == 20 and rs["stats"]["sum_r"] == -10.0
     CR.note_trade(1, "manual setup", symbol="US100", net=-500.0, risk_money=100.0)
-    # paused rule is skipped by the poll (no queue call) and marked in the report
+    rows = {r["id"]: r for r in CR.rule_report(1)}
+    assert rows["CHART_RSI2_5m_22_24"]["paused"] is False
+    # The losing rule still trades: poll queues its 22:00 ET signal.
     end = datetime(2026, 12, 29, 21, 55, tzinfo=NY)
     bars = _chart_bars(end)
     now = end.timestamp() + 300 + 1.0
     sc = _Sc()
-    CR._SEEN = {}
-    CR._CHECKED.clear()
-    paused_q = CR.poll(_Bot(sc), 1, fetch=lambda m, i, l: bars, now=now)
-    assert paused_q == [] and sc.calls == []
-    rows = {r["id"]: r for r in CR.rule_report(1)}
-    assert rows["CHART_RSI2_5m_22_24"]["paused"] is True
-    assert rows["CHART_EMA_PB_5m_22_24"]["paused"] is False
-    # fresh replay turns positive -> rule comes back, live log starts fresh
-    rule = CR.RULE_BY_ID["CHART_RSI2_5m_22_24"]
-    rs = CR._rule_state(1, "CHART_RSI2_5m_22_24")
-    rs["replay"] = {f"NAS100|{i}": 0.5 for i in range(12)}
-    CR._apply_replay_guard(1, rule, rs, now + 5)
-    assert rs["paused"] is False and rs["live"] == []
+    queued = CR.poll(_Bot(sc), 1, fetch=lambda m, i, l: bars, now=now)
+    assert len(queued) == 7 and all("rsi2_5m_22_24" in q for q in queued)
+    assert len(sc.calls) == 7
+    # weak fresh replay only updates the stats; it never pauses either
+    rs["replay"] = {f"NAS100|{i}": -0.5 for i in range(12)}
+    CR._apply_replay_guard(1, CR.RULE_BY_ID["CHART_RSI2_5m_22_24"], rs, now + 5)
+    assert rs["replay_stats"]["n"] == 12 and rs["replay_stats"]["sum_r"] == -6.0
     assert CR.paused_reason(1, label) == ""
 
 
-def test_replay_guard_pauses_on_weak_fresh_replay():
+def test_replay_guard_never_pauses_on_weak_fresh_replay():
     rule = CR.RULE_BY_ID["ATM_XAUUSD_am"]
     rs = CR._rule_state(1, "ATM_XAUUSD_am")
-    rs["replay"] = {f"XAUUSD|{i}": (-0.5 if i < 12 else 0.2) for i in range(12)}
+    rs["replay"] = {f"XAUUSD|{i}": -0.5 for i in range(12)}
     CR._apply_replay_guard(1, rule, rs, 5000.0)
-    assert rs["paused"] is True and rs.get("paused_by") == "replay"
-    assert "fresh replay" in rs["pause_reason"]
-    assert CR.paused_reason(1, "atm XAUUSD xauusd_am 1m").startswith("ATM_XAUUSD_am is paused")
+    assert rs.get("paused") is False
+    assert rs["replay_stats"]["n"] == 12 and rs["replay_stats"]["sum_r"] == -6.0
+    assert CR.paused_reason(1, "atm XAUUSD xauusd_am 1m") == ""
 
 
 # ------------------------------------------------------ settings migration ---
@@ -281,7 +289,7 @@ def _fake_eval(ids: set[str]):
     return fake_eval
 
 
-def test_replay_guard_uses_newest_trades_and_pauses_after_recent_losses():
+def test_replay_guard_uses_newest_trades_and_never_pauses():
     rule = CR.RULE_BY_ID["CHART_RSI2_5m_22_24"]
     rs = CR._rule_state(1, rule["id"])
     replay = {f"NAS100|{i}": 5.0 for i in range(12)}           # old winners
@@ -290,41 +298,42 @@ def test_replay_guard_uses_newest_trades_and_pauses_after_recent_losses():
     rows = CR._replay_rows(replay)
     assert [x["k"] for x in rows[-2:]] == ["NAS100|30", "NAS100|31"]
     CR._apply_replay_guard(1, rule, rs, 5000.0)
-    assert rs["paused"] is True and rs.get("paused_by") == "replay"
+    assert rs.get("paused") is False
     assert rs["replay_stats"]["n"] == 20 and rs["replay_stats"]["sum_r"] == -10.0
+    assert CR.paused_reason(1, CR.label_for(rule, "NAS100")) == ""
 
 
-def test_paused_rule_stays_paused_when_latest_replay_trades_lose():
+def test_legacy_paused_flag_never_blocks_or_shows_as_paused():
     rule = CR.RULE_BY_ID["ATM_NAS100_all"]
     rs = CR._rule_state(1, rule["id"])
     rs["paused"] = True
     rs["paused_by"] = "replay"
-    replay = {f"NAS100|{i}": 1.0 for i in range(15)}
-    replay.update({f"NAS100|{15 + i}": -0.4 for i in range(5)})   # latest 5 lose
-    rs["replay"] = replay
+    rs["replay"] = {f"NAS100|{i}": -0.4 for i in range(5)}
     CR._apply_replay_guard(1, rule, rs, 5000.0)
-    assert rs["paused"] is True
+    assert CR.paused_reason(1, CR.label_for(rule, "NAS100")) == ""
+    rows = {r["id"]: r for r in CR.rule_report(1)}
+    assert rows[rule["id"]]["paused"] is False and rows[rule["id"]]["pause_reason"] == ""
 
 
-def test_paused_rule_returns_on_five_fresh_profitable_replay_trades():
+def test_live_log_keeps_going_and_positive_replay_updates_stats_only():
     rule = CR.RULE_BY_ID["CHART_EMA_PB_5m_00_02"]
     label = CR.label_for(rule, "EURUSD")
     for _ in range(15):
         CR.note_trade(1, label, symbol="EURUSD", net=-50.0, risk_money=100.0, mode="demo", now=1000.0)
     rs = CR._rule_state(1, rule["id"])
-    assert rs["paused"] is True and rs["paused_by"] == "live" and len(rs["live"]) == 15
+    assert rs["paused"] is False and len(rs["live"]) == 15
     rs["replay"] = {f"EURUSD|{i}": 0.3 for i in range(5)}
     CR._apply_replay_guard(1, rule, rs, 5000.0)
-    assert rs["paused"] is False
-    assert rs["live"] == [] and rs["stats"]["n"] == 0
+    assert rs["replay_stats"]["n"] == 5 and rs["replay_stats"]["sum_r"] == 1.5
+    assert len(rs["live"]) == 15          # no guard reset of live results
+    assert CR.paused_reason(1, label) == ""
 
 
-def test_paused_rule_keeps_replaying_in_background_and_returns(monkeypatch):
+def test_all_rules_keep_replaying_without_pausing_after_losses(monkeypatch):
     rule = CR.RULE_BY_ID["CHART_RSI2_5m_22_24"]
     label = CR.label_for(rule, "NAS100")
     for _ in range(15):
         CR.note_trade(1, label, symbol="NAS100", net=-50.0, risk_money=100.0, mode="demo", now=1000.0)
-    assert CR._rule_state(1, rule["id"])["paused"] is True
     trades = [{"rule_id": rule["id"], "market": "NAS100", "bar_t": 500 + i, "side": 1,
                "r": 0.4, "reason": "target", "exit_t": 500 + i + 1} for i in range(6)]
     monkeypatch.setattr(CR, "replay_chart",
@@ -332,9 +341,9 @@ def test_paused_rule_keeps_replaying_in_background_and_returns(monkeypatch):
     bars = [{"t": 10_000 + i * 300_000, "o": 1.0, "h": 1.1, "l": 0.9, "c": 1.0} for i in range(3)]
     out = CR.revalidate(1, fetch=lambda m, i, l: bars, now=5000.0)
     rs = CR._rule_state(1, rule["id"])
-    assert len(rs["replay"]) == 6          # the paused rule kept replaying
+    assert len(rs["replay"]) == 6          # every rule keeps replaying
     assert rs["paused"] is False
-    assert rule["id"] in out["resumed"]
+    assert out["paused"] == [] and out["resumed"] == []
     assert CR.paused_reason(1, label) == ""
 
 
@@ -347,15 +356,17 @@ def test_rule_report_ranks_rules_by_recent_replay_profitability():
     assert rows[best["id"]]["rank"] == 1
     assert rows[best["id"]]["replay"]["n"] == 8
     assert rows[best["id"]]["replay"]["exp_r"] == 0.5
-    assert rows[worst["id"]]["rank"] == 9
+    assert rows[worst["id"]]["rank"] == 13
     assert rows[worst["id"]]["replay"]["sum_r"] == -4.0
 
 
-def test_paused_rule_does_not_block_an_active_rule_on_the_same_market(monkeypatch):
+def test_losing_rule_never_blocks_a_better_ranked_rule_on_the_same_market(monkeypatch):
     stale = "chart NAS100 rsi2_5m_22_24 5m"
     for _ in range(15):
         CR.note_trade(1, stale, symbol="NAS100", net=-50.0, risk_money=100.0, mode="demo", now=1000.0)
-    assert "CHART_RSI2_5m_22_24 is paused" in CR.paused_reason(1, stale)
+    assert CR.paused_reason(1, stale) == ""
+    good = CR.RULE_BY_ID["CHART_EMA_PB_5m_22_24"]
+    CR._rule_state(1, good["id"])["replay"] = {f"NAS100|{i}": 0.5 for i in range(10)}
     monkeypatch.setattr(CR, "evaluate_chart", _fake_eval({"CHART_RSI2_5m_22_24", "CHART_EMA_PB_5m_22_24"}))
     monkeypatch.setenv("CHART_RULES_ONLY", "RSI2_5M_22_24,EMA_PB_5M_22_24")
     end = datetime(2026, 12, 29, 21, 55, tzinfo=NY)
@@ -417,7 +428,7 @@ def test_poll_entries_use_broker_candles_and_never_public_bars(monkeypatch):
     queued = CR.poll(_Bot(sc), 1, now=now)
     assert len(queued) == 7
     assert len(sc._client.calls) >= 1
-    assert all(interval == "5" and limit == 400 for _sym, interval, limit in sc._client.calls)
+    assert all(interval == "5" and limit == 1500 for _sym, interval, limit in sc._client.calls)
     # NAS100 is fetched under the broker's own symbol name.
     assert "US100" in {sym for sym, _i, _l in sc._client.calls}
 

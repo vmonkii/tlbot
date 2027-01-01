@@ -1,10 +1,11 @@
 """Active trading rules for the bot (overhaul 2026-12-31).
 
-The bot trades ONLY these nine rules. Six are universal chart rules (the same
-settings on all seven markets) and three are the ATM session rules. Every rule
-below was tested on full-year 2026 cash bars and on true futures bars with
-Tradovate-style costs; see data/daily_consistency.json ->
-atm_model_futures_recheck.chart_winlab_2026_12_31.
+The bot trades ONLY these thirteen rules. Six are universal chart rules (the
+same settings on all seven markets), four are NAS100 order-flow rules found
+by a 26.1M-sequence scan of broker bars (tools/sequence_scan.py), and three
+are the ATM session rules. Every rule below was tested on broker candles with
+measured spread costs; see data/daily_consistency.json ->
+atm_model_futures_recheck.chart_winlab_2026_12_31 and the sequence scan.
 
 Entry bars come from the ACTIVE BROKER's own candle feed (TradeLocker), the
 same price series as the broker chart. There is no fallback to public data:
@@ -34,15 +35,13 @@ tested bar (48 bars on 5m = 4h, 72 bars on 15m = 18h, 48 bars on 15m = 12h);
 ATM rules exit at the end of the New York day.
 
 Learning over time: every closed trade is logged per rule, and a fresh replay
-on the latest bars runs every 30 minutes for ALL nine rules, including paused
-ones. A paused rule keeps running in that background replay; it is never
-deleted or forgotten. It comes back automatically when its last 20 fresh
-replay trades are net positive with at least 5 trades and the latest 5 are
-also net positive. A rule is paused automatically when its recent live results
-or its fresh replay turn clearly negative. When two rules signal the same
-market at the same bar, the rule with the better recent replay expectancy is
-queued first. Decisions are written to <storage>/chart_rules_state.json. No
-other setup can be switched on by the learning code.
+on the latest bars runs every 30 minutes for ALL thirteen rules. There are NO
+performance guard rails: no rule is paused, no daily loss/target/trade cap, no
+loss-streak pause and no same-day cooldown block a rule trade. A losing rule
+keeps replaying and reporting its stats. When two rules signal the same market
+at the same bar, the rule with the better recent replay expectancy is queued
+first. Decisions are written to <storage>/chart_rules_state.json. No other
+setup can be switched on by the learning code.
 """
 from __future__ import annotations
 
@@ -140,6 +139,35 @@ CHART_RULES = (
     _chart("CHART_RSI2_15m_22_24", "rsi2_15m_22_24", "15m", "rsi2", "e50", 1.5, 3.0, 48, (22, 24),
            lo=10.0, hi=90.0),
 )
+def _flow(rid, setup, timeframe, kind, trend, stop_atr, rr, max_hold, window, **extra):
+    """Order-flow chart rule built from broker OHLCV bars (NAS100 only)."""
+    return {
+        "id": rid, "prefix": "chart", "setup": setup, "timeframe": timeframe,
+        "tf": TF_SECONDS[timeframe], "kind": kind, "market": None,
+        "markets": ("NAS100",), "trend": int(trend), "stop_atr": float(stop_atr),
+        "rr": float(rr), "max_hold": int(max_hold), "window": tuple(window),
+        "hold_hours": round(int(max_hold) * TF_SECONDS[timeframe] / 3600.0, 4),
+        "be": 0.0, "vol_filter": 0.0, "delta_filter": "none", "side_mode": "both", **extra,
+    }
+
+
+FLOW_RULES = (
+    # Best profit factor: 5m VWAP pullback in the EMA200 trend, 18:00-20:00 ET.
+    _flow("CHART_OF_VWAP_5M_18_20", "of_vwap_5m_18_20", "5m", "of_vwap", 200, 2.0, 4.0, 12,
+          (18, 20), vwap_len=100, touch=0.1, delta_filter="strong", side_mode="long"),
+    # Best win rate: 15m prior-2-day value-area fade, 18:00-20:00 ET.
+    _flow("CHART_OF_VA_FADE_15M_18_20", "of_va_fade_15m_18_20", "15m", "of_va", 0, 2.0, 1.0,
+          48, (18, 20), prof_days=2, va_mode="fade", touch=0.1, delta_filter="sign",
+          side_mode="both"),
+    # Highest daily R and replay PF: 15m prior-day VAH fade short, 08:00-10:00 ET.
+    _flow("CHART_OF_VA_FADE_15M_08_10", "of_va_fade_15m_08_10", "15m", "of_va", 0, 2.0, 8.0,
+          96, (8, 10), prof_days=1, va_mode="fade", touch=0.1, delta_filter="strong",
+          side_mode="short"),
+    # Max profit: 5m EMA10/50 pullback in the EMA50 downtrend, 22:00-24:00 ET.
+    _flow("CHART_OF_EMA_PB_5M_22_24", "of_ema_pb_5m_22_24", "5m", "of_ema", 50, 1.25, 8.0,
+          96, (22, 24), ema_fast=10, ema_slow=50, touch=0.0, delta_filter="sign",
+          side_mode="both"),
+)
 ATM_RULES = (
     _atm("ATM_NAS100_all", "NAS100", "nas100_all", "all", "presweep", "extreme", 0.05, "range", 1.0,
          first="day"),
@@ -148,18 +176,23 @@ ATM_RULES = (
     _atm("ATM_XAUUSD_am", "XAUUSD", "xauusd_am", "am", "presweep", "extreme", 0.10, "rr", 1.5,
          min_sweep_atr=0.15, disp=0.5, be=0.5, first="session"),
 )
-RULES: tuple[dict[str, Any], ...] = CHART_RULES + ATM_RULES
+RULES: tuple[dict[str, Any], ...] = CHART_RULES + FLOW_RULES + ATM_RULES
 RULE_BY_ID: dict[str, dict[str, Any]] = {r["id"]: r for r in RULES}
 
 # Validated (market, setup, tf seconds) pairs for the profit gate.
 CHART_PAIRS: tuple[tuple[str, str, int], ...] = tuple(
-    (m, r["setup"], r["tf"]) for r in CHART_RULES for m in MARKETS)
+    (m, r["setup"], r["tf"]) for r in CHART_RULES for m in (r.get("markets") or MARKETS))
+FLOW_PAIRS: tuple[tuple[str, str, int], ...] = tuple(
+    (m, r["setup"], r["tf"]) for r in FLOW_RULES for m in r["markets"])
 ATM_PAIRS: tuple[tuple[str, str, int], ...] = tuple(
     (r["market"], r["setup"], r["tf"]) for r in ATM_RULES)
-PAIRS: tuple[tuple[str, str, int], ...] = CHART_PAIRS + ATM_PAIRS
+PAIRS: tuple[tuple[str, str, int], ...] = CHART_PAIRS + FLOW_PAIRS + ATM_PAIRS
 _INDEX: dict[tuple[str, str, str, int], dict[str, Any]] = {}
 for _r in CHART_RULES:
-    for _m in MARKETS:
+    for _m in (_r.get("markets") or MARKETS):
+        _INDEX[("chart", _m, _r["setup"], _r["tf"])] = _r
+for _r in FLOW_RULES:
+    for _m in _r["markets"]:
         _INDEX[("chart", _m, _r["setup"], _r["tf"])] = _r
 for _r in ATM_RULES:
     _INDEX[("atm", _r["market"], _r["setup"], _r["tf"])] = _r
@@ -397,6 +430,14 @@ def evaluate_chart(rule: str | dict[str, Any], market: str, bars: list[dict[str,
     h0, h1 = rule["window"]
     if not (int(h0) <= entry_hour < int(h1)):
         return None
+    if str(rule.get("kind") or "").startswith("of_"):
+        from bot import orderflow
+        sig = orderflow.signal(rule, market, bars)
+        if sig is None:
+            return None
+        sig["label"] = label_for(rule, market)
+        sig["rule_id"] = rule["id"]
+        return sig
     sides, atr = _chart_sides(rule, o, h, l, c)
     side = int(sides[-1])
     if side == 0:
@@ -414,6 +455,9 @@ def evaluate_chart(rule: str | dict[str, Any], market: str, bars: list[dict[str,
 
 def replay_chart(rule: dict[str, Any], market: str, bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Backtest the chart rule on fetched bars (cash model: spread-only cost)."""
+    if str(rule.get("kind") or "").startswith("of_"):
+        from bot import orderflow
+        return orderflow.replay(rule, market, bars)
     parsed = _ordered(bars)
     if parsed is None:
         return []
@@ -845,13 +889,7 @@ def _rule_state(uid: Any, rule_id: str) -> dict[str, Any]:
 
 
 def paused_reason(uid: Any, label: str) -> str:
-    """Empty when the rule may trade; otherwise the plain-English pause reason."""
-    rule = rule_for_label(label)
-    if rule is None:
-        return ""
-    rs = _rule_state(uid, rule["id"]).copy()
-    if rs.get("paused"):
-        return f"{rule['id']} is paused by the live guard: {rs.get('pause_reason') or 'weak recent results'}"
+    """Guard rails are off: no rule is ever paused or blocked by results."""
     return ""
 
 
@@ -862,7 +900,7 @@ def _recent_sum(rows: list[dict[str, Any]], n: int) -> tuple[int, float]:
 
 def note_trade(uid: Any, label: str, *, symbol: str = "", net: float = 0.0,
                risk_money: float = 0.0, mode: str = "", now: float | None = None) -> None:
-    """Log one closed live/demo/paper trade for its rule and apply the live guard."""
+    """Log one closed live/demo/paper trade for its rule (no pause guard)."""
     rule = rule_for_label(label)
     if rule is None:
         return
@@ -877,9 +915,6 @@ def note_trade(uid: Any, label: str, *, symbol: str = "", net: float = 0.0,
     rs["live"] = (list(rs.get("live") or []) + [{"t": now, "r": round(r, 4), "symbol": symbol,
                                                   "mode": mode}])[-_LIVE_KEEP:]
     rs["stats"] = _summ(rs["live"])
-    n, total = _recent_sum(rs["live"], GUARD_LIVE_N)
-    if not rs.get("paused") and n >= GUARD_LIVE_N and total <= GUARD_LIVE_SUM:
-        _pause(uid, rule, f"last {n} broker trades sum {total:+.2f}R", now, by="live")
     _save_state()
 
 
@@ -950,35 +985,15 @@ def recent_expectancy(uid: Any, rule_id: str) -> float:
 
 
 def _apply_replay_guard(uid: Any, rule: dict[str, Any], rs: dict[str, Any], now: float) -> None:
+    """Guard rails are off: only refresh the replay stats used for ranking."""
     rows = _replay_rows(rs.get("replay") or {})
-    n, total = _recent_sum(rows, RECENT_N)
     rs["replay_stats"] = _summ(rows[-RECENT_N:]) if rows else _summ([])
-    if not rows:
-        return
-    if not rs.get("paused"):
-        if n >= GUARD_REPLAY_N and total <= GUARD_REPLAY_SUM:
-            _pause(uid, rule, f"fresh replay last {n} trades sum {total:+.2f}R", now, by="replay")
-        return
-    # A paused rule stays in the background replay. It comes back when the fresh
-    # replay on recent bars is profitable again: the last RECENT_N replay trades
-    # sum positive with positive expectancy, and the latest RETURN_MIN_N trades
-    # are also net positive.
-    tail_n, tail_sum = _recent_sum(rows, RETURN_MIN_N)
-    positive = bool(n >= RETURN_MIN_N and total > 0 and tail_n >= RETURN_MIN_N and tail_sum > 0
-                    and float(rs["replay_stats"].get("exp_r") or 0.0) > 0)
-    if not positive:
-        return
-    if rs.get("paused_by") == "live":
-        rs["live"] = []          # fresh start after a replay-verified resume
-        rs["stats"] = _summ([])
-    why = f"fresh replay profitable again ({total:+.2f}R / {n} trades, latest {tail_n} {tail_sum:+.2f}R)"
-    _resume(uid, rule, why, now, by="replay")
 
 
 def revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str, Any]]] | None = None,
                bot: Any = None, now: float | None = None,
-               limit_chart: int = 400, limit_atm: int = 1000) -> dict[str, Any]:
-    """Replay every rule (paused or active) on the latest real bars and update the guard."""
+               limit_chart: int = 1500, limit_atm: int = 1000) -> dict[str, Any]:
+    """Replay every rule on the latest real bars and refresh its stats."""
     now = time.time() if now is None else float(now)
     if fetch is None and bot is not None:
         fetch = broker_fetch(bot, uid)
@@ -986,7 +1001,7 @@ def revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str, Any]
     for rule in RULES:
         rs = _rule_state(uid, rule["id"])
         parts: dict[str, float] = dict(rs.get("replay") or {})
-        markets = (rule["market"],) if rule.get("market") else MARKETS
+        markets = (rule["market"],) if rule.get("market") else tuple(rule.get("markets") or MARKETS)
         for market in markets:
             try:
                 if fetch is not None:
@@ -1060,13 +1075,14 @@ def rule_report(uid: Any, fresh: bool = False) -> list[dict[str, Any]]:
         scores.append(float(recent.get("exp_r") or 0.0) if int(recent.get("n") or 0) >= RETURN_MIN_N else 0.0)
         rows.append({
             "id": rule["id"], "prefix": rule["prefix"], "setup": rule["setup"],
-            "market": rule.get("market") or "all", "timeframe": rule["timeframe"],
+            "market": rule.get("market") or (",".join(rule["markets"]) if rule.get("markets") else "all"),
+            "timeframe": rule["timeframe"],
             "label_rule": rule["setup"], "window": list(rule["window"]) if rule.get("window") else None,
             "sessions": list(rule["sessions"]) if rule.get("sessions") else None,
             "stop_atr": rule.get("stop_atr"), "rr": rule.get("rr"),
             "hold_hours": rule.get("hold_hours"), "be": rule.get("be", 0.0),
-            "paused": bool(rs.get("paused")), "pause_reason": rs.get("pause_reason") or "",
-            "paused_by": rs.get("paused_by") or "", "resumed_at": rs.get("resumed_at") or 0.0,
+            "paused": False, "pause_reason": "",
+            "paused_by": "", "resumed_at": rs.get("resumed_at") or 0.0,
             "live": live, "replay": recent, "replay_n": len(rs.get("replay") or {}),
             "rank": 0,
         })
@@ -1167,14 +1183,6 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
         key = f"{rule['prefix']}|{market}|{rule['setup']}|{sig['bar_t']}"
         if key in seen:
             return
-        reason = paused_reason(uid, sig["label"])
-        if reason:
-            # A paused rule stays in the background replay, but it must not
-            # block another (active) rule from taking this market this bar.
-            seen[key] = now
-            _save_seen()
-            log.info("chart rule paused, skipped %s: %s", sig["label"], reason)
-            return
         taken_now.add(market)
         why = ""
         try:
@@ -1236,7 +1244,7 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
         tfs = int(rule["tf"])
         tf_ms = tfs * 1000
         expected = int((now * 1000.0) // tf_ms * tf_ms) - tf_ms
-        for market in MARKETS:
+        for market in (rule.get("markets") or MARKETS):
             if wanted is not None and (market, rule["setup"], tfs) not in wanted:
                 continue
             if market in blocked or market in taken_now:
@@ -1245,8 +1253,8 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
             if _CHECKED.get(ck) == expected:
                 continue
             try:
-                bars = (fetch(market, INTERVAL[rule["timeframe"]], 400) if fetch is not None
-                        else tradingview.history_bars(market, INTERVAL[rule["timeframe"]], 400))
+                bars = (fetch(market, INTERVAL[rule["timeframe"]], 1500) if fetch is not None
+                        else tradingview.history_bars(market, INTERVAL[rule["timeframe"]], 1500))
             except Exception as exc:  # noqa: BLE001
                 log.debug("chart rule bars failed for %s %s (%s)", market, rule["timeframe"], type(exc).__name__)
                 continue

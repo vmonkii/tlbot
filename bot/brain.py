@@ -205,7 +205,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "on": True,                # armed by default: load an account and press Run
         "style": "all",            # all = every setup except always-in flip | rapid = flip + fast setups | classic = every strategy
         "setups": [],              # explicit setup picks (any of the strategy modes); [] = follow style
-        "legacy_modes": False,     # False = only the 9 active chart/atm rules trade (legacy wave off)
+        "legacy_modes": False,     # False = only the 13 active chart/order-flow/atm rules trade
         "trail": True,             # False = fixed stop at entry (no ratchet), flips still happen
         "slots": DEFAULT_ALLOUT_SLOTS,  # how many markets AllOut may hold at once
         "timezone": "",            # "" = follow the machine the bot runs on; else IANA name or offset

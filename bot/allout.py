@@ -3663,38 +3663,12 @@ class AllOutScanner:
         chart_like = lab0.startswith(('chart ', 'atm '))
         proven_trade = lab0.startswith(('proven ', 'ltf ', 'pa ', 'poi ', 'chart ', 'atm '))
         is_pa = lab0.startswith(('pa ', 'poi '))
-        if chart_like:
-            # Learning guard: a rule paused by the live/replay guard takes no trades.
-            try:
-                from bot import chart_rules
-                guard_why = chart_rules.paused_reason(self.uid, lab0)
-            except Exception:  # noqa: BLE001
-                guard_why = ''
-            if guard_why:
-                return guard_why
         if symbol not in self.markets:
             return 'that market is no longer on the AllOut list.'
         if symbol in self.positions:
             return 'already in a trade on it.'
         if len(self.positions) >= self.max_open:
             return f'all {self.max_open} slot(s) are in use.'
-        if chart_like:
-            # Portfolio rule: never hold opposite sides in the same asset class.
-            try:
-                from bot import chart_rules
-                cls = chart_rules.asset_class(symbol)
-            except Exception:  # noqa: BLE001
-                cls = ''
-            if cls:
-                for other, op in list(self.positions.items()):
-                    if other == symbol:
-                        continue
-                    try:
-                        ocls = chart_rules.asset_class(other)
-                    except Exception:  # noqa: BLE001
-                        ocls = ''
-                    if ocls == cls and getattr(op, 'side', 0) != side:
-                        return f'{symbol}: opposite-side trade already open in {cls}; no hedge.'
         if self._rate_limited(now):
             return self._rl_note or self._rate_limit_text(RATE_LIMIT_MIN_BACKOFF)
         closed_until = self._closed_until.get(symbol, 0.0)
@@ -3704,20 +3678,23 @@ class AllOutScanner:
             self._pause_closed_market(symbol)
             self.last_error = f'{symbol}: market is closed; AllOut paused this market until it opens.'
             return 'market is closed; no order sent.'
-        lim = resolve_daily_limit(self._equity(), base)
-        if lim > 0 and self.net <= -abs(lim):
-            return 'daily loss limit reached.'
-        tgt = resolve_daily_target(self._equity(), base)
-        if tgt > 0 and self.net >= tgt:
-            return 'daily profit target reached.'
-        daily_cap = int(getattr(base, 'max_trades_per_day', 0) or 0)
-        if daily_cap > 0 and self.count >= daily_cap:
-            return 'daily trade limit reached.'
-        pause = self._loss_pause_reason(now)
-        if pause:
-            return pause
-        if base.max_trades_per_session > 0 and self.count >= base.max_trades_per_session:
-            return 'session trade limit reached.'
+        # No guard rails for validated rule trades: daily loss/target caps,
+        # trade-count caps and the loss-streak pause never block a rule.
+        if not proven_trade:
+            lim = resolve_daily_limit(self._equity(), base)
+            if lim > 0 and self.net <= -abs(lim):
+                return 'daily loss limit reached.'
+            tgt = resolve_daily_target(self._equity(), base)
+            if tgt > 0 and self.net >= tgt:
+                return 'daily profit target reached.'
+            daily_cap = int(getattr(base, 'max_trades_per_day', 0) or 0)
+            if daily_cap > 0 and self.count >= daily_cap:
+                return 'daily trade limit reached.'
+            pause = self._loss_pause_reason(now)
+            if pause:
+                return pause
+            if base.max_trades_per_session > 0 and self.count >= base.max_trades_per_session:
+                return 'session trade limit reached.'
         flip_note = ""
         trim_mult = 1.0
         flip_from_side = 0
@@ -3728,13 +3705,16 @@ class AllOutScanner:
             brain_rows = []
         # Never flip or trim a chart setup's side. The live books showed those
         # "opposite side" flips bought tops and sold bottoms against the trend.
-        try:
-            from bot import discovery
-            _cd = discovery.same_day_big_loss_plan(
-                self.uid, symbol, 'chart_setup', side, bar_tf, account=self.plan.mode,
-                setup_label=label, now=now, rows=brain_rows or None)
-        except Exception:  # noqa: BLE001
+        if proven_trade:
             _cd = {}
+        else:
+            try:
+                from bot import discovery
+                _cd = discovery.same_day_big_loss_plan(
+                    self.uid, symbol, 'chart_setup', side, bar_tf, account=self.plan.mode,
+                    setup_label=label, now=now, rows=brain_rows or None)
+            except Exception:  # noqa: BLE001
+                _cd = {}
         if _cd.get('active'):
             return str(_cd.get('reason') or 'same-day cooldown after a big loss on this setup.')
         price = await self._quote(client, symbol)
@@ -3813,12 +3793,15 @@ class AllOutScanner:
             reward = side * (target - price)
             if reward <= 0 or reward + 1e-12 < max(0.0, min_rr) * abs(price - stop):
                 return 'target is too close (below the rule minimum R:R); no order sent.'
-        try:
-            from bot import discovery
-            _slip = discovery.slippage_plan(self.uid, symbol, self.plan.mode, now=now,
-                                            hour=time.gmtime(now).tm_hour, rows=brain_rows or None)
-        except Exception:  # noqa: BLE001
+        if proven_trade:
             _slip = {}
+        else:
+            try:
+                from bot import discovery
+                _slip = discovery.slippage_plan(self.uid, symbol, self.plan.mode, now=now,
+                                                hour=time.gmtime(now).tm_hour, rows=brain_rows or None)
+            except Exception:  # noqa: BLE001
+                _slip = {}
         if _slip.get('action') == 'pause':
             return f"{_slip.get('reason')}; no order sent."
         if _slip.get('action') == 'buffer':

@@ -868,12 +868,15 @@ class TradeLockerBrokerClient:
                 tl_kwargs["acc_num"] = selected_acc_num
         except (TypeError, ValueError):
             pass
+        # Never let the SDK log requests at debug level: its request log
+        # includes the login email, password and bearer token.
         try:
             self._tl = TLAPI(
                 environment=base_url,
                 username=email,
                 password=password,
                 server=server,
+                log_level="error",
                 **tl_kwargs,
             )
         except ValueError:
@@ -885,6 +888,7 @@ class TradeLockerBrokerClient:
                 username=email,
                 password=password,
                 server=server,
+                log_level="error",
             )
         _tl_disable_sdk_retry(self._tl)
         self._account_acc_num: dict[str, int] = {}
@@ -2131,15 +2135,20 @@ class TradeLockerBrokerClient:
                 max_rows = int(getter()) or 1000
         except Exception:  # noqa: BLE001 - use a safe default
             max_rows = 1000
-        chunk = max(1, min(400, max_rows - 2))
+        chunk = max(1, min(2000, max_rows - 2))
         by_t: dict[int, dict[str, float]] = {}
         end = (now_ms // tf_ms) * tf_ms     # open time of the still-forming bar
-        remaining = limit
-        for _ in range(10):
-            if remaining <= 0:
+        step = max(1, min(chunk, limit))
+        # Step back over the requested calendar window. A chunk with no bars
+        # (weekend, holiday, daily break) must not stop the read: widen the
+        # next window until enough real closed bars are collected.
+        for _ in range(40):
+            if len(by_t) >= limit:
                 break
-            take = min(chunk, remaining)
+            take = max(1, min(chunk, step))
             start = end - take * tf_ms
+            if start < 0:
+                break
             frame = self._call_with_retry(fetch, instrument_id, resolution, "", start, end)
             # The SDK keeps history responses in an unbounded process cache.
             # Clear it so a forming-bar read is never served stale for a bar.
@@ -2152,14 +2161,12 @@ class TradeLockerBrokerClient:
                 pass
             rows = self._candle_rows(frame)
             for b in rows:
-                if b["t"] < end:
+                if start <= b["t"] < end and b["t"] <= closed_open:
                     by_t[b["t"]] = b
-            remaining -= take
             end = start
-            if not rows:
-                break
-        floor_t = closed_open - (limit - 1) * tf_ms
-        bars = [by_t[k] for k in sorted(by_t) if k >= floor_t][-limit:]
+            if len(by_t) < limit:
+                step = min(chunk, max(step * 2, take * 2))
+        bars = [by_t[k] for k in sorted(by_t)][-limit:]
         cache[key] = (time.time(), closed_open, bars)
         if len(cache) > 32:
             for stale in list(cache)[:-32]:

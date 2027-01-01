@@ -653,6 +653,37 @@ def test_tradelocker_get_candles_reads_broker_history_and_drops_forming_bar(monk
     assert len(calls) == 2 and bars2[-1]["t"] == cur_open and bars2[-1]["c"] == 104.8
 
 
+def test_tradelocker_get_candles_steps_back_over_a_closed_market_gap(monkeypatch):
+    now = 1_700_000_000.0
+    tf_ms = 60_000
+    cur_open = int(now * 1000 // tf_ms) * tf_ms
+    # The recent market is closed (no bars). Older bars exist and must be used.
+    rows = [{"t": cur_open - (i + 1) * tf_ms, "o": 20.0, "h": 20.5, "l": 19.5,
+             "c": 20.2, "v": 2.0} for i in range(180, 200)]
+    calls = []
+
+    class TL:
+        def get_price_history(self, instrument_id, resolution, lookback, start, end):
+            calls.append((start, end))
+            return [r for r in rows if start <= r["t"] < end]
+
+        def max_price_history_rows(self):
+            return 1000
+
+    client = object.__new__(TradeLockerBrokerClient)
+    client._tl = TL()
+    client._symbol_cache = {}
+    client._resolve_instrument_id = lambda symbol: 7
+    client._call_with_retry = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+    monkeypatch.setattr("bot.brokers.time.time", lambda: now)
+
+    bars = client.get_candles("NAS100", "1", 5)
+    assert len(bars) == 5
+    assert len(calls) >= 2                       # first windows had no data
+    assert bars[-1]["t"] == cur_open - 181 * tf_ms
+    assert all(b["t"] < cur_open for b in bars)
+
+
 def test_tradelocker_get_candles_chunks_requests_when_history_is_short(monkeypatch):
     now = 1_700_000_000.0
     tf_ms = 60_000

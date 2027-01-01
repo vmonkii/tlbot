@@ -74,7 +74,10 @@ def _strategy_pairs(prefix: str) -> list[tuple[str, str, int]]:
     try:
         if prefix in ("chart ", "atm "):
             from bot import chart_rules as mod
-            pairs = mod.CHART_PAIRS if prefix == "chart " else mod.ATM_PAIRS
+            if prefix == "chart ":
+                pairs = tuple(mod.CHART_PAIRS) + tuple(getattr(mod, "FLOW_PAIRS", ()))
+            else:
+                pairs = mod.ATM_PAIRS
             return [(m, s, int(t)) for m, s, t in pairs]
         if prefix == "proven ":
             from bot import proven as mod

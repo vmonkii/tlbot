@@ -409,6 +409,38 @@ def test_allout_loss_streak_and_take_chart_gates():
     assert asyncio.run(sc._take_chart(None, "BTCUSDT", 1, 100.0, 2.0, "test")) == "daily profit target reached."
 
 
+def test_take_chart_rule_trades_bypass_daily_caps_loss_pause_cooldown_and_slippage(monkeypatch):
+    sc = _make_scanner(max_trades_per_day=2, loss_streak_pause=2, loss_streak_pause_minutes=30,
+                       daily_target_mode="usd", daily_target_value=10.0)
+    now = time.time()
+    sc.markets = {"NAS100": None, "SPX500": None}
+    sc.count = 5
+    sc.net = 1_000_000.0
+    sc._loss_pause_until = now + 3600
+    sc.positions["SPX500"] = _paper(symbol="SPX500", side=-1)
+
+    from bot import discovery
+    monkeypatch.setattr(discovery, "same_day_big_loss_plan",
+                        lambda *a, **k: {"active": True, "reason": "cooldown"})
+    monkeypatch.setattr(discovery, "slippage_plan",
+                        lambda *a, **k: {"action": "pause", "reason": "slippage pause"})
+
+    class _ReachedQuote(Exception):
+        pass
+
+    async def fake_closed(symbol):
+        return False
+
+    async def fake_quote(client, symbol):
+        raise _ReachedQuote()
+
+    sc._market_closed_now = fake_closed
+    sc._quote = fake_quote
+    label = "chart NAS100 rsi2_5m_22_24 5m"
+    with pytest.raises(_ReachedQuote):
+        asyncio.run(sc._take_chart(None, "NAS100", 1, 20.0, 2.0, label, tf=300))
+
+
 def _install_scanner_trade(sc: AllOutScanner, side: int = 1, entry: float = 100.0, stop: float = 90.0) -> PaperTrade:
     p = _paper(symbol="BTCUSDT", side=side, entry=entry, stop=stop)
     sc.positions[p.symbol] = p
