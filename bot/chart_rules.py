@@ -1,11 +1,13 @@
 """Active trading rules for the bot (overhaul 2026-12-31).
 
-The bot trades ONLY these thirteen rules. Six are universal chart rules (the
+The bot trades ONLY these sixteen rules. Six are universal chart rules (the
 same settings on all seven markets), four are NAS100 order-flow rules found
-by a 26.1M-sequence scan of broker bars (tools/sequence_scan.py), and three
-are the ATM session rules. Every rule below was tested on broker candles with
-measured spread costs; see data/daily_consistency.json ->
-atm_model_futures_recheck.chart_winlab_2026_12_31 and the sequence scan.
+by a 26.1M-sequence scan of broker bars (tools/sequence_scan.py), three are
+footprint-imbalance rules for NAS100, US30 and EURUSD/GBPUSD, and three are
+the ATM session rules. Every rule below was tested with measured spread
+costs; see data/daily_consistency.json ->
+atm_model_futures_recheck.chart_winlab_2026_12_31, the sequence scan and
+footprint_orderflow_2027_01_01.
 
 Entry bars come from the ACTIVE BROKER's own candle feed (TradeLocker), the
 same price series as the broker chart. There is no fallback to public data:
@@ -35,7 +37,7 @@ tested bar (48 bars on 5m = 4h, 72 bars on 15m = 18h, 48 bars on 15m = 12h);
 ATM rules exit at the end of the New York day.
 
 Learning over time: every closed trade is logged per rule, and a fresh replay
-on the latest bars runs every 30 minutes for ALL thirteen rules. There are NO
+on the latest bars runs every 30 minutes for ALL sixteen rules. There are NO
 performance guard rails: no rule is paused, no daily loss/target/trade cap, no
 loss-streak pause and no same-day cooldown block a rule trade. A losing rule
 keeps replaying and reporting its stats. When two rules signal the same market
@@ -140,7 +142,7 @@ CHART_RULES = (
            lo=10.0, hi=90.0),
 )
 def _flow(rid, setup, timeframe, kind, trend, stop_atr, rr, max_hold, window, **extra):
-    """Order-flow chart rule built from broker OHLCV bars (NAS100 only)."""
+    """Order-flow chart rule built from broker OHLCV bars plus footprint data."""
     return {
         "id": rid, "prefix": "chart", "setup": setup, "timeframe": timeframe,
         "tf": TF_SECONDS[timeframe], "kind": kind, "market": None,
@@ -167,6 +169,22 @@ FLOW_RULES = (
     _flow("CHART_OF_EMA_PB_5M_22_24", "of_ema_pb_5m_22_24", "5m", "of_ema", 50, 1.25, 8.0,
           96, (22, 24), ema_fast=10, ema_slow=50, touch=0.0, delta_filter="sign",
           side_mode="both"),
+    # Real CME NQ footprint (Tickstream free preview, Feb-Mar 2025): stacked
+    # sell imbalance with strong negative delta. One-bar footprint lag so the
+    # free 15-minute delayed feed still has the prior bar when the signal closes.
+    _flow("CHART_OF_FP_IMB_15M_00_24", "of_fp_imb_15m_00_24", "15m", "of_fp_imb", 0, 1.0, 8.0,
+          72, (0, 24), fp_levels=2, fp_ratio=0.0, fp_filter="strong", fp_min=0.15,
+          side_mode="short", fp_lag=1, markets=("NAS100",)),
+    # Dukascopy US30 footprint, Dec 2026: stacked imbalance in the 09:00-11:00
+    # ET window. Positive in train, validation and test with one-bar lag.
+    _flow("CHART_OF_FP_IMB_15M_09_11", "of_fp_imb_15m_09_11", "15m", "of_fp_imb", 0, 1.25, 8.0,
+          96, (9, 11), fp_levels=2, fp_ratio=0.0, fp_filter="none", vol_filter=1.2,
+          side_mode="both", fp_lag=1, markets=("US30",)),
+    # Dukascopy EURUSD and GBPUSD footprint, Dec 2026: strong sell imbalance.
+    # Positive in train, validation and test on both pairs with one-bar lag.
+    _flow("CHART_OF_FP_IMB_15M_FX", "of_fp_imb_15m_fx", "15m", "of_fp_imb", 0, 3.0, 8.0,
+          96, (0, 24), fp_levels=2, fp_ratio=0.1, fp_filter="strong", fp_min=0.15,
+          side_mode="short", fp_lag=1, markets=("EURUSD", "GBPUSD")),
 )
 ATM_RULES = (
     _atm("ATM_NAS100_all", "NAS100", "nas100_all", "all", "presweep", "extreme", 0.05, "range", 1.0,
@@ -457,6 +475,8 @@ def replay_chart(rule: dict[str, Any], market: str, bars: list[dict[str, Any]]) 
     """Backtest the chart rule on fetched bars (cash model: spread-only cost)."""
     if str(rule.get("kind") or "").startswith("of_"):
         from bot import orderflow
+        if str(rule.get("kind") or "").startswith("of_fp_"):
+            return orderflow.replay(rule, market, bars, use_footprint=True)
         return orderflow.replay(rule, market, bars)
     parsed = _ordered(bars)
     if parsed is None:
@@ -1192,7 +1212,7 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
         return []
     try:
         from bot import footprint
-        footprint.ensure_feed()          # starts once when DATABENTO_API_KEY is set
+        footprint.ensure_feed()          # starts once for the best available footprint source
     except Exception:  # noqa: BLE001 - footprint feed must never stop a scan
         pass
     if fetch is None:

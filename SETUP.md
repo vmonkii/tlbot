@@ -88,9 +88,23 @@ STORAGE_PATH=./data/bot.db
 
 Optional AI keys go in the same file: `GEMINI_API_KEY`, `GROQ_API_KEY`,
 `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `TAVILY_API_KEY`, and so on. You can add
-any subset. More keys give Nova more fallbacks. For real CME footprint data,
-add `DATABENTO_API_KEY` (historical uses pay-as-you-go credits; live needs a
-Databento Standard plan). `FOOTPRINT_LIVE=0` turns the live feed off.
+any subset. More keys give Nova more fallbacks.
+
+Footprint data (buy/sell volume at each price) is free for all seven markets:
+
+- **Dukascopy (default, no key):** finished hourly bid/ask ticks for NAS100,
+  SPX500, US30, XAUUSD, EURUSD, GBPUSD and USDJPY. This is a CFD/spot proxy,
+  not CME futures. Each hour is available after it closes.
+- **Tickstream free plan (real CME futures, needs a free key):** NQ, ES, YM,
+  GC, 6E, 6B and 6J ticks with aggressor side, 15-minute delay and 7-day
+  history. Sign up at https://tick-stream.xyz/signup and save the key as
+  `TICKSTREAM_API_KEY`. The bot picks it before Dukascopy when the key is set.
+- **Databento (optional paid real-time):** set `DATABENTO_API_KEY`; historical
+  pulls use credits and live streaming needs a Standard plan.
+
+`FOOTPRINT_SOURCE=dukascopy|tickstream|databento` forces one source.
+`FOOTPRINT_LIVE=0` turns the live feed off. `FOOTPRINT_BACKFILL_HOURS`
+(default 12) sets the startup backfill depth.
 
 Start the bot:
 
@@ -119,7 +133,8 @@ the bot cleanly after 5h40m, uploads state to MongoDB, and queues the next run. 
    | `MONGODB_URI` | Yes on Actions | Your own MongoDB Atlas link (section 5). Without it every run starts from zero. |
    | `MAINFRAME_PASSWORD` | Optional | Password for the web dashboard |
    | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `TAVILY_API_KEY`, `CLOUDFARE_*` | Optional AI/search | Your own AI and web-search keys |
-   | `DATABENTO_API_KEY` | Optional footprint data | CME futures trades with buy/sell aggressor side from databento.com. Historical uses free signup credits; live streaming needs a Standard plan. |
+   | `TICKSTREAM_API_KEY` | Optional footprint data | Free tickstream.xyz Delayed plan: real CME futures ticks (NQ, ES, YM, GC, 6E, 6B, 6J) with 15-minute delay. Without it the bot uses free Dukascopy ticks for all 7 markets. |
+   | `DATABENTO_API_KEY` | Optional footprint data | Real CME futures trades with buy/sell aggressor side from databento.com. Historical uses free signup credits; live streaming needs a Standard plan. Overrides the free sources when set. |
    | `TLBOT_GITHUB_TOKEN` | Optional code push | Your own fine-grained GitHub token for **your** repo with Contents read/write (and Workflows read/write only if you want the bot to edit workflow files) |
 
    The workflow already sets `GITHUB_REPO` to your own `owner/repo` automatically.
@@ -211,8 +226,11 @@ can restore your data.
 | `REDEPLOY_HOOK_URL` | Optional | Deploy hook for `/redeploy` on Render/Railway/Fly and other hosts (Render: Settings → Deploy Hook). GitHub Actions needs no hook. |
 | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY` | Optional | Nova's AI providers. Use your own keys. |
 | `TAVILY_API_KEY`, `CLOUDFARE_*` | Optional | Web search and Cloudflare Workers AI. Use your own keys. |
-| `DATABENTO_API_KEY` | Optional footprint data | Real CME trade tape for NAS100, SPX500, US30, XAUUSD, EURUSD, GBPUSD and USDJPY footprint. Historical pulls use pay-as-you-go credits; live feed needs a Databento Standard plan. |
-| `FOOTPRINT_LIVE` | Optional | `1` (default) starts the live footprint feed when `DATABENTO_API_KEY` is set. Set `0` to turn it off. |
+| `TICKSTREAM_API_KEY` | Optional footprint data | Free tickstream.xyz Delayed plan: real CME futures ticks for NAS100 (NQ), SPX500 (ES), US30 (YM), XAUUSD (GC), EURUSD (6E), GBPUSD (6B) and USDJPY (6J). 15-minute delay, 7-day history. |
+| `DATABENTO_API_KEY` | Optional footprint data | Real CME trade tape for all seven markets. Historical pulls use pay-as-you-go credits; live feed needs a Databento Standard plan. |
+| `FOOTPRINT_SOURCE` | Optional | `auto` (default) picks Databento if its key is set, else tickstream if its key is set, else Dukascopy. Set `dukascopy`, `tickstream` or `databento` to force one. Dukascopy needs no key. |
+| `FOOTPRINT_BACKFILL_HOURS` | Optional | Hours of footprint history loaded at live-feed start (default 12). |
+| `FOOTPRINT_LIVE` | Optional | `1` (default) starts the live footprint feed for the selected source (Dukascopy needs no key). Set `0` to turn it off. |
 | `NOVA_BRIDGE_URL`, `NOVA_BRIDGE_TOKEN` | Optional | Connect your own Nova bridge on your PC. Set URL to `off` to disable. |
 | `BOT_SELF_STOP_SECONDS` | Cloud only | Set automatically by the Actions supervisor; do not set by hand. |
 

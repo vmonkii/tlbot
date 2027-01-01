@@ -72,17 +72,17 @@ def _isolated(tmp_path, monkeypatch):
 
 
 # ------------------------------------------------------------- active plan ---
-def test_thirteen_active_rules_and_gate_pairs():
-    assert len(CR.RULES) == 13 and len(CR.active_ids()) == 13
+def test_sixteen_active_rules_and_gate_pairs():
+    assert len(CR.RULES) == 16 and len(CR.active_ids()) == 16
     assert {r["prefix"] for r in CR.RULES} == {"chart", "atm"}
     chart = [r for r in CR.RULES if r["prefix"] == "chart"]
     atm = [r for r in CR.RULES if r["prefix"] == "atm"]
     flow = [r for r in CR.RULES if str(r.get("kind") or "").startswith("of_")]
     base_chart = [r for r in chart if r not in flow]
-    assert len(chart) == 10 and len(base_chart) == 6 and len(flow) == 4 and len(atm) == 3
-    # 6 universal chart rules on 7 markets, 4 NAS100 flow rules, 3 single-market ATM rules.
-    assert len(CR.CHART_PAIRS) == 6 * 7 and len(CR.FLOW_PAIRS) == 4 and len(CR.ATM_PAIRS) == 3
-    assert len(CR.PAIRS) == 49
+    assert len(chart) == 13 and len(base_chart) == 6 and len(flow) == 7 and len(atm) == 3
+    # 6 universal chart rules on 7 markets, 7 flow rules (8 market pairs), 3 ATM pairs.
+    assert len(CR.CHART_PAIRS) == 6 * 7 and len(CR.FLOW_PAIRS) == 8 and len(CR.ATM_PAIRS) == 3
+    assert len(CR.PAIRS) == 53
     assert CR.MARKETS == ("NAS100", "SPX500", "US30", "XAUUSD", "EURUSD", "GBPUSD", "USDJPY")
     for m in CR.MARKETS:
         for r in base_chart:
@@ -94,12 +94,16 @@ def test_thirteen_active_rules_and_gate_pairs():
     assert profit_gate.chart_strategy_reason("US100", "chart US100 rsi2_5m_22_24 5m", 300) == ""
     assert profit_gate.chart_strategy_reason("BTCUSD", "chart BTCUSD rsi2_5m_22_24 5m", 300) != ""
     for r in flow:
-        assert r["markets"] == ("NAS100",)
-        label = CR.label_for(r, "NAS100")
-        assert profit_gate.chart_strategy_reason("NAS100", label, r["tf"]) == ""
-        assert CR.rule_for_label(label)["id"] == r["id"]
-        assert profit_gate.chart_strategy_reason("SPX500", CR.label_for(r, "SPX500"), r["tf"]) != ""
-        assert CR.rule_for_label(CR.label_for(r, "SPX500")) is None
+        allowed = tuple(r["markets"])
+        assert allowed and set(allowed) <= set(CR.MARKETS)
+        for m in allowed:
+            label = CR.label_for(r, m)
+            assert profit_gate.chart_strategy_reason(m, label, r["tf"]) == ""
+            assert CR.rule_for_label(label)["id"] == r["id"]
+        for m in [x for x in CR.MARKETS if x not in allowed]:
+            label = CR.label_for(r, m)
+            assert profit_gate.chart_strategy_reason(m, label, r["tf"]) != ""
+            assert CR.rule_for_label(label) is None
     assert profit_gate.chart_strategy_reason("US100", "chart US100 of_vwap_5m_18_20 5m", 300) == ""
     for r in atm:
         label = CR.label_for(r, r["market"])
@@ -123,6 +127,10 @@ def test_exit_times_and_break_even_match_the_rules():
     assert CR.exit_ts("chart NAS100 of_va_fade_15m_18_20 15m", t0) == pytest.approx(t0 + 12 * 3600)
     assert CR.exit_ts("chart NAS100 of_va_fade_15m_08_10 15m", t0) == pytest.approx(t0 + 24 * 3600)
     assert CR.exit_ts("chart NAS100 of_ema_pb_5m_22_24 5m", t0) == pytest.approx(t0 + 8 * 3600)
+    assert CR.exit_ts("chart NAS100 of_fp_imb_15m_00_24 15m", t0) == pytest.approx(t0 + 18 * 3600)
+    assert CR.exit_ts("chart US30 of_fp_imb_15m_09_11 15m", t0) == pytest.approx(t0 + 24 * 3600)
+    assert CR.exit_ts("chart EURUSD of_fp_imb_15m_fx 15m", t0) == pytest.approx(t0 + 24 * 3600)
+    assert CR.exit_ts("chart GBPUSD of_fp_imb_15m_fx 15m", t0) == pytest.approx(t0 + 24 * 3600)
     assert CR.be_for_label("atm XAUUSD xauusd_am 1m") == 0.5
     assert CR.be_for_label("atm NAS100 nas100_all 1m") == 0.0
     assert CR.be_for_label("chart NAS100 rsi2_5m_22_24 5m") == 0.0
@@ -356,7 +364,7 @@ def test_rule_report_ranks_rules_by_recent_replay_profitability():
     assert rows[best["id"]]["rank"] == 1
     assert rows[best["id"]]["replay"]["n"] == 8
     assert rows[best["id"]]["replay"]["exp_r"] == 0.5
-    assert rows[worst["id"]]["rank"] == 13
+    assert rows[worst["id"]]["rank"] == 16
     assert rows[worst["id"]]["replay"]["sum_r"] == -4.0
 
 

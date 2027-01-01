@@ -10,7 +10,8 @@ if str(root) not in sys.path:
 
 @pytest.fixture(autouse=True)
 def _offline_tp_regime(monkeypatch):
-    """Unit tests never fetch market bars for take-profit sizing."""
+    """Unit tests never fetch market bars for take-profit sizing or start live feeds."""
+    monkeypatch.setenv("FOOTPRINT_LIVE", "0")
     try:
         from bot import tp_sizing
     except Exception:  # noqa: BLE001

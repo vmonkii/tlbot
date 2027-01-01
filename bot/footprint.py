@@ -3,6 +3,14 @@
 Footprint = traded buy volume and sold volume at each price inside a bar.
 
 Sources
+  * Dukascopy tick feed (free, no key, all 7 markets): bid/ask tick volume for
+    NAS100, SPX500, US30, XAUUSD, EURUSD, GBPUSD and USDJPY. This is a CFD/spot
+    proxy, not CME futures. Finished UTC hours are fetched; the live feed is
+    delayed until each hour closes.
+  * tickstream.xyz free Delayed plan: real CME futures trade tape with buy/sell
+    aggressor side for NQ, ES, YM, GC, 6E, 6B and 6J (15-minute delay, 7-day
+    history). Needs ``TICKSTREAM_API_KEY``. The bot maps the same markets as
+    the CME futures below.
   * Databento ``GLBX.MDP3`` ``trades``: every CME Globex trade with its
     aggressor side. ``B`` = buyer aggressor, ``A`` = seller aggressor, ``N`` =
     no side (for example implied trades). The bot's markets map to CME futures:
@@ -22,14 +30,19 @@ the order-flow rules can use real footprint delta when it is present.
 """
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import math
 import os
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections import deque
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -54,6 +67,34 @@ CME: dict[str, dict[str, Any]] = {
     "USDJPY": {"root": "6J", "tick": 0.0000005, "flip": True},
 }
 BINANCE: dict[str, str] = {"BTCUSD": "BTCUSDT", "ETHUSD": "ETHUSDT"}
+
+# Free Dukascopy tick feed (no key). Bid/ask tick volume for all 7 markets.
+# The feed is a CFD/spot proxy, not CME futures; prices are Dukascopy quotes.
+DUKASCOPY: dict[str, dict[str, Any]] = {
+    "NAS100": {"code": "USATECH.IDX-USD", "tick": 0.25, "flip": False},
+    "SPX500": {"code": "USA500.IDX-USD", "tick": 0.25, "flip": False},
+    "US30": {"code": "USA30.IDX-USD", "tick": 1.0, "flip": False},
+    "XAUUSD": {"code": "XAU-USD", "tick": 0.1, "flip": False},
+    "EURUSD": {"code": "EUR-USD", "tick": 0.00005, "flip": False},
+    "GBPUSD": {"code": "GBP-USD", "tick": 0.0001, "flip": False},
+    "USDJPY": {"code": "USD-JPY", "tick": 0.01, "flip": False},
+}
+
+# tickstream.xyz free 'Delayed' plan: real CME futures ticks, 15-minute delay,
+# 7-day history, 10 symbols, one connection. Needs TICKSTREAM_API_KEY.
+TICKSTREAM: dict[str, dict[str, Any]] = {
+    "NAS100": {"root": "NQ", "tick": 0.25, "flip": False},
+    "SPX500": {"root": "ES", "tick": 0.25, "flip": False},
+    "US30": {"root": "YM", "tick": 1.0, "flip": False},
+    "XAUUSD": {"root": "GC", "tick": 0.1, "flip": False},
+    "EURUSD": {"root": "6E", "tick": 0.00005, "flip": False},
+    "GBPUSD": {"root": "6B", "tick": 0.0001, "flip": False},
+    "USDJPY": {"root": "6J", "tick": 0.0000005, "flip": True},
+}
+DUKASCOPY_API = "https://jetta.dukascopy.com/v1/ticks"
+TICKSTREAM_API = "https://api.tick-stream.xyz/v1"
+_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+       "Chrome/124.0.0.0 Safari/537.36")
 
 
 def _mkt(market: str) -> str:
@@ -88,7 +129,7 @@ def cme_symbol(market: str) -> tuple[str, str]:
 
 
 def _ts_ms(value: Any) -> float:
-    """Convert ns/us/ms epoch values, datetimes or pandas timestamps to ms."""
+    """Convert s/ms/us/ns epoch values, datetimes or pandas timestamps to ms."""
     if hasattr(value, "to_pydatetime"):
         try:
             value = value.to_pydatetime()
@@ -101,6 +142,8 @@ def _ts_ms(value: Any) -> float:
         return x / 1e6
     if x > 1e14:          # microseconds
         return x / 1e3
+    if x > 1e9 and x < 1e11:   # seconds
+        return x * 1000.0
     return x              # milliseconds
 
 
@@ -109,6 +152,8 @@ def _side_sign(raw: Any) -> int:
     if isinstance(raw, bool):
         # Binance aggTrades 'm': buyer is maker -> sell aggressor.
         return -1 if raw else 1
+    if isinstance(raw, (int, float)):
+        return 1 if raw > 0 else (-1 if raw < 0 else 0)
     if isinstance(raw, (bytes, bytearray)):
         raw = bytes(raw).decode("utf-8", "ignore")
     s = str(raw).strip().upper()
@@ -188,7 +233,22 @@ def _finalize_raw(b: dict[str, Any], value_area: float = VALUE_AREA) -> dict[str
     directional = buy + sell
     delta = buy - sell
     poc_dir = poc_buy + poc_sell
+    max_lv = max((float(lv[1]) + float(lv[2]) + float(lv[3]) for lv in levels), default=0.0)
+    floor_lv = 0.15 * max_lv
+    buy_imb_levels = 0
+    sell_imb_levels = 0
+    for lv in levels:
+        lv_buy, lv_sell, lv_neu = float(lv[1]), float(lv[2]), float(lv[3])
+        lv_total = lv_buy + lv_sell + lv_neu
+        lv_dir = lv_buy + lv_sell
+        if lv_total < floor_lv or lv_dir <= 0:
+            continue
+        if lv_buy / lv_dir >= 0.70:
+            buy_imb_levels += 1
+        elif lv_sell / lv_dir >= 0.70:
+            sell_imb_levels += 1
     return {
+        "buy_imb_levels": int(buy_imb_levels), "sell_imb_levels": int(sell_imb_levels),
         "t": int(b["t"]), "o": round(float(b["o"]), 9), "h": round(float(b["h"]), 9),
         "l": round(float(b["l"]), 9), "c": round(close, 9),
         "v": round(float(b["v"]), 4), "buy": round(buy, 4), "sell": round(sell, 4),
@@ -269,6 +329,305 @@ def trades_from_databento(store: Iterable[Any]) -> list[dict[str, Any]]:
     return out
 
 
+# --------------------------------------------------------------- Dukascopy ---
+def _hour_floor(when: datetime) -> datetime:
+    return when.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+
+def dukascopy_code(market: str) -> str:
+    m = _mkt(market)
+    over = os.getenv(f"DUKASCOPY_CODE_{m}", "").strip()
+    if over:
+        return over
+    info = DUKASCOPY.get(m)
+    if info is None:
+        raise ValueError(f"no Dukascopy symbol for market {market!r}")
+    return str(info["code"])
+
+
+def dukascopy_url(market: str, when: datetime) -> str:
+    h = _hour_floor(when)
+    return f"{DUKASCOPY_API}/{dukascopy_code(market)}/{h.year}/{h.month}/{h.day}/{h.hour}"
+
+
+def _http_bytes(url: str, headers: dict[str, str] | None = None, timeout: float = 30.0) -> bytes:
+    hdrs = {"User-Agent": _UA, "Accept": "*/*", "Accept-Encoding": "gzip"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+        enc = str(resp.headers.get("Content-Encoding", "")).lower()
+    if enc == "gzip" or raw[:2] == b"\x1f\x8b":
+        try:
+            raw = gzip.decompress(raw)
+        except Exception:  # noqa: BLE001
+            pass
+    return raw
+
+
+def fetch_dukascopy_hour(market: str, when: datetime, *, timeout: float = 30.0) -> dict[str, Any]:
+    """One finished UTC hour of Dukascopy ticks (delta-encoded JSON)."""
+    url = dukascopy_url(market, when)
+    raw = _http_bytes(url, {"Referer": "https://dukascopy.com/"}, timeout=timeout)
+    doc = json.loads(raw.decode("utf-8"))
+    return doc if isinstance(doc, dict) else {}
+
+
+def trades_from_dukascopy(doc: dict[str, Any], *, flip: bool = False,
+                          volume_scale: float = 1_000_000.0) -> list[dict[str, Any]]:
+    """Decode Dukascopy tick quotes into buy/sell trade rows.
+
+    askVolumes are trades at the ask (buy aggressor), bidVolumes are trades at
+    the bid (sell aggressor). The footprint price is the mid quote. Volumes are
+    divided by 1e6 like Dukascopy's own SDK (relative size is what matters).
+    """
+    if not isinstance(doc, dict):
+        return []
+    bid0, ask0 = doc.get("bid"), doc.get("ask")
+    if bid0 is None or ask0 is None:
+        return []
+    try:
+        mult = float(doc.get("multiplier") or 0.0)
+        t0 = int(doc.get("timestamp") or 0)
+    except (TypeError, ValueError):
+        return []
+    if mult <= 0 or t0 <= 0:
+        return []
+    row_keys = ("times", "bids", "asks", "bidVolumes", "askVolumes")
+    if any(k not in doc for k in row_keys):
+        return []
+    try:
+        bid_i = int(round(float(bid0) / mult))
+        ask_i = int(round(float(ask0) / mult))
+    except (TypeError, ValueError, OverflowError):
+        return []
+    ts = 0
+    out: list[dict[str, Any]] = []
+    scale = float(volume_scale) if volume_scale else 1.0
+    prev_price: float | None = None
+    for dtm, db, da, bv, av in zip(doc.get("times") or (), doc.get("bids") or (),
+                                   doc.get("asks") or (), doc.get("bidVolumes") or (),
+                                   doc.get("askVolumes") or ()):
+        try:
+            ts += int(dtm)
+            bid_i += int(db)
+            ask_i += int(da)
+            ask_vol = float(av or 0.0)
+            bid_vol = float(bv or 0.0)
+        except (TypeError, ValueError):
+            continue
+        price = (bid_i + ask_i) * 0.5 * mult
+        if price <= 0 or not math.isfinite(price):
+            continue
+        # Some Dukascopy instruments (US30, quiet gold ticks) publish equal
+        # bid/ask volumes. Then use the tick rule: an up-tick is buying volume
+        # and a down-tick is selling volume. Unchanged ticks stay split evenly.
+        if ask_vol == bid_vol and ask_vol > 0:
+            if prev_price is None or price > prev_price:
+                ask_vol, bid_vol = ask_vol + bid_vol, 0.0
+            elif price < prev_price:
+                ask_vol, bid_vol = 0.0, ask_vol + bid_vol
+        prev_price = price
+        buy_sz = bid_vol if flip else ask_vol
+        sell_sz = ask_vol if flip else bid_vol
+        buy_sz /= scale
+        sell_sz /= scale
+        if buy_sz <= 0 and sell_sz <= 0:
+            continue
+        t_ms = t0 + ts
+        if buy_sz > 0:
+            out.append({"ts_event": t_ms, "price": price, "size": buy_sz, "side": "B"})
+        if sell_sz > 0:
+            out.append({"ts_event": t_ms, "price": price, "size": sell_sz, "side": "A"})
+    return out
+
+
+def dukascopy_bars(market: str, start: datetime, end: datetime, tfs: Iterable[int] = DEFAULT_TFS,
+                   *, workers: int = 8, progress: Any = None) -> dict[int, list[dict[str, Any]]]:
+    """Build footprint bars for one market from free Dukascopy hourly ticks."""
+    m = _mkt(market)
+    info = DUKASCOPY.get(m)
+    if info is None:
+        raise ValueError(f"no Dukascopy symbol for market {market!r}")
+    tfs = tuple(sorted({int(tf) for tf in tfs}))
+    out: dict[int, list[dict[str, Any]]] = {tf: [] for tf in tfs}
+    start_ms = start.timestamp() * 1000.0
+    end_ms = end.timestamp() * 1000.0
+    first = _hour_floor(start)
+    last = _hour_floor(end - timedelta(microseconds=1)) if end > start else first
+    hours: list[datetime] = []
+    cur = first
+    while cur <= last:
+        hours.append(cur)
+        cur += timedelta(hours=1)
+    if not hours:
+        return out
+    done = 0
+    for i in range(0, len(hours), 48):
+        chunk = hours[i:i + 48]
+
+        def _one(h: datetime) -> dict[str, Any] | None:
+            for attempt in range(4):
+                try:
+                    return fetch_dukascopy_hour(m, h)
+                except urllib.error.HTTPError as exc:
+                    if exc.code in (400, 404, 422):
+                        return None
+                    if attempt < 3:
+                        time.sleep(0.5 * (attempt + 1))
+                    else:
+                        log.debug("Dukascopy %s %s HTTP %s", m, h.isoformat(), exc.code)
+                except Exception as exc:  # noqa: BLE001 - a shut hour can fail
+                    if attempt < 3:
+                        time.sleep(0.4 * (attempt + 1))
+                    else:
+                        log.debug("Dukascopy %s %s failed: %s", m, h.isoformat(), type(exc).__name__)
+            return None
+
+        with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
+            docs = list(pool.map(_one, chunk))
+        for h, doc in zip(chunk, docs):
+            done += 1
+            if progress is not None:
+                try:
+                    progress(done, len(hours), h)
+                except Exception:  # noqa: BLE001
+                    pass
+            if not doc:
+                continue
+            trades = trades_from_dukascopy(doc, flip=False)
+            if not trades:
+                continue
+            if trades[0]["ts_event"] < start_ms or trades[-1]["ts_event"] >= end_ms:
+                trades = [t for t in trades if start_ms <= t["ts_event"] < end_ms]
+            for tf in tfs:
+                out[tf].extend(build_bars(trades, tf, tick_size=info.get("tick"),
+                                          flip=False, value_area=VALUE_AREA))
+    for tf in tfs:
+        by_t: dict[int, dict[str, Any]] = {}
+        for b in out[tf]:
+            by_t[int(b["t"])] = b
+        out[tf] = [by_t[t] for t in sorted(by_t)]
+    return out
+
+
+# --------------------------------------------------------------- tickstream ---
+def tickstream_symbol(market: str) -> str:
+    m = _mkt(market)
+    over = os.getenv(f"TICKSTREAM_SYMBOL_{m}", "").strip()
+    if over:
+        return over
+    info = TICKSTREAM.get(m)
+    if info is None:
+        raise ValueError(f"no tickstream symbol for market {market!r}")
+    return str(info["root"])
+
+
+def tickstream_api_key() -> str:
+    return os.getenv("TICKSTREAM_API_KEY", "").strip()
+
+
+def _tsu_of(row: dict[str, Any]) -> int:
+    if row.get("tsu") is not None:
+        try:
+            return int(row["tsu"])
+        except (TypeError, ValueError):
+            pass
+    try:
+        ts = float(row.get("ts") or 0.0)
+    except (TypeError, ValueError):
+        return 0
+    if ts > 1e14:
+        return int(ts)
+    if ts > 1e11:
+        return int(ts * 1000.0)
+    return int(ts * 1_000_000.0)
+
+
+def tickstream_ticks(market: str, start_ms: int, end_ms: int, *, key: str | None = None,
+                     max_ticks: int = 500_000, after_tsu: int = 0) -> list[dict[str, Any]]:
+    """Free tickstream REST ticks for one market (15-minute delayed on free plan)."""
+    token = key if key is not None else tickstream_api_key()
+    if not token:
+        raise RuntimeError("TICKSTREAM_API_KEY is not set")
+    sym = tickstream_symbol(market)
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[int, float, float, str]] = set()
+    cur_ms = int(start_ms)
+    end_ms = int(end_ms)
+    while cur_ms < end_ms and len(out) < max_ticks:
+        stop_ms = min(end_ms, cur_ms + 3600_000)
+        window_start = cur_ms
+        guard = 0
+        while guard < 20 and len(out) < max_ticks:
+            guard += 1
+            params = {
+                "symbol": sym, "start": int(window_start // 1000),
+                "end": int(stop_ms // 1000), "limit": 100000, "order": "asc",
+            }
+            url = f"{TICKSTREAM_API}/ticks?" + urllib.parse.urlencode(params)
+            raw = _http_bytes(url, headers=headers, timeout=35)
+            doc = json.loads(raw.decode("utf-8"))
+            rows = doc.get("ticks") if isinstance(doc, dict) else doc
+            if not isinstance(rows, list) or not rows:
+                break
+            last_tsu = 0
+            added = 0
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                tsu = _tsu_of(row)
+                if tsu <= after_tsu:
+                    continue
+                last_tsu = max(last_tsu, tsu)
+                t_ms = tsu / 1000.0
+                if t_ms < start_ms or t_ms > end_ms:
+                    continue
+                try:
+                    price = float(row.get("price"))
+                    size = float(row.get("size"))
+                except (TypeError, ValueError):
+                    continue
+                if price <= 0 or size <= 0:
+                    continue
+                side = str(row.get("side", "unknown"))
+                sig = (tsu, price, size, side)
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                out.append({"ts_event": t_ms, "tsu": tsu, "price": price, "size": size,
+                            "side": side})
+                added += 1
+            truncated = bool(doc.get("truncated")) if isinstance(doc, dict) else False
+            if not truncated or added == 0 or last_tsu <= 0:
+                break
+            next_start = int(last_tsu // 1_000_000)
+            if next_start <= int(window_start // 1000):
+                next_start = int(window_start // 1000) + 1
+            if next_start * 1000 >= stop_ms:
+                break
+            window_start = next_start * 1000
+        cur_ms = stop_ms
+    return out
+
+
+def tickstream_bars(market: str, start: datetime, end: datetime, tfs: Iterable[int] = DEFAULT_TFS,
+                    *, key: str | None = None) -> dict[int, list[dict[str, Any]]]:
+    m = _mkt(market)
+    info = TICKSTREAM.get(m)
+    if info is None:
+        raise ValueError(f"no tickstream symbol for market {market!r}")
+    tfs = tuple(sorted({int(tf) for tf in tfs}))
+    trades = tickstream_ticks(m, int(start.timestamp() * 1000), int(end.timestamp() * 1000), key=key)
+    out: dict[int, list[dict[str, Any]]] = {}
+    for tf in tfs:
+        out[tf] = build_bars(trades, tf, tick_size=info.get("tick"),
+                             flip=bool(info.get("flip")), value_area=VALUE_AREA)
+    return out
+
+
 # --------------------------------------------------------------- Databento ---
 def _key() -> str:
     key = os.getenv("DATABENTO_API_KEY", "").strip()
@@ -304,6 +663,20 @@ def fetch_historical(market: str, start: Any, end: Any, *, estimate_only: bool =
 
 
 # -------------------------------------------------------------------- store ---
+STATE_KEEP = 3000
+
+
+def compact_bar(b: dict[str, Any]) -> dict[str, Any]:
+    """Drop the per-price ladder for cloud state; summary fields are enough to align."""
+    return {k: v for k, v in b.items() if k != "levels"} if isinstance(b, dict) else {}
+
+
+def compact_bars(bars: list[dict[str, Any]], keep: int = STATE_KEEP) -> list[dict[str, Any]]:
+    rows = [compact_bar(b) for b in (bars or []) if isinstance(b, dict)]
+    rows.sort(key=lambda b: int(b.get("t", 0) or 0))
+    return rows[-int(keep):] if keep and keep > 0 else rows
+
+
 def write_state(path: Path | str, payload: dict[str, Any]) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -366,8 +739,9 @@ def aligned(market: str, tf_seconds: int, timestamps_ms: Iterable[Any],
     """Footprint fields matched to bar open timestamps (ms)."""
     ts = np.asarray(list(timestamps_ms), dtype=np.int64)
     n = len(ts)
-    out = {k: np.zeros(n, dtype=float) for k in
-           ("buy", "sell", "delta", "delta_ratio", "v", "poc_imb", "poc_delta")}
+    keys = ("buy", "sell", "delta", "delta_ratio", "v", "poc_imb", "poc_delta",
+            "buy_levels", "sell_levels")
+    out = {k: np.zeros(n, dtype=float) for k in keys}
     out["has"] = np.zeros(n, dtype=bool)
     bars = load_bars(market, tf_seconds, path=path)
     if not bars or n == 0:
@@ -378,25 +752,56 @@ def aligned(market: str, tf_seconds: int, timestamps_ms: Iterable[Any],
         if b is None:
             continue
         out["has"][i] = True
-        for k in ("buy", "sell", "delta", "delta_ratio", "v", "poc_imb", "poc_delta"):
+        for k in keys:
+            src = {"buy_levels": "buy_imb_levels", "sell_levels": "sell_imb_levels"}.get(k, k)
             try:
-                out[k][i] = float(b.get(k, 0.0) or 0.0)
+                out[k][i] = float(b.get(src, 0.0) or 0.0)
+            except (TypeError, ValueError):
+                out[k][i] = 0.0
+    return out
+
+
+def footprint_arrays(bars: list[dict[str, Any]]) -> dict[str, np.ndarray]:
+    """Aligned-style footprint arrays from footprint bars themselves (for scans)."""
+    n = len(bars)
+    keys = ("buy", "sell", "delta", "delta_ratio", "v", "poc_imb", "poc_delta",
+            "buy_levels", "sell_levels")
+    out = {k: np.zeros(n, dtype=float) for k in keys}
+    out["has"] = np.zeros(n, dtype=bool)
+    for i, b in enumerate(bars):
+        if not isinstance(b, dict) or "delta_ratio" not in b:
+            continue
+        out["has"][i] = True
+        for k in keys:
+            src = {"buy_levels": "buy_imb_levels", "sell_levels": "sell_imb_levels"}.get(k, k)
+            try:
+                out[k][i] = float(b.get(src, 0.0) or 0.0)
             except (TypeError, ValueError):
                 out[k][i] = 0.0
     return out
 
 
 # --------------------------------------------------------------- live feed ---
+def _source_info(source: str, market: str) -> dict[str, Any]:
+    m = _mkt(market)
+    if source == "dukascopy":
+        return DUKASCOPY.get(m, {})
+    if source == "tickstream":
+        return TICKSTREAM.get(m, {})
+    return CME.get(m, {})
+
+
 class _MarketAgg:
     """Incremental footprint bars for one market across several timeframes."""
 
-    def __init__(self, market: str, tfs: Iterable[int] = DEFAULT_TFS):
+    def __init__(self, market: str, tfs: Iterable[int] = DEFAULT_TFS, *,
+                 tick: float | None = None, flip: bool | None = None, source: str = "databento"):
         m = _mkt(market)
-        info = CME.get(m, {})
+        info = _source_info(source, m)
         self.market = m
         self.tfs = tuple(int(x) for x in tfs)
-        self.tick = float(info.get("tick") or 0.0) or None
-        self.flip = bool(info.get("flip"))
+        self.tick = float(tick if tick is not None else (info.get("tick") or 0.0)) or None
+        self.flip = bool(info.get("flip")) if flip is None else bool(flip)
         self.cur: dict[int, dict[str, Any] | None] = {tf: None for tf in self.tfs}
         self.done: dict[int, deque] = {tf: deque(maxlen=LIVE_KEEP) for tf in self.tfs}
 
@@ -436,13 +841,26 @@ class _MarketAgg:
 
 
 class FootprintFeed:
-    """Databento live CME trades -> footprint bars -> footprint_state.json."""
+    """Live footprint feed: Databento, tickstream free or Dukascopy free."""
 
     def __init__(self, markets: Iterable[str] | None = None, key: str | None = None,
-                 tfs: Iterable[int] = DEFAULT_TFS):
-        self.markets = tuple(_mkt(m) for m in (markets or CME.keys()))
-        self.key = key if key is not None else os.getenv("DATABENTO_API_KEY", "").strip()
-        self.aggs = {m: _MarketAgg(m, tfs) for m in self.markets}
+                 tfs: Iterable[int] = DEFAULT_TFS, *, source: str = "databento",
+                 backfill_hours: float | None = None, poll_seconds: float | None = None):
+        self.source = str(source or "databento").strip().lower()
+        default_markets = DUKASCOPY.keys() if self.source == "dukascopy" else CME.keys()
+        self.markets = tuple(_mkt(m) for m in (markets or default_markets))
+        if self.source == "tickstream":
+            fallback_key = tickstream_api_key()
+        elif self.source == "databento":
+            fallback_key = os.getenv("DATABENTO_API_KEY", "").strip()
+        else:
+            fallback_key = ""
+        self.key = key if key is not None else fallback_key
+        self.aggs = {m: _MarketAgg(m, tfs, source=self.source) for m in self.markets}
+        self.backfill_hours = float(backfill_hours if backfill_hours is not None else
+                                    os.getenv("FOOTPRINT_BACKFILL_HOURS", "12"))
+        self.poll_seconds = float(poll_seconds if poll_seconds is not None else
+                                  os.getenv("FOOTPRINT_POLL_SECONDS", "20"))
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._dirty = threading.Event()
@@ -455,18 +873,39 @@ class FootprintFeed:
     def start(self) -> None:
         if self._started:
             return
-        if not self.key:
-            raise RuntimeError("DATABENTO_API_KEY is not set")
+        if self.source in ("databento", "tickstream") and not self.key:
+            env_name = "DATABENTO_API_KEY" if self.source == "databento" else "TICKSTREAM_API_KEY"
+            raise RuntimeError(f"{env_name} is not set")
         self._started = True
         self._stop.clear()
         self.started_at = time.time()
         for market in self.markets:
             threading.Thread(target=self._run_market, args=(market,), daemon=True,
-                             name=f"footprint-{market}").start()
+                             name=f"footprint-{self.source}-{market}").start()
         threading.Thread(target=self._writer_loop, daemon=True, name="footprint-writer").start()
-        log.info("Footprint live feed started for %s", ",".join(self.markets))
+        log.info("Footprint live feed (%s) started for %s", self.source, ",".join(self.markets))
+
+    def _feed_error(self, market: str, exc: Exception, mask: str = "") -> None:
+        text = str(exc)[:160]
+        for secret in (self.key, mask):
+            if secret and secret in text:
+                text = text.replace(secret, "***")
+        msg = f"{market}: {type(exc).__name__}: {text}"
+        with self._lock:
+            if msg not in self._errors:
+                self._errors.append(msg)
+                self._errors = self._errors[-8:]
+        log.warning("Footprint live feed error %s", msg)
 
     def _run_market(self, market: str) -> None:
+        if self.source == "dukascopy":
+            self._run_dukascopy(market)
+        elif self.source == "tickstream":
+            self._run_tickstream(market)
+        else:
+            self._run_databento(market)
+
+    def _run_databento(self, market: str) -> None:
         backoff = 10.0
         while not self._stop.is_set():
             client = None
@@ -482,16 +921,9 @@ class FootprintFeed:
                 while not self._stop.wait(0.5):
                     pass
             except Exception as exc:  # noqa: BLE001 - keep other markets alive
-                text = str(exc)[:160]
-                if self.key and self.key in text:
-                    text = text.replace(self.key, "***")
-                msg = f"{market}: {type(exc).__name__}: {text}"
                 with self._lock:
                     self._connected.discard(market)
-                    if msg not in self._errors:
-                        self._errors.append(msg)
-                        self._errors = self._errors[-8:]
-                log.warning("Footprint live feed error %s", msg)
+                self._feed_error(market, exc)
                 if self._stop.wait(backoff):
                     break
                 backoff = min(backoff * 2.0, 300.0)
@@ -502,6 +934,108 @@ class FootprintFeed:
                             getattr(client, fn)()
                         except Exception:  # noqa: BLE001
                             pass
+
+    def _run_dukascopy(self, market: str) -> None:
+        """Poll free finished Dukascopy hours and ingest their ticks."""
+        backoff = 10.0
+        hours_done: set[int] = set()
+        while not self._stop.is_set():
+            try:
+                now = datetime.now(timezone.utc)
+                last_complete = _hour_floor(now) - timedelta(hours=1)
+                if not hours_done:
+                    n_hours = max(1, int(round(self.backfill_hours)))
+                    start_hour = last_complete - timedelta(hours=n_hours - 1)
+                    todo = [start_hour + timedelta(hours=i) for i in range(n_hours)]
+                else:
+                    todo = [last_complete]
+                    if int(last_complete.timestamp()) in hours_done:
+                        todo = []
+                fetched_any = False
+                for h in todo:
+                    if self._stop.is_set():
+                        break
+                    hkey = int(h.timestamp())
+                    try:
+                        doc = fetch_dukascopy_hour(market, h)
+                    except Exception as exc:  # noqa: BLE001 - hour may not be published yet
+                        self._feed_error(market, exc)
+                        continue
+                    fetched_any = True
+                    hours_done.add(hkey)
+                    trades = trades_from_dukascopy(doc, flip=False)
+                    if trades:
+                        with self._lock:
+                            agg = self.aggs[market]
+                            for tr in trades:
+                                sign = _side_sign(tr["side"])
+                                agg.add(tr["ts_event"], tr["price"], tr["size"], sign)
+                    with self._lock:
+                        self._dirty.set()
+                if fetched_any:
+                    with self._lock:
+                        self._connected.add(market)
+                    backoff = 10.0
+                if self._stop.wait(self.poll_seconds):
+                    break
+            except Exception as exc:  # noqa: BLE001 - keep other markets alive
+                with self._lock:
+                    self._connected.discard(market)
+                self._feed_error(market, exc)
+                if self._stop.wait(backoff):
+                    break
+                backoff = min(backoff * 2.0, 300.0)
+
+    def _run_tickstream(self, market: str) -> None:
+        """Poll free tickstream REST ticks (15-minute delay on the free plan)."""
+        backoff = 10.0
+        cursor_us = 0
+        last_end_ms = 0
+        first = True
+        while not self._stop.is_set():
+            try:
+                now_ms = int(time.time() * 1000) + 1000
+                if first:
+                    start_ms = now_ms - int(max(1.0, self.backfill_hours) * 3600_000)
+                elif cursor_us > 0:
+                    start_ms = max(0, int(cursor_us // 1000))
+                else:
+                    start_ms = max(0, last_end_ms - 60_000)
+                last_end_ms = now_ms
+                trades: list[dict[str, Any]] = []
+                start_cur = start_ms
+                # Tickstream REST free history is 7 days; pull in 6-hour windows.
+                while start_cur < now_ms and len(trades) < 500_000 and not self._stop.is_set():
+                    stop = min(now_ms, start_cur + 6 * 3600_000)
+                    rows = tickstream_ticks(market, start_cur, stop, key=self.key,
+                                            after_tsu=cursor_us if not first else 0)
+                    if rows:
+                        trades.extend(rows)
+                        cursor_us = max(cursor_us, max(int(r.get("tsu") or 0) for r in rows))
+                    start_cur = stop
+                if trades:
+                    with self._lock:
+                        agg = self.aggs[market]
+                        for tr in trades:
+                            sign = _side_sign(tr.get("side"))
+                            if sign == 0:
+                                continue
+                            agg.add(float(tr["ts_event"]), float(tr["price"]),
+                                    float(tr["size"]), sign)
+                        self._dirty.set()
+                first = False
+                with self._lock:
+                    self._connected.add(market)
+                backoff = 10.0
+                if self._stop.wait(self.poll_seconds):
+                    break
+            except Exception as exc:  # noqa: BLE001 - keep other markets alive
+                with self._lock:
+                    self._connected.discard(market)
+                self._feed_error(market, exc)
+                if self._stop.wait(backoff):
+                    break
+                backoff = min(backoff * 2.0, 300.0)
 
     def _ingest_record(self, market: str, rec: Any) -> None:
         try:
@@ -538,6 +1072,28 @@ class FootprintFeed:
         return {f"{m}:{tf}": len(self.aggs[m].done[tf])
                 for m in self.markets for tf in self.aggs[m].tfs}
 
+    def _merged_payload(self, data: dict[str, dict[str, list[dict[str, Any]]]]) -> dict[str, Any]:
+        """Keep older footprint bars from the state file and add live bars."""
+        old = read_state(state_path())
+        old_markets = old.get("markets") if isinstance(old.get("markets"), dict) else {}
+        merged: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        for m, per in old_markets.items():
+            if isinstance(per, dict):
+                merged[str(m)] = {str(tf): compact_bars(list(bars), STATE_KEEP)
+                                  for tf, bars in per.items() if isinstance(bars, list)}
+        for m, per in (data or {}).items():
+            mm = merged.setdefault(str(m), {})
+            for tf, bars in (per or {}).items():
+                if not bars:
+                    continue
+                by_t = {int(b.get("t", 0)): b for b in mm.get(str(tf), [])
+                        if isinstance(b, dict)}
+                for b in bars:
+                    if isinstance(b, dict):
+                        by_t[int(b.get("t", 0))] = compact_bar(b)
+                mm[str(tf)] = [by_t[t] for t in sorted(by_t)][-STATE_KEEP:]
+        return {"updated": time.time(), "source": f"{self.source}-live", "markets": merged}
+
     def _writer_loop(self) -> None:
         try:
             path = state_path()
@@ -552,10 +1108,7 @@ class FootprintFeed:
                 if last_counts is not None and counts == last_counts and not self._dirty.is_set():
                     continue  # state holds completed bars only; no new bar, no write
                 self._dirty.clear()
-                payload = {
-                    "updated": time.time(), "source": "databento-live",
-                    "markets": data,
-                }
+                payload = self._merged_payload(data)
                 write_state(path, payload)
                 last_counts = counts
                 self.last_write = time.time()
@@ -568,6 +1121,7 @@ class FootprintFeed:
             counts = {m: {str(tf): len(self.aggs[m].done[tf]) for tf in self.aggs[m].tfs}
                       for m in self.markets}
             return {"running": bool(self._started and not self._stop.is_set()),
+                    "source": self.source,
                     "connected": sorted(self._connected), "errors": list(self._errors),
                     "started_at": self.started_at, "last_write": self.last_write,
                     "bars": counts}
@@ -582,19 +1136,29 @@ _FEED: FootprintFeed | None = None
 _FEED_LOCK = threading.Lock()
 
 
+def select_source() -> str:
+    """Pick the live footprint source: explicit, else Databento, tickstream, Dukascopy."""
+    raw = os.getenv("FOOTPRINT_SOURCE", "auto").strip().lower() or "auto"
+    if raw in {"databento", "tickstream", "dukascopy"}:
+        return raw
+    if os.getenv("DATABENTO_API_KEY", "").strip():
+        return "databento"
+    if tickstream_api_key():
+        return "tickstream"
+    return "dukascopy"
+
+
 def ensure_feed() -> FootprintFeed | None:
-    """Start the Databento live footprint feed once if a key is configured."""
+    """Start the best available free/paid footprint feed once."""
     global _FEED
     flag = os.getenv("FOOTPRINT_LIVE", "1").strip().lower()
     if flag in {"0", "off", "false", "no"}:
         return None
-    key = os.getenv("DATABENTO_API_KEY", "").strip()
-    if not key:
-        return None
+    source = select_source()
     with _FEED_LOCK:
         if _FEED is None:
             try:
-                _FEED = FootprintFeed(key=key)
+                _FEED = FootprintFeed(source=source)
                 _FEED.start()
             except Exception as exc:  # noqa: BLE001 - never stop trading
                 log.warning("Footprint feed did not start: %s", type(exc).__name__)
@@ -604,12 +1168,17 @@ def ensure_feed() -> FootprintFeed | None:
 
 def feed_status() -> dict[str, Any]:
     feed = _FEED
+    live_on = os.getenv("FOOTPRINT_LIVE", "1").strip().lower() not in {"0", "off", "false", "no"}
+    source = select_source()
     if feed is None:
-        return {"running": False, "configured": bool(os.getenv("DATABENTO_API_KEY", "").strip()),
-                "live_enabled": os.getenv("FOOTPRINT_LIVE", "1").strip().lower()
-                not in {"0", "off", "false", "no"}}
+        configured = (source == "dukascopy" or
+                      (source == "databento" and bool(os.getenv("DATABENTO_API_KEY", "").strip())) or
+                      (source == "tickstream" and bool(tickstream_api_key())))
+        return {"running": False, "configured": configured, "source": source,
+                "live_enabled": live_on}
     st = feed.status()
     st["configured"] = True
+    st["live_enabled"] = live_on
     return st
 
 

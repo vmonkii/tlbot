@@ -1,4 +1,4 @@
-"""Tests for the order-flow views and the four NAS100 flow rules."""
+"""Tests for the order-flow views and the flow rules."""
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -83,11 +83,14 @@ def test_flow_rules_use_orderflow_for_signal_and_replay(monkeypatch):
     assert CR.replay_chart(rule, "NAS100", bars) == [{"rule_id": rule["id"], "r": 1.25}]
 
 
-def test_flow_rules_are_nas100_only_and_registered():
+def test_flow_rules_are_registered_on_their_markets():
     for rule in CR.FLOW_RULES:
-        assert rule["prefix"] == "chart" and rule["markets"] == ("NAS100",)
-        assert rule["window"] in ((18, 20), (8, 10), (22, 24))
-        label = CR.label_for(rule, "NAS100")
-        assert CR.rule_for_label(label)["id"] == rule["id"]
-        assert CR.rule_for_label(CR.label_for(rule, "SPX500")) is None
-        assert CR.exit_ts(label, 1_800_000_000.0) > 1_800_000_000.0
+        allowed = tuple(rule["markets"])
+        assert rule["prefix"] == "chart" and allowed
+        assert rule["window"] in ((0, 24), (9, 11), (18, 20), (8, 10), (22, 24))
+        for market in allowed:
+            label = CR.label_for(rule, market)
+            assert CR.rule_for_label(label)["id"] == rule["id"]
+            assert CR.exit_ts(label, 1_800_000_000.0) > 1_800_000_000.0
+        for market in [m for m in CR.MARKETS if m not in allowed]:
+            assert CR.rule_for_label(CR.label_for(rule, market)) is None

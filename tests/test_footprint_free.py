@@ -1,0 +1,132 @@
+"""Tests for free footprint sources and footprint entry rules (2027-01-01)."""
+import json
+import urllib.parse
+from datetime import datetime, timezone
+
+import numpy as np
+
+from bot import footprint as FP
+from bot import orderflow as OF
+
+BASE_MS = (1_700_000_000_000 // 300_000) * 300_000
+
+
+def test_dukascopy_decodes_bid_ask_volume_and_tick_rule():
+    doc = {
+        "timestamp": BASE_MS,
+        "multiplier": 0.01,
+        "bid": 100.0,
+        "ask": 100.02,
+        "times": [0, 1000, 1000],
+        "bids": [0, 2, -4],
+        "asks": [0, 2, -4],
+        "bidVolumes": [2_000_000, 3_000_000, 3_000_000],
+        "askVolumes": [1_000_000, 3_000_000, 3_000_000],
+    }
+    trades = FP.trades_from_dukascopy(doc)
+    assert sum(t["size"] for t in trades if t["side"] == "B") == 7.0
+    assert sum(t["size"] for t in trades if t["side"] == "A") == 8.0
+    assert trades[0] == {"ts_event": BASE_MS, "price": 100.01, "size": 1.0, "side": "B"}
+    # Equal bid/ask volume uses the tick rule: up-tick buys, down-tick sells.
+    up = [t for t in trades if t["ts_event"] == BASE_MS + 1000 and t["side"] == "B"]
+    down = [t for t in trades if t["ts_event"] == BASE_MS + 2000 and t["side"] == "A"]
+    assert up and up[0]["size"] == 6.0 and up[0]["price"] == 100.03
+    assert down and down[0]["size"] == 6.0 and round(down[0]["price"], 2) == 99.99
+    # Flip swaps aggressor sides (USDJPY CME 6J only; Dukascopy USD-JPY is not flipped).
+    flipped = FP.trades_from_dukascopy(doc, flip=True)
+    assert sum(t["size"] for t in flipped if t["side"] == "B") == 8.0
+    assert sum(t["size"] for t in flipped if t["side"] == "A") == 7.0
+    when = datetime(2026, 12, 5, 7, 45, tzinfo=timezone.utc)
+    assert FP.dukascopy_url("NAS100", when).endswith("/USATECH.IDX-USD/2026/12/5/7")
+    assert FP.DUKASCOPY["USDJPY"]["flip"] is False
+    assert set(FP.DUKASCOPY) == set(FP.CME) == set(FP.TICKSTREAM)
+
+
+def test_tickstream_rest_parses_real_cme_ticks(monkeypatch):
+    calls = {}
+
+    def fake_http(url, headers=None, timeout=30.0):
+        calls["url"] = url
+        calls["auth"] = (headers or {}).get("Authorization")
+        rows = {
+            "ticks": [
+                {"tsu": BASE_MS * 1000, "price": 100.25, "size": 3, "side": "buy"},
+                {"tsu": (BASE_MS + 1000) * 1000, "price": 100.0, "size": 2, "side": "sell"},
+            ]
+        }
+        return json.dumps(rows).encode("utf-8")
+
+    monkeypatch.setattr(FP, "_http_bytes", fake_http)
+    rows = FP.tickstream_ticks("NAS100", BASE_MS, BASE_MS + 3_600_000, key="ts-test")
+    assert len(rows) == 2
+    assert rows[0]["ts_event"] == BASE_MS and rows[0]["price"] == 100.25
+    assert rows[0]["size"] == 3 and rows[0]["side"] == "buy"
+    assert rows[1]["ts_event"] == BASE_MS + 1000 and rows[1]["side"] == "sell"
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(calls["url"]).query)
+    assert query["symbol"] == ["NQ"] and query["order"] == ["asc"]
+    assert calls["auth"] == "Bearer ts-test"
+    assert FP.tickstream_symbol("NAS100") == "NQ" and FP.tickstream_symbol("US30") == "YM"
+    assert FP.TICKSTREAM["USDJPY"]["flip"] is True
+    monkeypatch.setattr(FP, "tickstream_ticks", lambda *a, **k: rows)
+    start = datetime.fromtimestamp(BASE_MS / 1000, tz=timezone.utc)
+    end = datetime.fromtimestamp((BASE_MS + 300_000) / 1000, tz=timezone.utc)
+    bars = FP.tickstream_bars("NAS100", start, end, tfs=(300,))[300]
+    assert len(bars) == 1
+    assert bars[0]["buy"] == 3 and bars[0]["sell"] == 2 and bars[0]["delta"] == 1
+
+
+def test_footprint_imbalance_rule_uses_prior_bar_with_fp_lag():
+    n = 7
+    t0 = BASE_MS
+    bars = [{"t": t0 + i * 900_000, "o": 100.0 + i * 0.1, "h": 101.0 + i * 0.1,
+             "l": 99.0 + i * 0.1, "c": 100.5 + i * 0.1, "v": 10.0} for i in range(n)]
+    keys = ("delta", "delta_ratio", "poc_imb", "poc_delta", "buy_levels", "sell_levels")
+    fp = {k: np.zeros(n, dtype=float) for k in keys}
+    fp["has"] = np.zeros(n, dtype=bool)
+    fp["has"][5] = True
+    fp["sell_levels"][5] = 3.0
+    fp["delta"][5] = -5.0
+    fp["delta_ratio"][5] = -0.30
+    rule = {
+        "id": "TEST_FP", "kind": "of_fp_imb", "tf": 900, "fp_levels": 2,
+        "fp_ratio": 0.1, "fp_filter": "strong", "fp_min": 0.15, "side_mode": "short",
+        "trend": 0, "window": (0, 24), "delta_filter": "none",
+    }
+    _f, _long, short = OF._signal_indices(bars, rule, use_footprint=True, footprint=fp)
+    assert short.tolist() == [5]
+    lagged = dict(rule, fp_lag=1)
+    f1, _long1, short1 = OF._signal_indices(bars, lagged, use_footprint=True, footprint=fp)
+    assert short1.tolist() == [6]
+    assert not bool(f1["fp_has"][5]) and bool(f1["fp_has"][6])
+
+
+def test_source_selection_prefers_free_tickstream_then_dukascopy(monkeypatch):
+    for key in ("FOOTPRINT_SOURCE", "DATABENTO_API_KEY", "TICKSTREAM_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    assert FP.select_source() == "dukascopy"
+    st = FP.feed_status()
+    assert st["source"] == "dukascopy" and st["configured"] is True
+    monkeypatch.setenv("TICKSTREAM_API_KEY", "ts-test")
+    assert FP.select_source() == "tickstream"
+    monkeypatch.setenv("DATABENTO_API_KEY", "db-test")
+    assert FP.select_source() == "databento"
+    monkeypatch.setenv("FOOTPRINT_SOURCE", "dukascopy")
+    assert FP.select_source() == "dukascopy"
+
+
+def test_replay_chart_uses_footprint_for_footprint_rules(monkeypatch):
+    from bot import chart_rules as CR
+
+    seen = {}
+
+    def fake_replay(rule, market, bars, **kw):
+        seen.update(kw)
+        return []
+
+    monkeypatch.setattr(OF, "replay", fake_replay)
+    bar = [{"t": BASE_MS, "o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0}]
+    CR.replay_chart(CR.RULE_BY_ID["CHART_OF_FP_IMB_15M_00_24"], "NAS100", bar)
+    assert seen.get("use_footprint") is True
+    seen.clear()
+    CR.replay_chart(CR.RULE_BY_ID["CHART_OF_VWAP_5M_18_20"], "NAS100", bar)
+    assert not seen.get("use_footprint")

@@ -10,6 +10,13 @@ Historical data is pay-as-you-go (new accounts get $125 in credits). The
 default end is 24 hours ago because the last 24 hours need a live plan. Use
 --end with an ISO time when you have one.
 
+Dukascopy source (free, no key, all 7 markets, CFD/spot tick bid/ask volume):
+  python tools/fetch_footprint.py --source dukascopy --days 30 --tf 5,15
+
+Tickstream source (free Delayed plan, real CME futures ticks, 15-minute delay):
+  export TICKSTREAM_API_KEY=...   # never commit or print the key
+  python tools/fetch_footprint.py --source tickstream --days 3 --tf 5,15
+
 Binance source (free, no key, crypto only, for testing the pipeline):
   python tools/fetch_footprint.py --source binance --markets BTCUSD --tf 5 --minutes 60
 
@@ -133,7 +140,8 @@ def _summary(market: str, tf_min: int, bars: list[dict[str, Any]], n_trades: int
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Download real footprint bars")
-    ap.add_argument("--source", choices=("databento", "binance"), default="databento")
+    ap.add_argument("--source", choices=("databento", "binance", "dukascopy", "tickstream"),
+                    default="databento")
     ap.add_argument("--markets", default="", help="comma list, e.g. NAS100,SPX500 (default: all)")
     ap.add_argument("--tf", default="5,15", help="bar minutes, comma list (default 5,15)")
     ap.add_argument("--days", type=float, default=3.0, help="Databento lookback days (default 3)")
@@ -146,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-cost", type=float, default=25.0,
                     help="Databento: abort when estimated USD cost is above this (0 = no limit)")
     ap.add_argument("--out", default="live_state/footprint", help="output folder")
+    ap.add_argument("--workers", type=int, default=8, help="parallel hour downloads (Dukascopy)")
     args = ap.parse_args(argv)
 
     tfs = sorted({int(x.strip()) for x in str(args.tf).split(",") if x.strip()})
@@ -182,6 +191,68 @@ def main(argv: list[str] | None = None) -> int:
         FP.write_state(out_dir / "footprint_state.json", {
             "updated": time.time(), "source": "binance", "start_ms": start_ms,
             "end_ms": end_ms, "markets": state_markets,
+        })
+        print(f"saved {out_dir / 'footprint_state.json'}", flush=True)
+        return 0
+
+    if source in ("dukascopy", "tickstream"):
+        if source == "dukascopy":
+            markets = [m.strip().upper() for m in (args.markets or ",".join(FP.DUKASCOPY)).split(",") if m.strip()]
+            bad = [m for m in markets if m not in FP.DUKASCOPY]
+        else:
+            if not FP.tickstream_api_key():
+                print("TICKSTREAM_API_KEY is not set. Create a free account at "
+                      "https://tick-stream.xyz/signup, copy the key from the dashboard, "
+                      "then save it as the TICKSTREAM_API_KEY secret.", file=sys.stderr)
+                return 2
+            markets = [m.strip().upper() for m in (args.markets or ",".join(FP.TICKSTREAM)).split(",") if m.strip()]
+            bad = [m for m in markets if m not in FP.TICKSTREAM]
+        if bad:
+            print(f"{source} markets must be from "
+                  f"{sorted(FP.DUKASCOPY if source == 'dukascopy' else FP.TICKSTREAM)}; got {bad}",
+                  file=sys.stderr)
+            return 2
+        now = datetime.now(timezone.utc)
+        start = _parse_dt(args.start) if args.start else None
+        end = _parse_dt(args.end) if args.end else None
+        if source == "dukascopy":
+            end = end or FP._hour_floor(now)
+            start = start or (end - timedelta(days=args.days))
+        else:
+            end = end or (now - timedelta(minutes=max(0.0, args.lag_hours * 60.0)))
+            if not args.end and args.lag_hours <= 0:
+                end = now
+            start = start or (end - timedelta(days=min(args.days, 7.0)))
+            if (end - start).days > 7:
+                print("tickstream free history covers 7 days; use --days 7 or less", file=sys.stderr)
+                return 2
+        if end <= start:
+            print("end must be after start", file=sys.stderr)
+            return 2
+        print(f"{source} ticks {start.isoformat()} .. {end.isoformat()}", flush=True)
+        for market in markets:
+            try:
+                if source == "dukascopy":
+                    def _prog(done: int, total: int, h: datetime, m: str = market) -> None:
+                        if done == total or done % 120 == 0:
+                            print(f"  {m}: {done}/{total} hours", flush=True)
+                    bars_by_tf = FP.dukascopy_bars(market, start, end, [tf * 60 for tf in tfs],
+                                                   workers=args.workers, progress=_prog)
+                else:
+                    bars_by_tf = FP.tickstream_bars(market, start, end, [tf * 60 for tf in tfs])
+            except Exception as exc:  # noqa: BLE001
+                print(f"{market}: {source} download failed: {_safe_err(exc)}", file=sys.stderr)
+                return 1
+            for tf in tfs:
+                bars = bars_by_tf.get(tf * 60, [])
+                FP.save_market_bars(out_dir / f"{market}_{tf}m.json", market, tf * 60, bars,
+                                    source=source)
+                state_markets.setdefault(market, {})[str(tf * 60)] = FP.compact_bars(bars)
+                n_trades = int(sum(int(b.get("trades", 0) or 0) for b in bars))
+                _summary(market, tf, bars, n_trades)
+        FP.write_state(out_dir / "footprint_state.json", {
+            "updated": time.time(), "source": source,
+            "start": start.isoformat(), "end": end.isoformat(), "markets": state_markets,
         })
         print(f"saved {out_dir / 'footprint_state.json'}", flush=True)
         return 0

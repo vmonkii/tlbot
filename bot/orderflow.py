@@ -5,11 +5,13 @@ What the reels show
   * Volume Delta: who pushed the move, buyers or sellers.
   * Footprint / absorption: heavy volume that does not move price.
 
-What the TradeLocker public API gives
-  The API has /trade/history (OHLCV bars) and /trade/quotes (best bid/ask).
-  It has NO per-price buy/sell volume and NO order-book depth feed, so a true
-  footprint chart cannot be built. This module builds the closest honest
-  views from the broker candles:
+Footprint data
+  The broker API has /trade/history (OHLCV bars) and /trade/quotes (best
+  bid/ask), but no traded buy/sell volume. bot.footprint supplies real
+  footprint bars from free Dukascopy ticks or tickstream CME futures ticks
+  (and Databento when a key is set). When a footprint bar matches a broker
+  bar, its real delta and POC fields replace the proxy below. Without a
+  footprint bar the module still builds honest broker-bar views:
     * daily volume profile (POC, VAH, VAL) from the previous New York
       session, using the broker bar's high-low range for volume placement;
     * bar delta proxy: buy = volume * (close-low)/range,
@@ -240,6 +242,8 @@ def build_features(parsed: dict[str, np.ndarray], *, profile_days: tuple[int, ..
     fp_ratio = np.zeros(n, dtype=float)
     fp_poc_imb = np.zeros(n, dtype=float)
     fp_poc_delta = np.zeros(n, dtype=float)
+    fp_buy_levels = np.zeros(n, dtype=float)
+    fp_sell_levels = np.zeros(n, dtype=float)
     if footprint is not None:
         try:
             has = np.asarray(footprint.get("has"), dtype=bool)
@@ -252,6 +256,8 @@ def build_features(parsed: dict[str, np.ndarray], *, profile_days: tuple[int, ..
                 fp_ratio = _fp("delta_ratio")
                 fp_poc_imb = _fp("poc_imb")
                 fp_poc_delta = _fp("poc_delta")
+                fp_buy_levels = _fp("buy_levels")
+                fp_sell_levels = _fp("sell_levels")
                 delta = np.where(fp_has, fp_delta, delta_proxy)
         except (TypeError, ValueError):
             pass
@@ -263,6 +269,7 @@ def build_features(parsed: dict[str, np.ndarray], *, profile_days: tuple[int, ..
         "delta_proxy": delta_proxy,
         "fp_has": fp_has, "fp_delta": fp_delta, "fp_ratio": fp_ratio,
         "fp_poc_imb": fp_poc_imb, "fp_poc_delta": fp_poc_delta,
+        "fp_buy_levels": fp_buy_levels, "fp_sell_levels": fp_sell_levels,
         "vol_avg": vol_avg,
         "vol_ratio": np.where(vol_avg > 0, v / np.where(vol_avg > 0, vol_avg, 1.0), 0.0),
         "dates": dates,
@@ -420,6 +427,47 @@ def _base_masks(rule: dict[str, Any], f: dict[str, Any], tf_seconds: int) -> tup
         ok = np.isfinite(vw)
         long_m = _first(ok & (l <= vw + touch * atr) & (c > vw) & (c > o))
         short_m = _first(ok & (h >= vw - touch * atr) & (c < vw) & (c < o))
+    elif kind == "of_fp_abs":
+        # Footprint absorption reversal: price makes a new low/high, but real
+        # aggressive flow is on the other side and the bar closes back.
+        d = int(rule.get("fp_d", 20))
+        min_ratio = float(rule.get("fp_ratio", 0.15))
+        has = f["fp_has"]
+        fp_delta = f["fp_delta"]
+        ratio = f["fp_ratio"]
+        low_prev = _roll(f, "min", _rolling_prev_min, "l", d)
+        high_prev = _roll(f, "max", _rolling_prev_max, "h", d)
+        rng = np.maximum(h - l, 1e-12)
+        close_pos = (c - l) / rng
+        ok = has & np.isfinite(low_prev) & np.isfinite(high_prev)
+        long_m = _first(ok & (l <= low_prev) & (fp_delta > 0) & (ratio >= min_ratio)
+                        & (close_pos >= 0.5))
+        short_m = _first(ok & (h >= high_prev) & (fp_delta < 0) & (ratio <= -min_ratio)
+                         & (close_pos <= 0.5))
+    elif kind == "of_fp_mom":
+        # Footprint momentum breakout: price breaks the prior range while real
+        # delta and POC imbalance point in the break direction.
+        d = int(rule.get("fp_d", 20))
+        min_ratio = float(rule.get("fp_ratio", 0.15))
+        min_poc = float(rule.get("fp_poc", 0.0))
+        has = f["fp_has"]
+        fp_delta = f["fp_delta"]
+        ratio = f["fp_ratio"]
+        pim = f["fp_poc_imb"]
+        high_prev = _roll(f, "max", _rolling_prev_max, "h", d)
+        low_prev = _roll(f, "min", _rolling_prev_min, "l", d)
+        ok = has & np.isfinite(high_prev) & np.isfinite(low_prev)
+        long_m = ok & (c > high_prev) & (fp_delta > 0) & (ratio >= min_ratio) & (pim >= min_poc)
+        short_m = ok & (c < low_prev) & (fp_delta < 0) & (ratio <= -min_ratio) & (pim <= -min_poc)
+    elif kind == "of_fp_imb":
+        # Stacked buy/sell imbalance on the footprint price ladder.
+        k = int(rule.get("fp_levels", 2))
+        min_ratio = float(rule.get("fp_ratio", 0.0))
+        has = f["fp_has"]
+        fp_delta = f["fp_delta"]
+        ratio = f["fp_ratio"]
+        long_m = _first(has & (f["fp_buy_levels"] >= k) & (fp_delta > 0) & (ratio >= min_ratio))
+        short_m = _first(has & (f["fp_sell_levels"] >= k) & (fp_delta < 0) & (ratio <= -min_ratio))
     return long_m, short_m
 
 
@@ -462,6 +510,29 @@ def _apply_filters(rule: dict[str, Any], f: dict[str, Any], tf_seconds: int,
     elif df == "strong":
         long_m &= f["clv"] >= 0.30
         short_m &= f["clv"] <= -0.30
+    ff = str(rule.get("fp_filter", "none") or "none").strip().lower()
+    if ff and ff != "none":
+        has = f["fp_has"]
+        fp_min = float(rule.get("fp_min", 0.15))
+        if ff == "sign":
+            long_m &= has & (f["fp_delta"] > 0)
+            short_m &= has & (f["fp_delta"] < 0)
+        elif ff == "strong":
+            long_m &= has & (f["fp_ratio"] >= fp_min)
+            short_m &= has & (f["fp_ratio"] <= -fp_min)
+        elif ff == "poc":
+            long_m &= has & (f["fp_poc_imb"] >= fp_min)
+            short_m &= has & (f["fp_poc_imb"] <= -fp_min)
+        elif ff == "stack":
+            k = int(rule.get("fp_levels", 2))
+            long_m &= has & (f["fp_buy_levels"] >= k)
+            short_m &= has & (f["fp_sell_levels"] >= k)
+        elif ff == "abs":
+            long_m &= has & (f["fp_delta"] > 0) & (f["fp_ratio"] >= fp_min)
+            short_m &= has & (f["fp_delta"] < 0) & (f["fp_ratio"] <= -fp_min)
+        elif ff == "only":
+            long_m &= has
+            short_m &= has
     return long_m, short_m
 
 
@@ -472,21 +543,41 @@ def signal_masks(rule: dict[str, Any], f: dict[str, Any],
     return _apply_filters(rule, f, tf, long_m, short_m)
 
 
+def _lag_footprint(fp: dict[str, np.ndarray], lag: int) -> dict[str, np.ndarray]:
+    """Shift footprint fields back by lag bars (for delayed free feeds)."""
+    if lag <= 0:
+        return fp
+    out: dict[str, np.ndarray] = {}
+    for k, v in fp.items():
+        arr = np.asarray(v)
+        shifted = np.zeros_like(arr)
+        if lag < len(arr):
+            shifted[lag:] = arr[:-lag]
+        out[k] = shifted
+    return out
+
+
 def _signal_indices(bars: list[dict[str, Any]], rule: dict[str, Any], *, market: str | None = None,
-                    use_footprint: bool = False) -> tuple[dict[str, np.ndarray] | None, np.ndarray, np.ndarray]:
+                    use_footprint: bool = False, footprint: dict[str, np.ndarray] | None = None,
+                    ) -> tuple[dict[str, np.ndarray] | None, np.ndarray, np.ndarray]:
     parsed = _ordered(bars)
     if parsed is None:
         return None, np.empty(0), np.empty(0)
     kind = str(rule.get("kind") or "")
     tf = int(rule.get("tf", 300))
     days = (int(rule.get("prof_days", 1)),) if kind in ("of_poc", "of_va") else ()
-    fp = None
-    if use_footprint and market:
+    fp = footprint
+    if fp is None and use_footprint and market:
         try:
-            from bot import footprint
-            fp = footprint.aligned(market, tf, parsed["t"])
+            from bot import footprint as fp_mod
+            fp = fp_mod.aligned(market, tf, parsed["t"])
         except Exception:  # noqa: BLE001 - missing footprint must not stop a signal
             fp = None
+    if fp is not None:
+        try:
+            fp = _lag_footprint(fp, int(rule.get("fp_lag", 0) or 0))
+        except (TypeError, ValueError):
+            pass
     f = build_features(parsed, profile_days=days, footprint=fp)
     lm, sm = signal_masks(rule, f, tf)
     return f, np.flatnonzero(lm), np.flatnonzero(sm)
@@ -519,14 +610,17 @@ def signal(rule: dict[str, Any], market: str, bars: list[dict[str, Any]],
     }
 
 
-def replay(rule: dict[str, Any], market: str, bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def replay(rule: dict[str, Any], market: str, bars: list[dict[str, Any]], *,
+           use_footprint: bool = False, footprint: dict[str, np.ndarray] | None = None,
+           ) -> list[dict[str, Any]]:
     """Backtest one order-flow rule on fetched bars (spread-only cost)."""
     try:
         from bot import lowtf
         cfrac = float(lowtf.spread_fraction(market))
     except Exception:  # noqa: BLE001
         cfrac = 0.0002
-    f, idx_l, idx_s = _signal_indices(bars, rule, market=market, use_footprint=False)
+    f, idx_l, idx_s = _signal_indices(bars, rule, market=market, use_footprint=use_footprint,
+                                      footprint=footprint)
     if f is None:
         return []
     n = int(f["n"])
