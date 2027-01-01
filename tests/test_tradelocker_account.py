@@ -637,7 +637,7 @@ def test_tradelocker_get_candles_reads_broker_history_and_drops_forming_bar(monk
     assert bars[-1]["t"] == closed_open and bars[-1]["c"] == 104.5
     assert all(b["t"] < cur_open for b in bars)
     assert calls and calls[0]["res"] == "5m" and calls[0]["id"] == 4663
-    assert calls[0]["end"] == cur_open and calls[0]["start"] == cur_open - 4 * tf_ms
+    assert calls[0]["end"] == cur_open and calls[0]["start"] == cur_open - 8 * tf_ms
     # Same bar and same window: one broker call only (short cache).
     again = client.get_candles("NAS100", "5", 4)
     assert again == bars and len(calls) == 1

@@ -428,7 +428,7 @@ def test_poll_entries_use_broker_candles_and_never_public_bars(monkeypatch):
     queued = CR.poll(_Bot(sc), 1, now=now)
     assert len(queued) == 7
     assert len(sc._client.calls) >= 1
-    assert all(interval == "5" and limit == 1500 for _sym, interval, limit in sc._client.calls)
+    assert all(interval == "5" and limit == 1200 for _sym, interval, limit in sc._client.calls)
     # NAS100 is fetched under the broker's own symbol name.
     assert "US100" in {sym for sym, _i, _l in sc._client.calls}
 
@@ -443,6 +443,43 @@ def test_poll_sends_no_entry_when_broker_candles_fail(monkeypatch):
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("public feed used")))
     assert CR.poll(_Bot(sc), 2, now=now) == []
     assert sc.calls == [] and sc._client.calls
+
+
+def test_revalidate_caches_each_market_series_once():
+    calls = []
+    bars = [{"t": 10_000 + i * 300_000, "o": 1.0, "h": 1.1, "l": 0.9, "c": 1.0} for i in range(3)]
+
+    def fetch(market, interval, limit):
+        calls.append((market, interval, limit))
+        return bars
+
+    out = CR.revalidate(1, fetch=fetch, now=5000.0)
+    # 7 markets x (5m, 15m) shared by chart + flow rules, plus 3 ATM 1m series.
+    assert len(calls) == 17
+    assert calls.count(("NAS100", "5", 1200)) == 1
+    assert calls.count(("NAS100", "15", 1200)) == 1
+    assert out["errors"] == 0
+    state = CR._load_state()
+    assert state["last_revalidate_errors"] == 0 and state["last_revalidate_trades"] == 0
+
+
+def test_revalidate_retries_rate_limit_once_and_counts_the_error(monkeypatch):
+    monkeypatch.setattr(CR.time, "sleep", lambda _s: None)
+    calls = []
+    bars = [{"t": 10_000 + i *300_000, "o": 1.0, "h": 1.1, "l": 0.9, "c": 1.0} for i in range(3)]
+
+    def fetch(market, interval, limit):
+        calls.append((market, interval, limit))
+        if market == "NAS100" and interval == "15":
+            raise RuntimeError("TradeLocker Cloudflare 1015; broker-side rate limit")
+        return bars
+
+    out = CR.revalidate(1, fetch=fetch, now=5000.0)
+    # One retry for the blocked NAS100 15m series, then the cached failure stops
+    # the three 15m chart rules and two 15m flow rules from hammering again.
+    assert calls.count(("NAS100", "15", 1200)) == 2
+    assert out["errors"] == 1
+    assert CR._load_state()["last_revalidate_errors"] == 1
 
 
 def test_broker_fetch_binds_scanner_and_symbol_for_replay():

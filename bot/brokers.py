@@ -2138,7 +2138,10 @@ class TradeLockerBrokerClient:
         chunk = max(1, min(2000, max_rows - 2))
         by_t: dict[int, dict[str, float]] = {}
         end = (now_ms // tf_ms) * tf_ms     # open time of the still-forming bar
-        step = max(1, min(chunk, limit))
+        # Start with a window twice the requested size so normal weekend and
+        # overnight gaps are covered in one broker read. If that is still
+        # short, the loop below widens the next window up to max_rows.
+        step = max(1, min(chunk, limit * 2))
         # Step back over the requested calendar window. A chunk with no bars
         # (weekend, holiday, daily break) must not stop the read: widen the
         # next window until enough real closed bars are collected.

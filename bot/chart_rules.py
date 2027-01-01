@@ -992,25 +992,49 @@ def _apply_replay_guard(uid: Any, rule: dict[str, Any], rs: dict[str, Any], now:
 
 def revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str, Any]]] | None = None,
                bot: Any = None, now: float | None = None,
-               limit_chart: int = 1500, limit_atm: int = 1000) -> dict[str, Any]:
+               limit_chart: int = 1200, limit_atm: int = 1000) -> dict[str, Any]:
     """Replay every rule on the latest real bars and refresh its stats."""
     now = time.time() if now is None else float(now)
     if fetch is None and bot is not None:
         fetch = broker_fetch(bot, uid)
     out: dict[str, Any] = {"trades": 0, "paused": [], "resumed": [], "errors": 0}
+    # One broker read per (market, interval, limit) per review. Six chart rules
+    # share the same 14 market/timeframe series; the flow rules reuse the NAS100
+    # series. This cuts broker history calls by about three times, which keeps
+    # the review under the broker rate limit.
+    got: dict[tuple[str, str, int], list[dict[str, Any]] | None] = {}
+
+    def _load_bars(market: str, interval: str, limit: int) -> list[dict[str, Any]] | None:
+        ck = (str(market), str(interval), int(limit))
+        if ck in got:
+            return got[ck]
+        for attempt in (0, 1):
+            try:
+                if fetch is not None:
+                    bars = fetch(market, interval, limit)
+                else:
+                    bars = tradingview.history_bars(market, interval, limit)
+                got[ck] = bars or []
+                return got[ck]
+            except Exception as exc:  # noqa: BLE001
+                low = str(exc).lower()
+                rate = any(k in low for k in ("rate limit", "1015", "429", "too many"))
+                if attempt == 0 and rate:
+                    wait = float(getattr(exc, "retry_after", 0.0) or 0.0) or 1.5
+                    time.sleep(min(max(wait, 0.5), 4.0))
+                    continue
+                got[ck] = None
+                raise
+        return None
+
     for rule in RULES:
         rs = _rule_state(uid, rule["id"])
         parts: dict[str, float] = dict(rs.get("replay") or {})
         markets = (rule["market"],) if rule.get("market") else tuple(rule.get("markets") or MARKETS)
         for market in markets:
             try:
-                if fetch is not None:
-                    bars = fetch(market, INTERVAL[rule["timeframe"]],
-                                 limit_atm if rule["kind"] == "atm" else limit_chart)
-                else:
-                    bars = tradingview.history_bars(
-                        market, INTERVAL[rule["timeframe"]],
-                        limit_atm if rule["kind"] == "atm" else limit_chart)
+                bars = _load_bars(market, INTERVAL[rule["timeframe"]],
+                                  limit_atm if rule["kind"] == "atm" else limit_chart)
             except Exception:  # noqa: BLE001 - one data error must not stop the review
                 out["errors"] += 1
                 continue
@@ -1036,7 +1060,10 @@ def revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str, Any]
             out["paused"].append(rule["id"])
         if was_paused and not rs.get("paused"):
             out["resumed"].append(rule["id"])
-    _load_state()["last_revalidate"] = now
+    state = _load_state()
+    state["last_revalidate"] = now
+    state["last_revalidate_errors"] = int(out["errors"])
+    state["last_revalidate_trades"] = int(out["trades"])
     _MEM["last_revalidate"] = now
     _user_state(uid)["last_revalidate"] = now
     _save_state()
@@ -1253,8 +1280,8 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
             if _CHECKED.get(ck) == expected:
                 continue
             try:
-                bars = (fetch(market, INTERVAL[rule["timeframe"]], 1500) if fetch is not None
-                        else tradingview.history_bars(market, INTERVAL[rule["timeframe"]], 1500))
+                bars = (fetch(market, INTERVAL[rule["timeframe"]], 1200) if fetch is not None
+                        else tradingview.history_bars(market, INTERVAL[rule["timeframe"]], 1200))
             except Exception as exc:  # noqa: BLE001
                 log.debug("chart rule bars failed for %s %s (%s)", market, rule["timeframe"], type(exc).__name__)
                 continue
