@@ -11537,6 +11537,233 @@
     "tests": "py_compile ok; pytest tests/test_chart_rules.py tests/test_tradelocker_account.py tests/test_profit_gate.py tests/test_allout.py -> 85 passed (5 new tests: broker history read + forming bar drop + short cache, chunked history, poll uses broker candles only, no entry on broker failure, replay fetch bind).",
     "commit": "e124e39",
     "live_run": "Workflow run 53137900391 on commit e124e39 entered the 'Run bot until handoff time' step at 2027-01-01 12:24:05 UTC; old run 53113280420 cancelled. MongoDB bot.db updated 12:24 UTC. chart_rules_state.json will refresh on the next 30-minute replay review."
+   },
+   "flow_rules_sequence_scan_2027_01_01": {
+    "what": "Added the order-flow module built from broker OHLCV bars and four NAS100 flow rules selected by a 26.1M-combination scan. Removed the performance guard rails for rule trades.",
+    "api_check": "The TradeLocker public API gives /trade/history (OHLCV bars) and /trade/quotes (best bid/ask). It has no order-book depth, no per-price buy/sell volume and no true footprint. The module builds prior-session Volume Profile (POC, VAH, VAL), a bar delta proxy (close location x volume) and absorption/delta-divergence views from broker candles.",
+    "sequence_scan": {
+     "market": "NAS100",
+     "data": "Broker history: 81,231 5m bars and 27,199 15m bars, 2025-11-07 to 2027-01-01. Split 50% train, 25% validation, 25% chronological test; ranking used train+validation only.",
+     "screened": "77,760 setup/filter masks x 336 exits = 26,127,360 combinations; 6,790,224 of them had enough trades for statistics.",
+     "exact_candidates": 915,
+     "positive_in_train_val_test": 288,
+     "chosen": [
+      {
+       "id": "CHART_OF_VWAP_5M_18_20",
+       "why": "Best profit factor: 5m VWAP pullback long in the EMA200 trend, 18:00-20:00 ET.",
+       "interval": "5m",
+       "params": {
+        "vwap_len": 100,
+        "touch": 0.1,
+        "trend": 200,
+        "window": [
+         18,
+         20
+        ],
+        "delta_filter": "strong",
+        "side_mode": "long"
+       },
+       "exit": {
+        "stop_atr": 2.0,
+        "rr": 4.0,
+        "max_hold": 12
+       },
+       "all": {
+        "n": 55,
+        "wr": 65.5,
+        "pf": 2.502,
+        "exp_r": 0.3933,
+        "total_r": 21.631,
+        "max_dd_r": 3.971,
+        "avg_day_r": 0.47,
+        "green_day_pct": 67.4
+       },
+       "train": {
+        "n": 28,
+        "wr": 60.7,
+        "pf": 1.82,
+        "total_r": 6.144
+       },
+       "val": {
+        "n": 14,
+        "wr": 85.7,
+        "pf": 18.08,
+        "total_r": 11.613
+       },
+       "test": {
+        "n": 13,
+        "wr": 53.8,
+        "pf": 1.622,
+        "total_r": 3.873
+       }
+      },
+      {
+       "id": "CHART_OF_VA_FADE_15M_18_20",
+       "why": "Best win rate: 15m prior-2-day value-area fade, 18:00-20:00 ET.",
+       "interval": "15m",
+       "params": {
+        "prof_days": 2,
+        "va_mode": "fade",
+        "touch": 0.1,
+        "trend": 0,
+        "window": [
+         18,
+         20
+        ],
+        "delta_filter": "sign",
+        "side_mode": "both"
+       },
+       "exit": {
+        "stop_atr": 2.0,
+        "rr": 1.0,
+        "max_hold": 48
+       },
+       "all": {
+        "n": 49,
+        "wr": 71.4,
+        "pf": 2.262,
+        "exp_r": 0.3527,
+        "total_r": 17.284,
+        "max_dd_r": 3.101,
+        "avg_day_r": 0.353,
+        "green_day_pct": 71.4
+       },
+       "train": {
+        "n": 25,
+        "wr": 64.0,
+        "pf": 1.657,
+        "total_r": 5.659
+       },
+       "val": {
+        "n": 10,
+        "wr": 100.0,
+        "pf": 99.0,
+        "total_r": 7.882
+       },
+       "test": {
+        "n": 14,
+        "wr": 64.3,
+        "pf": 1.736,
+        "total_r": 3.744
+       }
+      },
+      {
+       "id": "CHART_OF_VA_FADE_15M_08_10",
+       "why": "Highest daily R and replay PF: 15m prior-day value-area fade short, 08:00-10:00 ET.",
+       "interval": "15m",
+       "params": {
+        "prof_days": 1,
+        "va_mode": "fade",
+        "touch": 0.1,
+        "trend": 0,
+        "window": [
+         8,
+         10
+        ],
+        "delta_filter": "strong",
+        "side_mode": "short"
+       },
+       "exit": {
+        "stop_atr": 2.0,
+        "rr": 8.0,
+        "max_hold": 96
+       },
+       "all": {
+        "n": 59,
+        "wr": 27.1,
+        "pf": 2.382,
+        "exp_r": 1.0343,
+        "total_r": 61.024,
+        "max_dd_r": 12.42,
+        "avg_day_r": 1.052,
+        "green_day_pct": 27.6
+       },
+       "train": {
+        "n": 29,
+        "wr": 17.2,
+        "pf": 1.639,
+        "total_r": 15.519
+       },
+       "val": {
+        "n": 15,
+        "wr": 40.0,
+        "pf": 3.264,
+        "total_r": 21.835
+       },
+       "test": {
+        "n": 15,
+        "wr": 33.3,
+        "pf": 3.31,
+        "total_r": 23.67
+       }
+      },
+      {
+       "id": "CHART_OF_EMA_PB_5M_22_24",
+       "why": "Max total profit: 5m EMA10/50 pullback in the EMA50 trend, 22:00-24:00 ET.",
+       "interval": "5m",
+       "params": {
+        "ema_fast": 10,
+        "ema_slow": 50,
+        "touch": 0.0,
+        "trend": 50,
+        "window": [
+         22,
+         24
+        ],
+        "delta_filter": "sign",
+        "side_mode": "both"
+       },
+       "exit": {
+        "stop_atr": 1.25,
+        "rr": 8.0,
+        "max_hold": 96
+       },
+       "all": {
+        "n": 325,
+        "wr": 23.1,
+        "pf": 1.339,
+        "exp_r": 0.2774,
+        "total_r": 90.156,
+        "max_dd_r": 23.125,
+        "avg_day_r": 0.394,
+        "green_day_pct": 32.8
+       },
+       "train": {
+        "n": 132,
+        "wr": 17.4,
+        "pf": 1.053,
+        "total_r": 6.153
+       },
+       "val": {
+        "n": 96,
+        "wr": 25.0,
+        "pf": 1.412,
+        "total_r": 31.809
+       },
+       "test": {
+        "n": 97,
+        "wr": 28.9,
+        "pf": 1.713,
+        "total_r": 52.195
+       }
+      }
+     ],
+     "tool": "tools/sequence_scan.py"
+    },
+    "guard_rails_removed": [
+     "rule pause/resume on live or replay losses (paused_reason always empty, report shows paused false)",
+     "daily loss limit, daily profit target and trade-count caps for rule trades",
+     "loss-streak pause and session trade cap for rule trades",
+     "same-day big-loss cooldown after a large loss",
+     "slippage pause and slippage stop/target buffer",
+     "opposite-side hedge block in the same asset class"
+    ],
+    "guards_kept": "Market open, broker rate-limit, valid stop/target, spread/max spread, no-chase 0.35R, stop at least 8x round-trip cost, target must cover round-trip cost, one position per market, max open slots, broker-side stop and target.",
+    "rate_limit_fix": "Rule review now caches one broker read per market and timeframe (17 unique series instead of 49), retries a rate-limited read once, uses 1,200-bar chart windows, and the first candle request covers twice the requested bars so normal gaps fit in one broker call. A paced live broker test produced 73 replay trades with 1 failed series.",
+    "tests": "py_compile ok; 110 passed in tests/test_chart_rules.py tests/test_orderflow.py tests/test_profit_gate.py tests/test_risk_rules.py tests/test_tradelocker_account.py tests/test_allout.py.",
+    "commit": "3e372e3 on main (initial flow and guard-rail commit cb1f0a6)",
+    "live_run": "Workflow run 53151603263 on commit 3e372e3 entered the Run bot step at 2027-01-01 14:26 UTC; old runs 53146699546 and 53137900391 cancelled. Mongo bot.db updated 14:27 UTC. chart_rules_state.json will refresh at the first 30-minute review of this run (~14:57 UTC).",
+    "not_verified": "True footprint and order-book depth do not exist in the broker API. Scan statistics are historical and do not promise future profit."
    }
   }
  }
