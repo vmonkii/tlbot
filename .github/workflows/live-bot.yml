@@ -1,7 +1,8 @@
 # Free 24/7 runtime on GitHub Actions (public repo = free standard runners).
 # Use YOUR OWN fork/copy and add your own repository secrets (see SETUP.md):
 #   TELEGRAM_BOT_TOKEN, CREDENTIAL_ENCRYPTION_KEY, TELEGRAM_CHAT_ID, MONGODB_URI
-#   optional: ALLOWED_USER_IDS, MAINFRAME_PASSWORD, AI/search keys, TLBOT_GITHUB_TOKEN
+#   optional: ALLOWED_USER_IDS, MAINFRAME_PASSWORD, AI/search keys, TLBOT_GITHUB_TOKEN,
+#             TICKSTREAM_API_KEY (free real CME footprint), DATABENTO_API_KEY (paid)
 #
 # GitHub caps each hosted job at 6 hours, so the supervisor stops the bot after
 # 5h40m, backs up state to MongoDB, and this workflow queues the next run.
@@ -99,6 +100,7 @@ jobs:
           CLOUDFARE_ACCOUNT_ID: ${{ secrets.CLOUDFARE_ACCOUNT_ID }}
           CLOUDFARE_API_TOKEN: ${{ secrets.CLOUDFARE_API_TOKEN }}
           DATABENTO_API_KEY: ${{ secrets.DATABENTO_API_KEY }}
+          TICKSTREAM_API_KEY: ${{ secrets.TICKSTREAM_API_KEY }}
           FOOTPRINT_LIVE: "1"
           GITHUB_TOKEN: ${{ secrets.TLBOT_GITHUB_TOKEN }}
           GITHUB_REPO: ${{ github.repository }}
