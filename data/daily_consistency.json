@@ -11764,6 +11764,85 @@
     "commit": "3e372e3 on main (initial flow and guard-rail commit cb1f0a6)",
     "live_run": "Workflow run 53151603263 on commit 3e372e3 entered the Run bot step at 2027-01-01 14:26 UTC; older runs 53146699546 and 53137900391 cancelled. Mongo bot.db updated 14:27 UTC. Live rule review ran at 14:57:07 UTC (state saved 14:58:00 UTC): 13 rules, 0 paused, 65 replay trades, 6 series read errors from broker rate limiting. Flow replay: CHART_OF_EMA_PB_5M_22_24 7 trades +12.396R, CHART_OF_VA_FADE_15M_08_10 2 trades +6.939R, CHART_OF_VA_FADE_15M_18_20 1 trade +0.977R, CHART_OF_VWAP_5M_18_20 0 trades (no signal in the 1,200-bar window).",
     "not_verified": "True footprint and order-book depth do not exist in the broker API. Scan statistics are historical and do not promise future profit."
+   },
+   "footprint_data_2027_01_01": {
+    "date": "2027-01-01",
+    "commit": "4812e06",
+    "broker_api_check": {
+     "public_docs": "TradeLocker public API documents only dailyBar, history and quotes for market data; no trade tape and no aggressor side.",
+     "sdk": "Official tradelocker-python SDK has get_market_depth -> GET /trade/depth.",
+     "live_account": "Read-only check at ~15:08 UTC: customerAccess.marketDepth=true; /trade/depth returned 5 bid levels and 5 ask levels for NAS100, e.g. bids [[27210.18,30.0],[27209.06,70.0]], asks [[27213.43,70.0]].",
+     "meaning": "Broker depth is resting liquidity, not traded buy/sell volume. Added TradeLockerBrokerClient.get_market_depth; not used as footprint."
+    },
+    "internet_research": {
+     "databento": {
+      "dataset": "GLBX.MDP3",
+      "schema": "trades",
+      "side_field": "B=buy aggressor, A=sell aggressor, N=no side; CME implied trades can be N",
+      "symbols": {
+       "NAS100": "NQ.c.0",
+       "SPX500": "ES.c.0",
+       "US30": "YM.c.0",
+       "XAUUSD": "GC.c.0",
+       "EURUSD": "6E.c.0",
+       "GBPUSD": "6B.c.0",
+       "USDJPY": "6J.c.0 (flip buy/sell)"
+      },
+      "historical": "pay-as-you-go; new accounts get $125 free credits that expire in 6 months; data must be at least 24h old",
+      "live": "requires Databento Standard subscription for CME, $199/month as of 2026 pricing; usage-based live CME was discontinued 2025-04-16",
+      "source_urls": [
+       "https://databento.com/docs/schemas/trades",
+       "https://databento.com/pricing",
+       "https://databento.com/docs/faqs/usage-pricing-and-data-credits",
+       "https://databento.com/docs/datasets/glbx-mdp3"
+      ]
+     },
+     "binance": {
+      "endpoint": "GET /api/v3/aggTrades (data-api.binance.vision or api.binance.com)",
+      "free": true,
+      "side": "m = buyer is maker; m=true is sell aggressor, m=false is buy aggressor",
+      "coverage": "crypto only"
+     },
+     "rejected": {
+      "tradingview": "no market-data API and no export; footprint is estimated on CFDs",
+      "oanda": "order book is OANDA client orders, not traded tape",
+      "yahoo": "OHLCV only",
+      "sierra_chart": "accurate numbers bars but data cannot leave the Sierra Chart app",
+      "cme_datamine": "paid files, no streaming"
+     },
+     "conclusion": "True footprint for the bot's 7 markets is only available from CME futures trade data; Databento is the practical API. Live footprint for these markets is not free. Free real footprint exists only for crypto via Binance."
+    },
+    "live_test_binance": {
+     "when": "2027-01-01 ~15:21 UTC",
+     "market": "BTCUSD (BTCUSDT aggTrades)",
+     "window_minutes": 30,
+     "trades": 28749,
+     "bars_5m": 7,
+     "bars_15m": 3,
+     "buy_volume_btc": 283,
+     "sell_volume_btc": 160,
+     "delta_btc": 123,
+     "sample_bar_close_5m": 49149.0,
+     "note": "Real exchange trades with aggressor side built per-price buy/sell footprint bars. BTCUSD is not in the bot's current market list; this proves the pipeline on free live data."
+    },
+    "implemented": [
+     "bot/footprint.py: CME market map, trade normalizer, build_bars (per-price buy/sell/neutral volume, delta, POC buy/sell, POC imbalance, VAH/VAL), Databento historical fetch with cost estimate, FootprintFeed live Databento client per market (poll-free callback, completed bars only, 40 bars kept), footprint_state.json store, aligned() for broker bar timestamps.",
+     "tools/fetch_footprint.py: CLI for Databento (cost estimate, max-cost guard, lag, markets, timeframes) and free Binance aggTrades; writes per-market files and footprint_state.json.",
+     "bot/orderflow.py: build_features accepts aligned footprint; live signal() uses real footprint delta where present and falls back to bar proxy on missing bars; replay() stays on the bar proxy so old backtest stats are not mixed with partial live data.",
+     "bot/chart_rules.py: poll() starts the live feed once when DATABENTO_API_KEY is set; revalidate() saves feed status under state key 'footprint'.",
+     "bot/cloud_store.py: footprint_state.json added to cloud backup for handoffs.",
+     "bot/brokers.py: get_market_depth reads broker /trade/depth bids/asks.",
+     ".github/workflows/live-bot.yml: passes DATABENTO_API_KEY secret and FOOTPRINT_LIVE=1 to the bot.",
+     "requirements.txt: databento>=0.94.0 added (tested 0.94.0).",
+     "SETUP.md: DATABENTO_API_KEY and FOOTPRINT_LIVE documented."
+    ],
+    "tests": "32 passed: tests/test_footprint.py, test_orderflow.py, test_chart_rules.py; py_compile ok; live CLI Binance fetch ok.",
+    "setup_needed": "Save DATABENTO_API_KEY in project settings secrets and in GitHub repo secrets (vmonkii/tlbot) so the Actions bot receives it. Without a key the bot runs as before with the bar proxy.",
+    "not_verified": [
+     "No DATABENTO_API_KEY was available, so no CME footprint was downloaded and the Databento live feed was not connected.",
+     "Databento historical path was tested with a fake client only; real cost/download not run.",
+     "No live entry has yet used a real footprint delta."
+    ]
    }
   }
  }
