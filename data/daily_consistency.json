@@ -12199,8 +12199,8 @@
    "live_run": "dispatched after code commit f38bfaf; check latest Live bot run"
   },
   "upgrade_loops_2027_01_01": {
-   "generated_at": "2027-01-01 21:45 UTC",
-   "what": "Upgrade loops over the whole bot: 3 upgrades accepted, then 5 loops in a row with no upgrade.",
+   "generated_at": "2027-01-01 22:20 UTC",
+   "what": "Upgrade loops over the whole bot: 3 upgrades accepted, then 5 loops in a row with no upgrade. Follow-up: hardened TradeLocker pacing after live logs showed 429/Cloudflare 1015 bursts.",
    "accepted": {
     "loop1_footprint_decoder": {
      "change": "Dukascopy constant placeholder bid/ask volumes now fall back to the tick rule.",
@@ -12223,11 +12223,19 @@
     {"loop": 8, "area": "chart cost sensitivity", "checked": "restricted chart portfolio on full-year 2026 cash bars at 1.5x and 2.0x spread.", "result": "1.5x: n=1238, +357.3R, PF 1.438, max DD 38.2R. 2.0x: n=812, +232.6R, PF 1.433, max DD 50.7R. Portfolio stays positive; only small-sample legs turn slightly negative at 2x. No change."}
    ],
    "loops_with_no_upgrade_in_a_row": 5,
-   "tests": "49 passed in focused suites after final tickstream edit (test_footprint_free.py, test_footprint.py, test_chart_rules.py, test_orderflow.py, test_poc_execution.py); previous full suite before last tickstream edits: 706 passed in 343s with test_live_broker.py and test_advisor.py excluded (test_advisor has an unrelated pre-existing failure 6 != 3).",
+   "tradelocker_rate_limit_fix": {
+    "commits": "b81cbbe (shared cooldown, calmer polling, caches), e5ae824 (keep backoff growing across repeated 1015 hits), 59803db (cap requests at 1 per second)",
+    "change": "One Cloudflare 1015 or HTTP 429 now pauses every TradeLocker caller in the process with growing backoff: 45s, 90s, 180s, then 300s cap, reset only after 10 quiet minutes. Request spacing: total 1/s, quotes 1/s, positions 1 per 3s, accounts 1 per 2s, orders 1/s, history 1 per 1.5s, instruments 1 per 2s, session 1/s. Position rows cached 4s and cleared after order/close/stop changes; closed candles cached 120s. AllOut trail sync 15s with minimum change, adoption check 15s, position sync 10s, balance refresh 30s, quote loop 3s. Chart rule review stops on rate-limit errors. SDK Cloudflare HTML error dumps hidden; one clean warning names the endpoint.",
+    "evidence": "Old run 53196364750: 98 Cloudflare 1015 HTML responses and 5 JSON 429s in about 35 minutes. Probe on 82874b3 (probe3): 1015 HTML dumps at 21:37:53, 21:38:33, 21:39:08. Probe run 53205777175 on b81cbbe (150s): 3 clean cooldown warnings (48s, 45s, 45s), no HTML dumps. Probe run 53206206455 on b81cbbe (normal mode, about 2 min): 1 clean warning about 47s. Probe run 53206667703 on e5ae824 (normal mode, about 2m15s): 2 clean warnings on get_latest_asking_price (about 48s then 85s), no HTML dumps. Final probe run 53207604191 on 59803db (normal mode, about 2m15s): zero 1015 warnings and zero 429s.",
+    "limit": "Cloudflare 1015 is an IP-level edge block outside bot control. If it returns, all TradeLocker calls pause for the backoff window and entries wait. Live probes resumed the single-strategy engine because saved AllOut is off, so real AllOut entries were not seen under the new pacing; markets were closed on Jan 1."
+   },
+   "tests": "108 passed in focused suites after TradeLocker pacing edits (test_tradelocker_account.py, test_allout.py, test_trailing_stop_push.py, test_chart_rules.py, test_poc_execution.py, test_footprint_free.py); earlier 49 passed after final tickstream edit; previous full suite before tickstream edits: 706 passed in 343s with test_live_broker.py and test_advisor.py excluded (test_advisor has an unrelated pre-existing failure 6 != 3).",
    "not_verified": [
     "No 95% guarantee of future profit or of a rising equity curve is possible; results are stored-data backtests and selected in-sample.",
     "Probe runs on latest code show no footprint feed warnings, but no live tickstream bars or POC arming seen yet: markets are closed on Jan 1 and the real TICKSTREAM_API_KEY is only in GitHub repo secrets.",
-    "TradeLocker demo returned 429/Cloudflare 1015 bursts in old live logs, which can block signals and entries; not fixed.",
+    "Latest TradeLocker live probe on 59803db ran about 2m15s with zero 1015/429 warnings at 1 request/second. A longer market-open session with real entries is not yet verified; if 1015 returns, TradeLocker calls pause with growing backoff and entries wait.",
+    "Live probes on Jan 1 logged Auto-resume (started), not demo_started: saved AllOut is off, so the single-strategy engine ran and the AllOut adoption/entry path under the new pacing was not seen live.",
+    "Reported stats are stored-data replays, not whole-bot live results: chart numbers (+541.7R restricted, +460.3R universal) cover the 6 price chart rules on 22 allowed legs; the EURUSD 15m POC numbers cover that one rule; ATM portfolio numbers are separate replays. The 18 active rules, adopted positions and real broker fills are not all in any one stat.",
     "EURUSD 15m POC rule and chart restriction are only validated on stored Dukascopy data, not on forward live trades."
    ]
   }
