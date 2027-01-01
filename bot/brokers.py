@@ -37,6 +37,8 @@ _TL_NEXT_SLOT_AT: dict[str, float] = {}
 _TL_COOLDOWN_UNTIL = 0.0
 _TL_STRIKES = 0
 _TL_COOLDOWN_NOTE = ""
+_TL_LAST_LIMIT_AT = 0.0
+_TL_QUIET_RESET_SECONDS = 600.0   # keep growing backoff for 10 min after a 1015
 _TL_GLOBAL_INTERVAL = 0.40         # at most ~2.5 TradeLocker requests per second overall
 _TL_QUOTE_INTERVAL = 0.50          # max 2 quote calls per second
 _TL_BUCKET_INTERVAL = {
@@ -62,12 +64,13 @@ _TL_SYMBOL_MISS_TTL = 900.0
 
 def _reset_tradelocker_rate_limit_state() -> None:
     """Test helper: clear the shared TradeLocker gate and cooldown state."""
-    global _TL_COOLDOWN_UNTIL, _TL_STRIKES, _TL_COOLDOWN_NOTE
+    global _TL_COOLDOWN_UNTIL, _TL_STRIKES, _TL_COOLDOWN_NOTE, _TL_LAST_LIMIT_AT
     with _TL_GATE_LOCK:
         _TL_NEXT_SLOT_AT.clear()
         _TL_COOLDOWN_UNTIL = 0.0
         _TL_STRIKES = 0
         _TL_COOLDOWN_NOTE = ""
+        _TL_LAST_LIMIT_AT = 0.0
 
 def _tl_bucket_for(fn_name: str) -> str:
     n = (fn_name or "").lower()
@@ -165,9 +168,9 @@ def _tl_cooldown_remaining(now: float | None = None) -> float:
         return max(0.0, _TL_COOLDOWN_UNTIL - now)
 
 
-def _tl_note_rate_limit(exc: Exception) -> tuple[float, str]:
+def _tl_note_rate_limit(exc: Exception, fn_name: str = "") -> tuple[float, str]:
     """One 1015/429 pauses every TradeLocker caller with growing backoff."""
-    global _TL_COOLDOWN_UNTIL, _TL_STRIKES, _TL_COOLDOWN_NOTE
+    global _TL_COOLDOWN_UNTIL, _TL_STRIKES, _TL_COOLDOWN_NOTE, _TL_LAST_LIMIT_AT
     retry_after = _tl_retry_after_seconds(exc)
     kind = _tl_rate_limit_kind(exc)
     now = time.time()
@@ -175,23 +178,30 @@ def _tl_note_rate_limit(exc: Exception) -> tuple[float, str]:
         if now < _TL_COOLDOWN_UNTIL:
             return _TL_COOLDOWN_UNTIL - now, _TL_COOLDOWN_NOTE or kind
         _TL_STRIKES += 1
+        _TL_LAST_LIMIT_AT = now
         if retry_after:
             delay = min(max(retry_after, 1.0), 3600.0)
         else:
             base = 45.0 * (2 ** min(_TL_STRIKES - 1, 3))   # 45, 90, 180, 300
             delay = min(300.0, max(45.0, base * random.uniform(0.85, 1.15)))
         _TL_COOLDOWN_UNTIL = now + delay
-        _TL_COOLDOWN_NOTE = (f"TradeLocker {kind}; pausing all TradeLocker calls "
+        where = f" on {fn_name}" if fn_name else ""
+        _TL_COOLDOWN_NOTE = (f"TradeLocker {kind}{where}; pausing all TradeLocker calls "
                              f"~{int(math.ceil(delay))}s.")
         log.warning("%s", _TL_COOLDOWN_NOTE)
         return delay, _TL_COOLDOWN_NOTE
 
 
 def _tl_note_success() -> None:
-    """A real TradeLocker call worked: reset the strike count after cooldown."""
+    """Reset the strike count only after 10 quiet minutes, not on one lucky call.
+
+    A different endpoint can work while the rate-limited endpoint still answers
+    1015. Resetting on any success made the backoff restart at 45s each time.
+    """
     global _TL_STRIKES, _TL_COOLDOWN_NOTE
+    now = time.time()
     with _TL_GATE_LOCK:
-        if time.time() >= _TL_COOLDOWN_UNTIL:
+        if now >= _TL_COOLDOWN_UNTIL and now - _TL_LAST_LIMIT_AT >= _TL_QUIET_RESET_SECONDS:
             _TL_STRIKES = 0
             _TL_COOLDOWN_NOTE = ""
 
@@ -927,7 +937,10 @@ class TradeLockerBrokerClient:
         except (TypeError, ValueError):
             pass
         # Never let the SDK log requests at debug level: its request log
-        # includes the login email, password and bearer token.
+        # includes the login email, password and bearer token. Silence the
+        # library logger before login too, so it cannot dump error pages.
+        logging.getLogger("tradelocker.tradelocker_api").setLevel(logging.CRITICAL)
+        logging.getLogger("tradelocker_api").setLevel(logging.CRITICAL)
         try:
             self._tl = TLAPI(
                 environment=base_url,
@@ -1034,7 +1047,7 @@ class TradeLockerBrokerClient:
                 last_error = exc
                 if _tl_is_rate_limit_error(exc):
                     retry_after = _tl_retry_after_seconds(exc)
-                    delay, _note = _tl_note_rate_limit(exc)
+                    delay, _note = _tl_note_rate_limit(exc, fn_name)
                     wait_note = (f"; broker asks to wait ~{int(math.ceil(retry_after))}s"
                                  if retry_after else f"; pausing ~{int(math.ceil(delay))}s")
                     err = BrokerApiError(

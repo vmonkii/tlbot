@@ -560,6 +560,34 @@ def test_sdk_shaped_429_html_error_without_response_is_rate_limit():
     assert brokers._tl_is_rate_limit_error(html403) is True
 
 
+def test_repeated_rate_limits_extend_shared_cooldown(monkeypatch):
+    import requests
+    from bot import brokers
+
+    now = [1_000_000.0]
+    monkeypatch.setattr(brokers.time, "time", lambda: now[0])
+    monkeypatch.setattr(brokers.random, "uniform", lambda a, b: 1.0)
+    resp = requests.Response()
+    resp.status_code = 429
+    resp._content = b'{"error": "Too Many Requests"}'
+    exc = requests.HTTPError("429 Too Many Requests", response=resp)
+
+    delays = []
+    for wait in (46, 91, 181, 301):
+        delay, note = brokers._tl_note_rate_limit(exc, "get_all_positions")
+        delays.append(delay)
+        now[0] += wait
+        brokers._tl_note_success()   # another endpoint succeeding must not reset strikes
+    assert delays == [45.0, 90.0, 180.0, 300.0]
+    assert "get_all_positions" in note
+
+    # Ten quiet minutes with no 1015 resets the backoff.
+    now[0] += brokers._TL_QUIET_RESET_SECONDS + 1
+    brokers._tl_note_success()
+    delay, _ = brokers._tl_note_rate_limit(exc, "get_quotes")
+    assert delay == 45.0
+
+
 def test_plain_429_pauses_next_call():
     import requests
 
