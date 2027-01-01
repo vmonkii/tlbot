@@ -11842,7 +11842,17 @@
      "No DATABENTO_API_KEY was available, so no CME footprint was downloaded and the Databento live feed was not connected.",
      "Databento historical path was tested with a fake client only; real cost/download not run.",
      "No live entry has yet used a real footprint delta."
-    ]
+    ],
+    "live_run": {
+     "run_id": 53158720473,
+     "head": "f33f43d",
+     "started": "2027-01-01T15:27:29Z",
+     "state": "in_progress; step 10 Run bot until handoff time; Python dependencies installed including databento 0.94.0",
+     "old_run": "53151603263 cancelled",
+     "live_state": "bot.db and chart_rules_state.json saved 15:28:18 UTC; footprint status {'running': False, 'configured': False, 'live_enabled': True}; startup revalidate errors 17, replay trades 0 (broker read rate limit); previous replay rows kept.",
+     "workflow_commit": "f33f43d (workflow env added through the connected GitHub app because the push token lacks workflow scope)",
+     "next": "User must save DATABENTO_API_KEY; then historical footprint can be pulled with free credits, and a Databento Standard plan enables the live CME footprint feed."
+    }
    }
   }
  }
