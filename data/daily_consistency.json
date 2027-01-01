@@ -11155,9 +11155,10 @@
    "learning_guard": {
     "live_log": "last 40 closed rule trades in R (broker net / risk money)",
     "pause_live": "last 15 live trades sum <= -4R",
-    "pause_replay": "fresh replay last 20 trades sum <= -4R (needs 10+ trades)",
-    "resume": "fresh replay last 20 sum > 0 and expectancy > 0",
-    "recheck": "every 30 minutes in a background thread",
+    "pause_replay": "last 20 recent fresh replay trades sum <= -4R (needs 10+ trades); replay is sorted by entry bar time, newest last",
+    "resume": "last 20 recent replay trades sum > 0 and expectancy > 0 (needs 5+ trades; latest 5 also net positive); paused rules keep replaying every 30 minutes",
+    "order": "when two rules signal the same market at the same bar, the rule with the best recent replay expectancy queues first; a paused rule does not block the market",
+    "recheck": "every 30 minutes in a background thread for all 9 rules, paused or active",
     "state_file": "<STORAGE_PATH dir>/chart_rules_state.json, <STORAGE_PATH dir>/chart_rules_seen.json"
    },
    "parity_vs_lab": {
@@ -11515,6 +11516,16 @@
     "does_not_change": "It does not undo the 9-rule switch or other code changes. The current basket stays as it is.",
     "checks": "py_compile ok; focused pytest 59 passed (test_change_log with 5 saved-settings versions 0/1/3/4/99, test_telegram_menu_audit, test_allout, test_chart_rules).",
     "live_run": "Workflow run 53056491921 on commit cebc3ba started 2026-12-31 23:37 UTC; MongoDB bot.db and brain.db updated 23:38-23:43 UTC."
+   },
+   "rule_background_watch": {
+    "what": "Paused rules stay in the 30-minute background replay on the latest real bars and return automatically when recent replay is profitable again. The active set is the 9 validated rules that are not paused; the poll ranks them by recent replay expectancy.",
+    "bug_fixed": "Replay trades were ordered by R instead of entry bar time, so the guard read the best trades rather than the newest. The replay is now sorted by bar time (newest last) and the 60 kept trades are the newest 60.",
+    "pause": "live: last 15 closed trades sum <= -4R; replay: last 20 recent replay trades sum <= -4R (needs 10+ trades)",
+    "return": "last 20 recent replay trades sum > 0 with expectancy > 0, at least 5 trades, and the latest 5 also net positive; a live-paused rule starts its live log fresh",
+    "active_set": "only the 9 validated rules. Old disabled setups in /changes are not traded (they failed full-year and futures validation); their change-log blocks still clear when their replay stops failing.",
+    "tests": "py_compile ok; pytest tests/test_chart_rules.py tests/test_profit_gate.py -> 21 passed (7 new tests: replay order, stay paused on latest losses, return on 5 positive trades, background replay for a paused rule, rank report, paused rule does not block, best recent rule wins).",
+    "commit": "a36f2a1",
+    "live_run": "Workflow run 53078102662 on commit a36f2a1 started 2027-01-01 02:48 UTC; old run 53056491921 cancelled. Job 164361247435 reached step 'Run bot until handoff time' at 02:49:37 UTC; MongoDB bot.db updated 02:49:33 UTC."
    }
   }
  }
