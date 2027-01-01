@@ -6,6 +6,10 @@ below was tested on full-year 2026 cash bars and on true futures bars with
 Tradovate-style costs; see data/daily_consistency.json ->
 atm_model_futures_recheck.chart_winlab_2026_12_31.
 
+Entry bars come from the ACTIVE BROKER's own candle feed (TradeLocker), the
+same price series as the broker chart. There is no fallback to public data:
+if the broker candles cannot be read, no entry is sent.
+
 Chart rules (completed bars, entry at the next bar open):
   chart <market> rsi2_5m_22_24   5m  RSI(2) < 10 / > 90 with EMA50 trend, 22:00-24:00 ET
   chart <market> ema_pb_5m_22_24 5m  EMA20 pullback in EMA200 trend, 22:00-24:00 ET
@@ -972,9 +976,12 @@ def _apply_replay_guard(uid: Any, rule: dict[str, Any], rs: dict[str, Any], now:
 
 
 def revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str, Any]]] | None = None,
-               now: float | None = None, limit_chart: int = 400, limit_atm: int = 1000) -> dict[str, Any]:
+               bot: Any = None, now: float | None = None,
+               limit_chart: int = 400, limit_atm: int = 1000) -> dict[str, Any]:
     """Replay every rule (paused or active) on the latest real bars and update the guard."""
     now = time.time() if now is None else float(now)
+    if fetch is None and bot is not None:
+        fetch = broker_fetch(bot, uid)
     out: dict[str, Any] = {"trades": 0, "paused": [], "resumed": [], "errors": 0}
     for rule in RULES:
         rs = _rule_state(uid, rule["id"])
@@ -1023,7 +1030,7 @@ def revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str, Any]
 
 
 def maybe_revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str, Any]]] | None = None,
-                     now: float | None = None, force: bool = False,
+                     bot: Any = None, now: float | None = None, force: bool = False,
                      interval: float = REVALIDATE_SECONDS) -> dict[str, Any] | None:
     """Run revalidate at most once per interval for this user."""
     now = time.time() if now is None else float(now)
@@ -1031,7 +1038,7 @@ def maybe_revalidate(uid: Any, *, fetch: Callable[[str, str, int], list[dict[str
     last = max(float(u.get("last_revalidate") or 0.0), float(_MEM.get("last_revalidate") or 0.0))
     if not force and now - last < interval:
         return None
-    return revalidate(uid, fetch=fetch, now=now)
+    return revalidate(uid, fetch=fetch, bot=bot, now=now)
 
 
 def rule_report(uid: Any, fresh: bool = False) -> list[dict[str, Any]]:
@@ -1094,6 +1101,36 @@ def _atm_due(rule: dict[str, Any], now: float) -> bool:
     return False
 
 
+def _broker_fetch(sc: Any) -> Callable[[str, str, int], list[dict[str, Any]]]:
+    """Bar fetch from the active broker client (the feed behind its chart)."""
+    def fetch(market: str, interval: str, limit: int) -> list[dict[str, Any]]:
+        client = getattr(sc, "_client", None)
+        getter = getattr(client, "get_candles", None) if client is not None else None
+        if not callable(getter):
+            raise RuntimeError("broker candles are not available")
+        symbol = market
+        resolver = getattr(sc, "resolve_market", None)
+        if callable(resolver):
+            symbol = resolver(market) or market
+        return getter(symbol, interval, int(limit)) or []
+    return fetch
+
+
+def broker_fetch(bot: Any, uid: Any) -> Callable[[str, str, int], list[dict[str, Any]]]:
+    """Broker bar fetch bound to the user's running AllOut scanner."""
+    def fetch(market: str, interval: str, limit: int) -> list[dict[str, Any]]:
+        sc = None
+        try:
+            if bot is not None and uid is not None:
+                sc = bot._manager.allout_scanner(int(uid))
+        except Exception:  # noqa: BLE001
+            sc = None
+        if sc is None:
+            raise RuntimeError("the trading scanner is not running")
+        return _broker_fetch(sc)(market, interval, limit)
+    return fetch
+
+
 def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, Any]]] | None = None,
          now: float | None = None, pairs: tuple[tuple[str, str, int], ...] | None = None) -> list[str]:
     """Scan the active rules near each bar close and queue new signals once per bar."""
@@ -1105,6 +1142,8 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
         return []
     if sc is None or not getattr(sc, "running", False):
         return []
+    if fetch is None:
+        fetch = _broker_fetch(sc)          # entries always read the broker's own bars
     now = time.time() if now is None else float(now)
     seen = _load_seen()
     queued: list[str] = []

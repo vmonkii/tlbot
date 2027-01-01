@@ -341,7 +341,7 @@ def _revalidate_bg(bot, uid) -> None:
     """Refresh the learning guard on the latest bars (never blocks the scan)."""
     try:
         from bot import chart_rules
-        out = chart_rules.maybe_revalidate(uid)
+        out = chart_rules.maybe_revalidate(uid, bot=bot)
         if out and (out.get("paused") or out.get("resumed")):
             log.info("chart rules review: paused=%s resumed=%s", out.get("paused"), out.get("resumed"))
     except Exception as exc:  # noqa: BLE001 - a review must not stop the bot

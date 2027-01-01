@@ -600,3 +600,85 @@ def test_missing_market_is_cached_and_never_probed_variant_by_variant():
     # A listed market still resolves and reuses the same cached list.
     assert client._resolve_instrument_id("SPX500") == 4663
     assert calls["list"] == 1
+
+
+# ------------------------------------------- broker chart candles for rules ---
+def test_tradelocker_get_candles_reads_broker_history_and_drops_forming_bar(monkeypatch):
+    now = 1_700_000_000.0
+    tf_ms = 300_000
+    cur_open = int(now * 1000 // tf_ms) * tf_ms
+    closed_open = cur_open - tf_ms
+    rows = []
+    for i in range(5):
+        t = closed_open - (4 - i) * tf_ms
+        rows.append({"t": t, "o": 100.0 + i, "h": 101.0 + i, "l": 99.0 + i,
+                     "c": 100.5 + i, "v": 10.0})
+    # The still-forming bar must never reach a rule.
+    rows.append({"t": cur_open, "o": 999.0, "h": 999.0, "l": 999.0, "c": 999.0, "v": 1.0})
+    calls = []
+
+    class TL:
+        def get_price_history(self, instrument_id, resolution, lookback, start, end):
+            calls.append({"id": instrument_id, "res": resolution, "start": start, "end": end})
+            return [r for r in rows if start <= r["t"] < end]
+
+        def max_price_history_rows(self):
+            return 1000
+
+    client = object.__new__(TradeLockerBrokerClient)
+    client._tl = TL()
+    client._symbol_cache = {}
+    client._resolve_instrument_id = lambda symbol: 4663
+    client._call_with_retry = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+    monkeypatch.setattr("bot.brokers.time.time", lambda: now)
+
+    bars = client.get_candles("NAS100", "5", 4)
+    assert len(bars) == 4
+    assert bars[-1]["t"] == closed_open and bars[-1]["c"] == 104.5
+    assert all(b["t"] < cur_open for b in bars)
+    assert calls and calls[0]["res"] == "5m" and calls[0]["id"] == 4663
+    assert calls[0]["end"] == cur_open and calls[0]["start"] == cur_open - 4 * tf_ms
+    # Same bar and same window: one broker call only (short cache).
+    again = client.get_candles("NAS100", "5", 4)
+    assert again == bars and len(calls) == 1
+    # Next bar: new broker read, newest closed bar arrives.
+    clock = {"t": now + 300.0}
+
+    def tick():
+        return clock["t"]
+
+    monkeypatch.setattr("bot.brokers.time.time", tick)
+    rows.append({"t": cur_open, "o": 104.5, "h": 105.0, "l": 104.0, "c": 104.8, "v": 3.0})
+    bars2 = client.get_candles("NAS100", "5", 4)
+    assert len(calls) == 2 and bars2[-1]["t"] == cur_open and bars2[-1]["c"] == 104.8
+
+
+def test_tradelocker_get_candles_chunks_requests_when_history_is_short(monkeypatch):
+    now = 1_700_000_000.0
+    tf_ms = 60_000
+    cur_open = int(now * 1000 // tf_ms) * tf_ms
+    rows = [{"t": cur_open - (i + 1) * tf_ms, "o": 10.0, "h": 10.5, "l": 9.5,
+             "c": 10.2, "v": 1.0} for i in range(6)]
+    calls = []
+
+    class TL:
+        def get_price_history(self, instrument_id, resolution, lookback, start, end):
+            calls.append((start, end))
+            return [r for r in rows if start <= r["t"] < end]
+
+        def max_price_history_rows(self):
+            return 3
+
+    client = object.__new__(TradeLockerBrokerClient)
+    client._tl = TL()
+    client._symbol_cache = {}
+    client._resolve_instrument_id = lambda symbol: 7
+    client._call_with_retry = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+    monkeypatch.setattr("bot.brokers.time.time", lambda: now)
+
+    bars = client.get_candles("EURUSD", "1", 5)
+    assert len(bars) == 5 and len(calls) == 5       # one bar per chunk (max rows 3)
+    assert [b["t"] for b in bars] == sorted(b["t"] for b in bars)
+    assert bars[-1]["t"] == cur_open - tf_ms
+    with pytest.raises(BrokerApiError, match="unsupported interval"):
+        client.get_candles("EURUSD", "2", 5)

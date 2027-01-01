@@ -2060,6 +2060,112 @@ class TradeLockerBrokerClient:
                     return float(value)
         return float(bid_price)
 
+    # ---- broker chart candles (rule entries use the broker's own feed) ----
+    _HISTORY_RESOLUTION = {
+        "1": ("1m", 60_000), "5": ("5m", 300_000), "15": ("15m", 900_000),
+        "30": ("30m", 1_800_000), "60": ("1H", 3_600_000),
+        "240": ("4H", 14_400_000), "D": ("1D", 86_400_000),
+    }
+
+    @staticmethod
+    def _candle_rows(raw: Any) -> list[dict[str, float]]:
+        """Turn TradeLocker history output (DataFrame or list) into bot bars."""
+        if raw is None:
+            return []
+        if hasattr(raw, "to_dict") and not isinstance(raw, dict):
+            try:
+                raw = raw.to_dict("records")
+            except Exception:  # noqa: BLE001
+                return []
+        out: list[dict[str, float]] = []
+        for row in raw or []:
+            if not isinstance(row, dict):
+                continue
+            try:
+                t = float(row.get("t", row.get("time", 0)))
+                o = float(row.get("o", row.get("open")))
+                h = float(row.get("h", row.get("high")))
+                l = float(row.get("l", row.get("low")))
+                c = float(row.get("c", row.get("close")))
+                v = float(row.get("v", row.get("volume", 0)) or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if not all(math.isfinite(x) for x in (t, o, h, l, c, v)):
+                continue
+            if t <= 0 or min(o, h, l, c) <= 0 or h < l:
+                continue
+            if t < 1e11:
+                t *= 1000.0                 # seconds -> milliseconds
+            out.append({"t": int(t), "o": o, "h": h, "l": l, "c": c, "v": max(v, 0.0)})
+        out.sort(key=lambda b: b["t"])
+        return out
+
+    def get_candles(self, symbol: str, interval: str = "15", limit: int = 400) -> list[dict[str, float]]:
+        """Completed OHLCV bars from the broker's own chart feed.
+
+        Rule entries read these bars, so the bot sees the same candles as the
+        broker's chart window. The still-forming bar is never returned: a rule
+        can fire only on a closed broker candle. Raises BrokerApiError when the
+        broker history cannot be read; callers must not fall back to public data.
+        """
+        spec = self._HISTORY_RESOLUTION.get(str(interval))
+        if spec is None:
+            raise BrokerApiError(f"TradeLocker candles: unsupported interval {interval}.")
+        resolution, tf_ms = spec
+        limit = max(1, int(limit))
+        instrument_id = self._resolve_instrument_id(symbol)
+        now_ms = int(time.time() * 1000)
+        closed_open = (now_ms // tf_ms - 1) * tf_ms
+        cache = self.__dict__.setdefault("_candle_cache", {})
+        key = (instrument_id, resolution, limit)
+        hit = cache.get(key)
+        if hit and hit[1] == closed_open and time.time() - hit[0] <= 6.0:
+            return [dict(b) for b in hit[2]]
+        fetch = getattr(self._tl, "get_price_history", None)
+        if not callable(fetch):
+            raise BrokerApiError("TradeLocker candles are not available in this SDK.")
+        max_rows = 1000
+        try:
+            getter = getattr(self._tl, "max_price_history_rows", None)
+            if callable(getter):
+                max_rows = int(getter()) or 1000
+        except Exception:  # noqa: BLE001 - use a safe default
+            max_rows = 1000
+        chunk = max(1, min(400, max_rows - 2))
+        by_t: dict[int, dict[str, float]] = {}
+        end = (now_ms // tf_ms) * tf_ms     # open time of the still-forming bar
+        remaining = limit
+        for _ in range(10):
+            if remaining <= 0:
+                break
+            take = min(chunk, remaining)
+            start = end - take * tf_ms
+            frame = self._call_with_retry(fetch, instrument_id, resolution, "", start, end)
+            # The SDK keeps history responses in an unbounded process cache.
+            # Clear it so a forming-bar read is never served stale for a bar.
+            try:
+                cached_fn = getattr(self._tl, "__cached__request_history_cacheable", None)
+                clear = getattr(cached_fn, "cache_clear", None)
+                if callable(clear):
+                    clear()
+            except Exception:  # noqa: BLE001
+                pass
+            rows = self._candle_rows(frame)
+            for b in rows:
+                if b["t"] < end:
+                    by_t[b["t"]] = b
+            remaining -= take
+            end = start
+            if not rows:
+                break
+        floor_t = closed_open - (limit - 1) * tf_ms
+        bars = [by_t[k] for k in sorted(by_t) if k >= floor_t][-limit:]
+        cache[key] = (time.time(), closed_open, bars)
+        if len(cache) > 32:
+            for stale in list(cache)[:-32]:
+                cache.pop(stale, None)
+        return [dict(b) for b in bars]
+
     # ---- closed-position history (exact exit fills for result cards) -----
     def recent_closed_positions(self, *, account_id: str | None = None) -> list[dict[str, Any]]:
         """Closed positions rebuilt from broker orders, same math as /today.

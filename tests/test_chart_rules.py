@@ -382,3 +382,62 @@ def test_more_profitable_recent_rule_wins_the_same_market_signal(monkeypatch):
     assert len(queued) == 7
     assert all("ema_pb_5m_22_24" in q for q in queued)
     assert len(sc.calls) == 7 and all("ema_pb_5m_22_24" in c["label"] for c in sc.calls)
+
+
+# ---------------------------------------------- broker-native entry candles ---
+class _FakeBrokerClient:
+    def __init__(self, bars=None, fail=False):
+        self.bars = bars or []
+        self.fail = fail
+        self.calls = []
+
+    def get_candles(self, symbol, interval, limit):
+        self.calls.append((symbol, interval, limit))
+        if self.fail:
+            raise RuntimeError("broker history rate limited")
+        return self.bars
+
+
+class _BrokerSc(_Sc):
+    def __init__(self, bars=None, fail=False):
+        super().__init__()
+        self._client = _FakeBrokerClient(bars, fail)
+
+    def resolve_market(self, market):
+        return "US100" if market == "NAS100" else market
+
+
+def test_poll_entries_use_broker_candles_and_never_public_bars(monkeypatch):
+    end = datetime(2026, 12, 29, 21, 55, tzinfo=NY)
+    bars = _chart_bars(end)
+    now = end.timestamp() + 300 + 1.0
+    sc = _BrokerSc(bars)
+    monkeypatch.setattr(CR.tradingview, "history_bars",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("public feed used")))
+    queued = CR.poll(_Bot(sc), 1, now=now)
+    assert len(queued) == 7
+    assert len(sc._client.calls) >= 1
+    assert all(interval == "5" and limit == 400 for _sym, interval, limit in sc._client.calls)
+    # NAS100 is fetched under the broker's own symbol name.
+    assert "US100" in {sym for sym, _i, _l in sc._client.calls}
+
+
+def test_poll_sends_no_entry_when_broker_candles_fail(monkeypatch):
+    end = datetime(2026, 12, 29, 21, 55, tzinfo=NY)
+    now = end.timestamp() + 300 + 1.0
+    CR._SEEN = {}
+    CR._CHECKED.clear()
+    sc = _BrokerSc(fail=True)
+    monkeypatch.setattr(CR.tradingview, "history_bars",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("public feed used")))
+    assert CR.poll(_Bot(sc), 2, now=now) == []
+    assert sc.calls == [] and sc._client.calls
+
+
+def test_broker_fetch_binds_scanner_and_symbol_for_replay():
+    end = datetime(2026, 12, 29, 21, 55, tzinfo=NY)
+    bars = _chart_bars(end)
+    sc = _BrokerSc(bars)
+    fetch = CR.broker_fetch(_Bot(sc), 1)
+    assert fetch("NAS100", "5", 400) == bars
+    assert sc._client.calls == [("US100", "5", 400)]
