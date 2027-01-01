@@ -11069,15 +11069,22 @@
    "code_status": "merged to origin/main in e03f695 on 2026-12-31; Render deploy blocked by billing suspension"
   },
   "active_ids_current": [
-   "ATM_NAS100_all",
-   "ATM_SPX500_am",
-   "ATM_XAUUSD_am",
    "CHART_RSI2_5m_22_24",
    "CHART_EMA_PB_5m_22_24",
    "CHART_EMA_PB_5m_00_02",
    "CHART_RSI2_15m_08_10",
    "CHART_RSI2_15m_09_11",
-   "CHART_RSI2_15m_22_24"
+   "CHART_RSI2_15m_22_24",
+   "CHART_OF_VWAP_5M_18_20",
+   "CHART_OF_VA_FADE_15M_18_20",
+   "CHART_OF_VA_FADE_15M_08_10",
+   "CHART_OF_EMA_PB_5M_22_24",
+   "CHART_OF_FP_IMB_15M_00_24",
+   "CHART_OF_FP_IMB_15M_09_11",
+   "CHART_OF_FP_IMB_15M_FX",
+   "ATM_NAS100_all",
+   "ATM_SPX500_am",
+   "ATM_XAUUSD_am"
   ],
   "overhaul_2026_12_31": {
    "generated_at": "2026-12-31 23:44 UTC",
@@ -11852,8 +11859,257 @@
      "live_state": "bot.db and chart_rules_state.json saved 15:28:18 UTC; footprint status {'running': False, 'configured': False, 'live_enabled': True}; startup revalidate errors 17, replay trades 0 (broker read rate limit); previous replay rows kept.",
      "workflow_commit": "f33f43d (workflow env added through the connected GitHub app because the push token lacks workflow scope)",
      "next": "User must save DATABENTO_API_KEY; then historical footprint can be pulled with free credits, and a Databento Standard plan enables the live CME footprint feed."
-    }
+    },
+    "free_sources_followup": "footprint_orderflow_2027_01_01"
    }
+  },
+  "footprint_orderflow_2027_01_01": {
+   "date": "2027-01-01",
+   "commit": "91a009f",
+   "workflow_commit": "d8bdffe",
+   "what": "Free footprint data for all seven markets plus three footprint-imbalance entry rules. Dukascopy needs no key; tickstream free plan gives real CME futures ticks when TICKSTREAM_API_KEY is set.",
+   "sources": {
+    "dukascopy": {
+     "url": "https://jetta.dukascopy.com/v1/ticks/{CODE}/{Y}/{M}/{D}/{H}",
+     "free": true,
+     "needs_key": false,
+     "coverage": "NAS100, SPX500, US30, XAUUSD, EURUSD, GBPUSD, USDJPY",
+     "codes": {
+      "NAS100": "USATECH.IDX-USD",
+      "SPX500": "USA500.IDX-USD",
+      "US30": "USA30.IDX-USD",
+      "XAUUSD": "XAU-USD",
+      "EURUSD": "EUR-USD",
+      "GBPUSD": "GBP-USD",
+      "USDJPY": "USD-JPY"
+     },
+     "kind": "CFD/spot bid/ask tick volume proxy, not CME futures; ask volume=buy, bid volume=sell; equal volumes use tick rule; USD-JPY is not flipped",
+     "delay": "finished UTC hours only"
+    },
+    "tickstream": {
+     "url": "https://api.tick-stream.xyz/v1/ticks",
+     "free_plan": "Delayed: real CME futures ticks, 15-minute delay, 7-day history, 10 symbols, 1 connection",
+     "needs_key": "TICKSTREAM_API_KEY (free signup at https://tick-stream.xyz/signup)",
+     "futures_map": {
+      "NAS100": "NQ",
+      "SPX500": "ES",
+      "US30": "YM",
+      "XAUUSD": "GC",
+      "EURUSD": "6E",
+      "GBPUSD": "6B",
+      "USDJPY": "6J (sides flipped)"
+     }
+    },
+    "databento": "optional paid real-time; still selected first when DATABENTO_API_KEY is set"
+   },
+   "dukascopy_fetch": {
+    "window": "2026-12-01 to 2027-01-01 UTC, all 7 markets, 5m and 15m",
+    "status": "completed; ~5.7k 5m bars and ~1.9-2.1k 15m bars per market; combined compact footprint_state.json 12 MB",
+    "live_smoke": "FootprintFeed(source=dukascopy) on temp storage with 30h backfill wrote source=dukascopy-live and 40 15m bars for NAS100, no errors"
+   },
+   "real_nq_preview": {
+    "file": "live_state/nq_ticks_preview.csv.zst",
+    "source": "https://api.tick-stream.xyz/v1/preview/nq-ticks-free-preview-2mo.csv.zst",
+    "ticks": 22900032,
+    "skipped": 0,
+    "parse_seconds": 117.2,
+    "period": "Feb-Mar 2025",
+    "bars_5m": 11016,
+    "bars_15m": 3680,
+    "note": "side 1=buy, -1=sell, 0=unknown; preview side inferred by quote rule"
+   },
+   "scans": {
+    "tool": "tools/footprint_scan.py (vectorized, 432 filters including footprint filters, 336 exits, 50/25/25 chronological train/validation/test)",
+    "nq_preview_lag0": {
+     "combos": 21482496,
+     "combos_eval": 4194624,
+     "passing": 120,
+     "footprint_candidates": 55
+    },
+    "nq_preview_lag1": {
+     "combos": 21482496,
+     "combos_eval": 3533712,
+     "passing": 69,
+     "footprint_candidates": 32
+    },
+    "dukascopy_all7_lag0": {
+     "combos": 150377472,
+     "combos_eval": 11812416,
+     "passing": 53,
+     "footprint_candidates": 31
+    },
+    "dukascopy_all7_lag1": {
+     "combos": 150377472,
+     "combos_eval": 11550336,
+     "passing": 37,
+     "footprint_candidates": 12
+    }
+   },
+   "rules_added": [
+    {
+     "id": "CHART_OF_FP_IMB_15M_00_24",
+     "market": "NAS100",
+     "timeframe": "15m",
+     "data": "real CME NQ footprint preview, Feb-Mar 2025",
+     "params": {
+      "kind": "of_fp_imb",
+      "fp_levels": 2,
+      "fp_ratio": 0.0,
+      "fp_filter": "strong",
+      "fp_min": 0.15,
+      "side_mode": "short",
+      "window": [
+       0,
+       24
+      ],
+      "stop_atr": 1.0,
+      "rr": 8.0,
+      "max_hold": 72,
+      "fp_lag": 1
+     },
+     "lag0_stats": {
+      "n": 31,
+      "wr_pct": 22.6,
+      "pf": 2.18,
+      "total_r": 30.09,
+      "train_r": 10.79,
+      "val_r": 11.85,
+      "test_r": 7.44,
+      "test_n": 10,
+      "test_pf": 1.88
+     },
+     "lag1_stats": {
+      "n": 35,
+      "wr_pct": 22.9,
+      "pf": 2.21,
+      "total_r": 34.73,
+      "train_r": 8.68,
+      "val_r": -0.34,
+      "test_r": 26.39,
+      "test_n": 9,
+      "test_pf": 5.95
+     }
+    },
+    {
+     "id": "CHART_OF_FP_IMB_15M_09_11",
+     "market": "US30",
+     "timeframe": "15m",
+     "data": "Dukascopy US30 footprint, Dec 2026",
+     "params": {
+      "kind": "of_fp_imb",
+      "fp_levels": 2,
+      "fp_ratio": 0.0,
+      "side_mode": "both",
+      "window": [
+       9,
+       11
+      ],
+      "vol_filter": 1.2,
+      "stop_atr": 1.25,
+      "rr": 8.0,
+      "max_hold": 96,
+      "fp_lag": 1
+     },
+     "lag0_stats": {
+      "n": 30,
+      "wr_pct": 30.0,
+      "pf": 2.62,
+      "total_r": 36.32,
+      "train_r": 14.77,
+      "val_r": 19.54,
+      "test_r": 2.01
+     },
+     "lag1_stats": {
+      "n": 28,
+      "wr_pct": 32.1,
+      "pf": 2.32,
+      "total_r": 26.92,
+      "train_r": 1.29,
+      "val_r": 19.56,
+      "test_r": 6.06,
+      "test_n": 7,
+      "test_pf": 2.12
+     },
+     "replay_chart_check": {
+      "trades": 28,
+      "total_r": 26.92,
+      "pf": 2.32,
+      "wr_pct": 32.1
+     }
+    },
+    {
+     "id": "CHART_OF_FP_IMB_15M_FX",
+     "markets": [
+      "EURUSD",
+      "GBPUSD"
+     ],
+     "timeframe": "15m",
+     "data": "Dukascopy EURUSD/GBPUSD footprint, Dec 2026",
+     "params": {
+      "kind": "of_fp_imb",
+      "fp_levels": 2,
+      "fp_ratio": 0.1,
+      "fp_filter": "strong",
+      "fp_min": 0.15,
+      "side_mode": "short",
+      "window": [
+       0,
+       24
+      ],
+      "stop_atr": 3.0,
+      "rr": 8.0,
+      "max_hold": 96,
+      "fp_lag": 1
+     },
+     "EURUSD_lag1_stats": {
+      "n": 30,
+      "wr_pct": 46.7,
+      "pf": 2.08,
+      "total_r": 16.37,
+      "train_r": 12.55,
+      "val_r": 1.82,
+      "test_r": 2.01
+     },
+     "GBPUSD_lag1_stats": {
+      "n": 21,
+      "wr_pct": 52.4,
+      "pf": 3.06,
+      "total_r": 14.86,
+      "train_r": 7.6,
+      "val_r": 3.63,
+      "test_r": 3.64
+     }
+    }
+   ],
+   "active_rules_count": 16,
+   "active_ids": [
+    "CHART_RSI2_5m_22_24",
+    "CHART_EMA_PB_5m_22_24",
+    "CHART_EMA_PB_5m_00_02",
+    "CHART_RSI2_15m_08_10",
+    "CHART_RSI2_15m_09_11",
+    "CHART_RSI2_15m_22_24",
+    "CHART_OF_VWAP_5M_18_20",
+    "CHART_OF_VA_FADE_15M_18_20",
+    "CHART_OF_VA_FADE_15M_08_10",
+    "CHART_OF_EMA_PB_5M_22_24",
+    "CHART_OF_FP_IMB_15M_00_24",
+    "CHART_OF_FP_IMB_15M_09_11",
+    "CHART_OF_FP_IMB_15M_FX",
+    "ATM_NAS100_all",
+    "ATM_SPX500_am",
+    "ATM_XAUUSD_am"
+   ],
+   "gate_pairs": 53,
+   "tests": "37 passed: tests/test_chart_rules.py, test_orderflow.py, test_footprint.py, test_footprint_free.py; py_compile passed for footprint, orderflow, chart_rules, fetch_footprint, footprint_scan, parse_tickstream_csv",
+   "not_verified": [
+    "TICKSTREAM_API_KEY is not set in repo secrets, so free tickstream live/REST and NQ/ES/YM/GC/6E/6B/6J REST ticks were not tested live; only the free 2-month NQ preview CSV was parsed.",
+    "DATABENTO_API_KEY is not set; Databento path was not run live.",
+    "Dukascopy rule replay on 31 days has small samples; Dukascopy is a CFD/spot proxy, not CME futures.",
+    "Free feeds are delayed: Dukascopy finished hours, tickstream free 15-minute delay. Rules use fp_lag=1 (previous 15m bar) so tickstream free can fire every 15m bar; Dukascopy fallback can fire only when the prior bar footprint is published (some hourly-boundary bars).",
+    "NQ preview is Feb-Mar 2025 only; no live forward test yet. No profit is guaranteed."
+   ],
+   "live_run": "dispatched after code commit 91a009f; check latest Live bot run"
   }
  }
 }
