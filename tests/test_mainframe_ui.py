@@ -56,7 +56,8 @@ def test_health(client):
 def test_requires_login(client):
     assert client.get("/mf/api/state").status_code == 401
     for path in ("/mf/api/models", "/mf/api/brain", "/mf/api/market", "/mf/api/backtest",
-                 "/mf/api/freebuff", "/mf/api/risk", "/mf/api/nova", "/mf/api/nova/roster"):
+                 "/mf/api/freebuff", "/mf/api/risk", "/mf/api/nova", "/mf/api/nova/roster",
+                 "/mf/api/journal", "/mf/api/chart", "/mf/api/backtest-lab", "/mf/api/news"):
         assert client.get(path).status_code == 401
     assert client.post("/mf/api/nova/ask", json={"message": "hi"}).status_code == 401
     assert client.post("/mf/api/login", json={"password": "nope"}).status_code == 401
@@ -133,13 +134,18 @@ def test_logout(client):
 
 def test_route_pages_and_learning_payloads(client):
     html = client.get("/mf").get_data(as_text=True)
-    for page in ("nova", "overview", "markets", "strategies", "models", "brain", "risk", "agents", "freebuff", "chat"):
+    for page in ("nova", "overview", "markets", "strategies", "models", "brain", "risk", "agents", "freebuff", "chat",
+                 "account", "charts", "backtest", "news"):
         r = client.get("/mf/" + page)
         assert r.status_code == 200, page
     assert client.get("/mf/desk").status_code == 200
     assert client.get("/mf/not-a-page").status_code == 404
     for needle in ('id="popout"', 'id="neural-canvas"', 'id="refinement-body"', 'id="validation-body"',
-                   'href="/mf/brain"', 'href="/mf/models"', 'data-pop="agent"'):
+                   'href="/mf/brain"', 'href="/mf/models"', 'data-pop="agent"',
+                   'id="account"', 'id="charts"', 'id="backtest"', 'id="news"',
+                   'href="/mf/account"', 'href="/mf/charts"', 'href="/mf/backtest"', 'href="/mf/news"',
+                   'Trading Calendar', 'Auto Journal', 'Chart Lab', 'Eval Pass Odds', 'Economic Calendar',
+                   '/mf/api/journal', '/mf/api/chart', '/mf/api/backtest-lab', '/mf/api/news'):
         assert needle in html, needle
     login(client)
     brain = client.get("/mf/api/brain").get_json()
@@ -161,3 +167,77 @@ def test_register_handlers_on_real_telegram_app():
                for handlers in groups.values() for h in handlers)
     assert any(isinstance(h, CallbackQueryHandler) and getattr(h.pattern, "pattern", None) == r"^mf:web$"
                for h in groups.get(-1, []))
+
+
+def test_journal_calendar_and_trade_chart(client, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from bot import mainframe, tradingview
+    from bot.brain import Brain
+
+    store = SimpleNamespace(_db_path=str(tmp_path / "bot.db"))
+    brain = Brain(tmp_path / "brain.db")
+    tid = brain.record_trade(
+        user_id=42, opened_at=1699999000.0, closed_at=1700000000.0, symbol="XAUUSD",
+        broker="tradelocker", is_paper=True, mode="rsi2_15m_pullback", tf=900, side=1,
+        qty=0.1, entry=2000.0, exit=2010.0, gross=100.0, fees=2.0, net=98.0,
+        risk_money=50.0, exit_reason="take_profit", quality=80.0, risk_mult=1.0,
+        allout=False, executed=False, setup_label="", stop_price=1995.0,
+        context={"narrative": {"why": "test setup", "text": "Trade: XAUUSD LONG · entry 2000 · stop 1995 · target 2010."}},
+    )
+    if not tid:
+        tid = int(brain.trades(42)[0]["id"])
+    monkeypatch.setattr(mainframe, "_ctx", {"store": store})
+    monkeypatch.setattr(mainframe, "_uid", lambda: 42)
+    bars = []
+    for i in range(60):
+        o = 100.0 + i * 0.1
+        bars.append({"t": 1_700_000_000_000 + i * 900_000, "o": o, "h": o + 0.4,
+                     "l": o - 0.3, "c": o + 0.1, "v": 100.0 + i})
+    monkeypatch.setattr(tradingview, "history_bars", lambda name, interval, limit=300: bars[:limit])
+    login(client)
+    j = client.get("/mf/api/journal").get_json()
+    assert j["available"] is True
+    assert j["summary"]["trades"] == 1 and j["summary"]["net"] == 98.0
+    assert j["calendar"][0]["date"] == "2023-11-14"
+    assert j["journal"][0]["trades"][0]["id"] == tid
+    assert j["trades"][0]["setup"] == "rsi2_15m_pullback"
+    chart = client.get("/mf/api/chart?symbol=XAUUSD&tf=15").get_json()
+    assert chart["ok"] is True and len(chart["bars"]) == 60
+    assert len(chart["indicators"]["ema20"]) == 60
+    assert chart["indicators"]["poc"] is not None and chart["last"]["rsi"] is not None
+    tchart = client.get(f"/mf/api/chart?trade={tid}").get_json()
+    assert tchart["ok"] is True and tchart["tf"] == "15"
+    lv = tchart["levels"]
+    assert lv["trade_id"] == tid and lv["entry"] == 2000.0 and lv["exit"] == 2010.0
+    assert lv["stop"] == 1995.0 and lv["target"] == 2010.0
+
+
+def test_backtest_lab_eval_odds_and_curve(client):
+    login(client)
+    r = client.get("/mf/api/backtest-lab?modes=asia_range_sweep&trials=200&risk_pct=0.5").get_json()
+    assert r["available"] is True
+    assert r["params"]["trials"] == 200 and r["params"]["pool_size"] > 0
+    assert 0 <= r["eval"]["pass"] <= 100 and 0 <= r["eval"]["fail"] <= 100
+    assert len(r["equity_curve"]) > 10
+    assert any(m["mode"] == "asia_range_sweep" for m in r["modes"])
+
+
+def test_news_payload_and_econ_parser(client, monkeypatch):
+    from bot import mainframe
+
+    monkeypatch.setattr(mainframe, "economic_calendar", lambda: {
+        "items": [{"title": "CPI", "country": "USD", "impact": "High",
+                   "date": "2027-01-01 13:30", "day": "2027-01-01", "ts": 1,
+                   "actual": "", "forecast": "2.5%", "previous": "2.6%"}],
+        "ts": 1_700_000_000.0, "warming": False, "error": "",
+    })
+    login(client)
+    r = client.get("/mf/api/news").get_json()
+    assert "headlines" in r and "top_stories" in r
+    assert r["calendar"][0]["title"] == "CPI"
+    parsed = mainframe._parse_econ_calendar([{
+        "title": "CPI", "country": "USD", "date": "2027-01-01T08:30:00-05:00",
+        "impact": "High", "forecast": "2.5%", "previous": "2.6%",
+    }])
+    assert parsed[0]["day"] == "2027-01-01" and parsed[0]["date"] == "2027-01-01 13:30"

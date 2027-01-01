@@ -1255,6 +1255,33 @@ def broker_fetch(bot: Any, uid: Any) -> Callable[[str, str, int], list[dict[str,
     return fetch
 
 
+def scanner_allows(sc: Any, rule: dict[str, Any], market: str, tf: int) -> bool:
+    """True only when this rule matches the running AllOut selections.
+
+    Markets, timeframes and (when the user picked setups) the picked setup
+    names are honored. Lightweight test scanners without these fields allow
+    every rule, as before.
+    """
+    markets = getattr(sc, "markets", None)
+    if isinstance(markets, dict) and markets and market not in markets:
+        return False
+    tfs = set()
+    for raw in getattr(sc, "tfs", None) or []:
+        try:
+            tfs.add(int(raw))
+        except (TypeError, ValueError):
+            pass
+    if tfs and int(tf) not in tfs:
+        return False
+    if getattr(sc, "_picks", False):
+        picks = {str(m).strip().lower() for m in (getattr(sc, "modes", ()) or ()) if str(m).strip()}
+        if picks:
+            names = {str(rule.get("setup") or "").lower(), str(rule.get("id") or "").lower()}
+            if not (picks & names):
+                return False
+    return True
+
+
 def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, Any]]] | None = None,
          now: float | None = None, pairs: tuple[tuple[str, str, int], ...] | None = None) -> list[str]:
     """Scan the active rules near each bar close and queue new signals once per bar."""
@@ -1357,6 +1384,8 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
             continue
         if rule["kind"] == "atm":
             market = rule["market"]
+            if not scanner_allows(sc, rule, market, int(rule["tf"])):
+                continue
             if wanted is not None and (market, rule["setup"], 60) not in wanted:
                 continue
             if not _atm_due(rule, now) or market in blocked or market in taken_now:
@@ -1388,6 +1417,8 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
         fp_rule = str(rule.get("kind") or "").startswith("of_fp_")
         fp_lag = int(rule.get("fp_lag", 0) or 0) if fp_rule else 0
         for market in (rule.get("markets") or MARKETS):
+            if not scanner_allows(sc, rule, market, tfs):
+                continue
             if wanted is not None and (market, rule["setup"], tfs) not in wanted:
                 continue
             if market in blocked or market in taken_now:

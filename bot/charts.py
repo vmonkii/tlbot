@@ -47,10 +47,20 @@ def _clamp_bar(seconds) -> int:
 def _bar() -> int:
     """Bar size (seconds) of the setup the user is running, never a fixed 15m.
 
-    The active strategy preset sets `strategy.timeframe_seconds` (1m/5m/15m).
-    Chart signals, screenshots and chart-setup trades use that same bar size
-    so a 5m setup is seen, traded and pictured on 5m bars.
+    AllOut uses its active timeframe list; the single-strategy engine uses
+    `strategy.timeframe_seconds`. Chart screenshots and setup trades use the
+    same active bar size so a 5m setup is seen, traded and pictured on 5m bars.
     """
+    sc = _scanner()
+    if sc is not None and getattr(sc, "running", False):
+        tfs = []
+        for raw in getattr(sc, "tfs", []) or []:
+            try:
+                tfs.append(_clamp_bar(raw))
+            except Exception:  # noqa: BLE001
+                pass
+        if tfs:
+            return min(tfs)
     bot, uid = _state["bot"], _uid()
     if bot is not None and uid is not None:
         try:
@@ -80,16 +90,66 @@ def _scanner():
         return None
 
 
-def active_watchlist() -> list[str]:
-    """CHART_WATCHLIST plus every AllOut market, one name per TradingView symbol."""
-    names, seen = [], set()
+def active_scope() -> dict:
+    """The setups, markets and timeframes that are active right now.
+
+    AllOut selections (picked setups, markets, timeframes) win. Otherwise the
+    single-strategy engine's real symbol, setup and timeframe are used. When
+    no engine runs there is no active setup plan.
+    """
     sc = _scanner()
-    for n in watchlist() + (list(sc.markets) if sc else []):
-        key = tradingview.tv_symbol(n) or n.upper()
-        if key and key not in seen:
-            seen.add(key)
-            names.append(n)
-    return names
+    if sc is not None and getattr(sc, "running", False):
+        markets = [str(x) for x in (getattr(sc, "markets", {}) or {})]
+        tfs = []
+        for raw in getattr(sc, "tfs", []) or []:
+            try:
+                tfs.append(_clamp_bar(raw))
+            except Exception:  # noqa: BLE001
+                pass
+        tfs = sorted(set(tfs))
+        picks = [str(x) for x in (getattr(sc, "modes", ()) or ())] if getattr(sc, "_picks", False) else []
+        setups = picks or []
+        if not setups:
+            try:
+                from bot import chart_rules
+                setups = [str(r.get("setup") or "") for r in chart_rules.RULES if r.get("setup")]
+            except Exception:  # noqa: BLE001
+                setups = []
+        return {"active": True, "engine": "allout", "markets": markets, "setups": setups,
+                "picked_setups": picks, "timeframes": tfs or [_bar()]}
+    bot, uid = _state["bot"], _uid()
+    if bot is not None and uid is not None:
+        try:
+            snap = bot._manager.status(uid)
+            if snap and getattr(snap, "running", False):
+                config = bot._store.get_user_config(uid)
+                strategy = getattr(config, "strategy", None)
+                sim = _scanner()
+                if sim is None:
+                    sym = str(getattr(snap, "symbol", "") or getattr(strategy, "symbol", "") or "")
+                    tf = _clamp_bar(getattr(strategy, "timeframe_seconds", 0))
+                    mode = str(getattr(strategy, "strategy_mode", "") or "")
+                    return {"active": True, "engine": "strategy", "markets": [sym] if sym else [],
+                            "setups": [mode] if mode else [], "picked_setups": [mode] if mode else [],
+                            "timeframes": [tf]}
+        except Exception:  # noqa: BLE001
+            pass
+    return {"active": False, "engine": "none", "markets": [], "setups": [],
+            "picked_setups": [], "timeframes": []}
+
+
+def active_watchlist() -> list[str]:
+    """Only markets of the running plan; idle fallback is CHART_WATCHLIST."""
+    scope = active_scope()
+    if scope["active"] and scope["markets"]:
+        names, seen = [], set()
+        for name in scope["markets"]:
+            key = tradingview.tv_symbol(name) or str(name).upper()
+            if key and key not in seen:
+                seen.add(key)
+                names.append(name)
+        return names
+    return watchlist()
 
 
 def _broker_market_closed(name: str) -> bool:
@@ -272,8 +332,82 @@ def cleanest(limit: int = 3, uid: int | None = None) -> list[tuple[str, bytes]]:
     return [(_tv_caption(n, s, [], fallback=fb, bar=bar), png) for _, n, s, png, fb in found[:limit]]
 
 
+def _tf_name(tf: int) -> str:
+    t = int(tf or 0)
+    if t >= 86400 and t % 86400 == 0:
+        return f"{t // 86400}d"
+    if t >= 3600 and t % 3600 == 0:
+        return f"{t // 3600}h"
+    return f"{max(1, t // 60)}m"
+
+
+def _scope_text(scope: dict) -> str:
+    lines = [f"Active engine: {scope.get('engine', 'none')}"]
+    lines.append("Setups: " + (", ".join(scope.get("setups") or []) or "none"))
+    lines.append("Markets: " + (", ".join(scope.get("markets") or []) or "none"))
+    tfs = [_tf_name(x) for x in (scope.get("timeframes") or [])]
+    lines.append("Timeframes: " + (", ".join(tfs) or "none"))
+    return "\n".join(lines)
+
+
+def active_charts(limit: int = 4) -> list[tuple[str, bytes]]:
+    """Chart pictures only for the active plan: active markets, setups and timeframes.
+
+    No TradingView scanner signal or generic setup is used. The picture shows
+    the active market on the active timeframe and the caption lists the active
+    setup selection and engine.
+    """
+    scope = active_scope()
+    if not scope.get("active") or not scope.get("markets"):
+        return []
+    markets = list(scope["markets"])
+    tfs = list(scope.get("timeframes") or [_bar()])
+    setups = list(scope.get("setups") or ["active setup"])
+    setup_short = ", ".join(setups[:4]) + (f" +{len(setups) - 4} more" if len(setups) > 4 else "")
+    setup_full = ", ".join(setups)
+    engine = str(scope.get("engine") or "active")
+    uid = _uid()
+    out: list[tuple[str, bytes]] = []
+    for idx, tf in enumerate(tfs[:max(1, int(limit))]):
+        name = markets[idx % len(markets)]
+        title = f"Active {engine}: {setup_short}"
+        signal = {"setup": title[:80], "tf": _tf_name(tf)}
+        try:
+            png = tradingview.chart_image(name, positions=_collect_positions(uid),
+                                          interval=_interval(tf), signal=signal, meta={},
+                                          allow_browser=False)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Active chart failed for %s %s (%s)", name, _tf_name(tf), type(exc).__name__)
+            continue
+        lines = [f"📊 Active plan · {name.upper()} · {_tf_name(tf)}",
+                 f"Engine: {engine}", f"Setups: {setup_full}",
+                 f"Markets: {', '.join(markets)}",
+                 "Timeframes: " + ", ".join(_tf_name(x) for x in tfs),
+                 "Picture only. This chart follows the active plan. No generic setup."]
+        out.append(("\n".join(lines)[:1000], png))
+    return out
+
+
+def _manual_caption(name: str, bar: int, rows: list[dict], meta: dict,
+                    scope: dict) -> str:
+    when = datetime.now(timezone.utc).strftime("%a %H:%M UTC")
+    lines = []
+    if scope.get("active"):
+        lines.append(f"📊 Active plan · {name.upper()} · {_tf_name(bar)} · {when}")
+        lines.extend(_scope_text(scope).splitlines())
+        lines.append("Picture only. This chart follows the active plan. No generic setup.")
+    else:
+        lines.append(f"📺 Manual chart · {name.upper()} · {_tf_name(bar)} · {when}")
+        lines.append("Manual chart only. No setup claim and no generic scan.")
+    if meta.get("fallback"):
+        lines.append("⚠️ TradingView screenshot was blank. This picture is tlbot's own chart from real bars.")
+    lines.append(_positions_text(rows))
+    lines.append("📈 Live chart: " + tradingview.chart_url(name, _interval(bar)))
+    return "\n".join(lines)[:1000]
+
+
 def fresh_alerts() -> list[tuple[str, bytes, dict | None]]:
-    """One alert per new setup on the setup's own bar. Returns (caption, png, markup)."""
+    """Legacy idle scanner helper. Not started automatically while a plan runs."""
     found = []
     uid = _uid()
     bar = _bar()
@@ -374,19 +508,12 @@ def _lowtf_loop() -> None:
 
 
 def _loop() -> None:
-    while True:
-        time.sleep(300)
-        token, chat = os.getenv("TELEGRAM_BOT_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", "").split(",")[0].strip()
-        if not ((_state["on"] or engine_running()) and token and chat):
-            continue
-        try:
-            for text, png, markup in fresh_alerts():
-                requests.post(f"https://api.telegram.org/bot{token}/sendPhoto",
-                              data={"chat_id": chat, "caption": text,
-                                    **({"reply_markup": json.dumps(markup)} if markup else {})},
-                              files={"photo": ("setup.png", png, "image/png")}, timeout=30).raise_for_status()
-        except Exception as exc:  # noqa: BLE001 - never log the URL, it holds the token
-            log.warning("chart alert failed (%s)", type(exc).__name__)
+    """Generic TradingView chart alerts are disabled.
+
+    Chat setup charts now come only from active-plan /setups charts, active
+    rule trade photos and single-strategy entry photos.
+    """
+    return
 
 
 def register(app, bot) -> None:
@@ -433,32 +560,44 @@ def register(app, bot) -> None:
     async def chart(update, context):
         name = (context.args[0] if context.args else "").upper()
         uid = update.effective_user.id
+        scope = await asyncio.to_thread(active_scope)
+        if not name and scope.get("active") and scope.get("markets"):
+            name = str(scope["markets"][0]).upper()
         use_saved = not name and bool(tradingview.auth_status().get("chart_url"))
-        target = name or watchlist()[0]
-        bar = _bar()
+        target = name or (scope["markets"][0] if scope.get("active") and scope.get("markets")
+                          else watchlist()[0])
+        bars = scope.get("timeframes") or []
+        bar = int(bars[0]) if scope.get("active") and bars else _bar()
         await update.message.reply_text("📈 Loading TradingView chart...")
-        s = await _current_signal(target, bar)
         rows = await asyncio.to_thread(_collect_positions, uid)
         meta: dict = {}
         try:
+            # No generic scanner setup: only a raw chart or the active plan.
             png = await asyncio.to_thread(tradingview.chart_image, target, positions=rows,
                                           interval=_interval(bar), use_saved_url=use_saved,
-                                          signal=s, meta=meta)
+                                          signal=None, meta=meta, allow_browser=False)
         except Exception as exc:  # noqa: BLE001
             await update.message.reply_text(
-                _tv_caption(target, s, rows, f"❌ TradingView screenshot failed: {exc}", bar=bar)[:3500])
+                _manual_caption(target, bar, rows, meta, scope)[:3500] + f"\n❌ Chart failed: {type(exc).__name__}")
             return
-        markup = _chart_buttons(target, s, bar=bar)
         await update.message.reply_photo(
             io.BytesIO(png),
-            caption=_tv_caption(target, s, rows, fallback=bool(meta.get("fallback")), bar=bar),
-            reply_markup=InlineKeyboardMarkup.de_json(markup, context.bot) if markup else None)
+            caption=_manual_caption(target, bar, rows, meta, scope),
+            reply_markup=None)
 
     async def setups(update, context):
-        await update.message.reply_text("🔎 Scanning TradingView...")
-        results = await asyncio.to_thread(cleanest, 3, update.effective_user.id)
+        scope = await asyncio.to_thread(active_scope)
+        if not scope.get("active"):
+            await update.message.reply_text(
+                "No active setup plan right now. Start AllOut or the strategy engine first. "
+                "Setup charts now follow active selections only, never a generic scan. "
+                "Use /chart SYMBOL for one manual chart.")
+            return
+        await update.message.reply_text(
+            "📊 Active setup charts only\n" + _scope_text(scope))
+        results = await asyncio.to_thread(active_charts, 4)
         if not results:
-            await update.message.reply_text("No clean setups found right now.")
+            await update.message.reply_text("No active chart could be loaded right now. Try again in a minute.")
         for text, png in results:
             await update.message.reply_photo(io.BytesIO(png), caption=text)
 
@@ -470,7 +609,8 @@ def register(app, bot) -> None:
         if arg in ("on", "off"):
             _state["on"] = arg == "on"
         await update.message.reply_text(
-            f"Chart alerts {'ON' if _state['on'] else 'OFF'} for {', '.join(active_watchlist())}. /alerts on|off")
+            "Generic chart alerts are off. Chat setup charts now come only from active-plan /setups "
+            "charts and real entries on the active setups and timeframes.")
 
     async def minscore(update, context):
         if not file_push.is_authorized(update):
@@ -486,5 +626,5 @@ def register(app, bot) -> None:
 
     for command, fn in (("chart", chart), ("setups", setups), ("alerts", alerts), ("minscore", minscore)):
         app.add_handler(CommandHandler(command, fn))
-    threading.Thread(target=_loop, name="chart-alerts", daemon=True).start()
+    # No generic chart-alert loop: setup photos follow active rules and real entries.
     threading.Thread(target=_lowtf_loop, name="lowtf-scan", daemon=True).start()

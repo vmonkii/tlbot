@@ -3603,6 +3603,32 @@ class AllOutScanner:
             return f'{name} is not on the AllOut market list (/allout symbols).'
         if time.time() < self._closed_until.get(symbol, 0.0):
             return f'{symbol}: market is closed. No order sent.'
+        active_tfs = set()
+        for raw in getattr(self, 'tfs', None) or []:
+            try:
+                active_tfs.add(int(raw))
+            except (TypeError, ValueError):
+                pass
+        raw_tf = 0
+        try:
+            raw_tf = int(tf or 0)
+        except (TypeError, ValueError):
+            raw_tf = 0
+        if raw_tf <= 0:
+            default_tf = self._normalize_chart_tf(0)
+            tf_norm = (default_tf if (not active_tfs or default_tf in active_tfs)
+                       else min(active_tfs))
+        else:
+            tf_norm = self._normalize_chart_tf(raw_tf)
+        if active_tfs and tf_norm not in active_tfs:
+            shown = ', '.join(f'{x}s' for x in sorted(active_tfs))
+            return f'{symbol}: {tf_norm}s timeframe is not active ({shown}).'
+        if getattr(self, '_picks', False) and getattr(self, 'modes', ()):
+            low = str(label or '').lower()
+            if not any(str(m).lower() in low for m in self.modes):
+                active_txt = ', '.join(str(m) for m in self.modes)
+                return (f'{label or name}: setup is not in the active setup selection '
+                        f'({active_txt}).')
         if not (math.isfinite(risk) and risk > 0):
             return 'The setup has no usable stop distance.'
         if symbol in self.positions:
@@ -3610,7 +3636,7 @@ class AllOutScanner:
         if len(self.positions) >= self.max_open:
             return f'All {self.max_open} AllOut slot(s) are in use.'
         self.chart_queue.append((symbol, 1 if side > 0 else -1, float(risk), float(rr), label or name,
-                                 time.time(), self._normalize_chart_tf(tf),
+                                 time.time(), tf_norm,
                                  None if ref_price is None else float(ref_price),
                                  None if stop_level is None else float(stop_level),
                                  zone_bounds,

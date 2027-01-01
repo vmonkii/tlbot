@@ -548,3 +548,53 @@ def test_broker_fetch_binds_scanner_and_symbol_for_replay():
     fetch = CR.broker_fetch(_Bot(sc), 1)
     assert fetch("NAS100", "5", 400) == bars
     assert sc._client.calls == [("US100", "5", 400)]
+
+
+def test_poll_only_runs_rules_matching_active_allout_selections(monkeypatch):
+    monkeypatch.delenv("CHART_RULES_ONLY", raising=False)
+    monkeypatch.setattr(CR, "evaluate_chart", _fake_eval({"CHART_RSI2_5m_22_24", "CHART_EMA_PB_5m_22_24"}))
+    end = datetime(2026, 12, 29, 21, 55, tzinfo=NY)
+    bars = _chart_bars(end)
+    now = end.timestamp() + 300 + 1.0
+
+    class Picked(_Sc):
+        def __init__(self):
+            super().__init__()
+            self.markets = {"NAS100": "indices"}
+            self.tfs = [300]
+            self._picks = True
+            self.modes = ("ema_pb_5m_22_24",)
+
+    sc = Picked()
+    queued = CR.poll(_Bot(sc), 1, fetch=lambda m, i, l: bars, now=now)
+    assert len(queued) == 1 and "ema_pb_5m_22_24" in queued[0]
+    assert sc.calls and all(c["market"] == "NAS100" and c["tf"] == 300
+                           and "ema_pb_5m_22_24" in c["label"] for c in sc.calls)
+
+
+def test_poll_honors_active_timeframes_and_markets(monkeypatch):
+    monkeypatch.delenv("CHART_RULES_ONLY", raising=False)
+    monkeypatch.setattr(CR, "evaluate_chart", _fake_eval({"CHART_RSI2_5m_22_24", "CHART_EMA_PB_5m_22_24"}))
+    end = datetime(2026, 12, 29, 21, 55, tzinfo=NY)
+    bars = _chart_bars(end)
+    now = end.timestamp() + 300 + 1.0
+
+    class OtherTf(_Sc):
+        def __init__(self):
+            super().__init__()
+            self.markets = {"NAS100": "indices"}
+            self.tfs = [900]
+
+    sc = OtherTf()
+    assert CR.poll(_Bot(sc), 1, fetch=lambda m, i, l: bars, now=now) == []
+    assert sc.calls == []
+
+    class OtherMarket(_Sc):
+        def __init__(self):
+            super().__init__()
+            self.markets = {"XAUUSD": "metals"}
+            self.tfs = [300]
+
+    sc2 = OtherMarket()
+    queued = CR.poll(_Bot(sc2), 1, fetch=lambda m, i, l: bars, now=now)
+    assert queued and all(c["market"] == "XAUUSD" for c in sc2.calls)

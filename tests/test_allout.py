@@ -1066,3 +1066,49 @@ def test_adopted_position_gets_r_trail_when_config_uses_atr(tmp_path):
     assert trade.activate == pytest.approx(0.05 * risk, rel=1e-6)
     assert trade.lock == pytest.approx(0.05 * risk, rel=1e-6)
     assert trade.sent_stop == 0.0
+
+
+def test_chart_entry_refuses_unselected_setup_or_timeframe(tmp_path):
+    sc = _real_allout_scanner(tmp_path)
+    sc.running = True
+    sc.tfs = [300]
+    sc._picks = True
+    sc.modes = ("ema_pb_5m_22_24",)
+    sc.chart_queue.clear()
+    sym = next(iter(sc.markets))
+    wrong_setup = sc.request_chart_entry(sym, 1, 0.001, 2.0,
+                                         label="chart X rsi2_5m_22_24 5m", tf=300)
+    assert "not in the active setup selection" in wrong_setup
+    wrong_tf = sc.request_chart_entry(sym, 1, 0.001, 2.0,
+                                      label="chart X ema_pb_5m_22_24 5m", tf=900)
+    assert "timeframe is not active" in wrong_tf
+    assert len(sc.chart_queue) == 0
+    ok = sc.request_chart_entry(sym, 1, 0.001, 2.0,
+                                label="chart X ema_pb_5m_22_24 5m", tf=300)
+    assert ok == "" and len(sc.chart_queue) == 1
+    assert sc.chart_queue[0][6] == 300
+
+
+def test_single_strategy_entry_photo_uses_active_setup_and_timeframe(monkeypatch):
+    from types import SimpleNamespace
+
+    from bot import engine, setup_cards
+
+    calls = []
+    monkeypatch.setattr(setup_cards, "spawn_setup_photo", lambda **kw: calls.append(kw) or True)
+    strategy = SimpleNamespace(symbol="EURUSD", timeframe_seconds=900,
+                               strategy_mode="rsi2_15m_pullback")
+    eng = SimpleNamespace(
+        _config=SimpleNamespace(strategy=strategy),
+        _state=SimpleNamespace(entry_price=1.085, _last_price=1.085),
+        _last_price=1.085, _model_tp=1.092, _user_id=7,
+        _account_type=lambda: "sim",
+    )
+    engine.UserTradingEngine._send_entry_photo(
+        eng, SimpleNamespace(note="fresh setup"), side=1, stop_price=1.08, quantity=0.3)
+    assert len(calls) == 1
+    got = calls[0]
+    assert got["symbol"] == "EURUSD" and got["setup_mode"] == "rsi2_15m_pullback"
+    assert got["tf"] == 900 and got["caught"] is True and got["side"] == 1
+    assert got["entry"] == 1.085 and got["stop"] == 1.08 and got["target"] == 1.092
+    assert got["qty"] == 0.3 and got["account_mode"] == "PAPER" and got["chat_id"] == 7

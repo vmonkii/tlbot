@@ -1658,6 +1658,39 @@ class UserTradingEngine:
         except Exception:  # noqa: BLE001
             return 1.0
 
+    def _send_entry_photo(self, signal: StrategySignal, *, side: int,
+                          stop_price: float | None, quantity: float) -> None:
+        """Send a chart photo for the real single-strategy entry.
+
+        The photo shows only the strategy that actually entered, its configured
+        timeframe and its filled entry/stop/target. Seen-only signals and
+        generic scans send no photo.
+        """
+        try:
+            from bot.setup_cards import spawn_setup_photo
+            strategy = self._config.strategy
+            entry = float(self._state.entry_price or self._last_price or 0.0)
+            if entry <= 0:
+                return
+            acct = str(self._account_type() or "sim").lower()
+            badge = "PAPER" if acct == "sim" else ("DEMO" if acct == "demo" else acct.upper())
+            target = None
+            try:
+                if self._model_tp is not None and float(self._model_tp) > 0:
+                    target = float(self._model_tp)
+            except (TypeError, ValueError):
+                target = None
+            spawn_setup_photo(
+                chat_id=self._user_id, symbol=str(strategy.symbol), side=int(side),
+                tf=int(getattr(strategy, "timeframe_seconds", 0) or 0),
+                setup_mode=str(getattr(strategy, "strategy_mode", "") or "setup"),
+                entry=entry, stop=stop_price, target=target, qty=quantity,
+                label=str(getattr(signal, "note", "") or "")[:80], caught=True,
+                account_mode=badge,
+            )
+        except Exception:  # noqa: BLE001 - a photo must never stop the entry
+            pass
+
     def _brain_note_entry(self, signal: StrategySignal, *, side: int, sl_price: float | None, quantity: float) -> None:
         # The open-trade context is kept even without a brain so the exact-once
         # close hook can still update the loss-streak counter.
@@ -2062,6 +2095,8 @@ class UserTradingEngine:
         self._state.last_exit_reason = ""
         self._state.last_error = ""
         self._brain_note_entry(signal, side=desired_side, sl_price=sl_price_for_order, quantity=filled_qty)
+        self._send_entry_photo(signal, side=desired_side, stop_price=sl_price_for_order,
+                               quantity=filled_qty)
 
     async def _adopt_broker_position(self, client: BrokerClient) -> bool:
         """Take over a position that is already open on the active account.

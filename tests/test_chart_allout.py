@@ -441,3 +441,51 @@ def test_fresh_alerts_never_auto_trade(monkeypatch):
         assert called == []
     finally:
         charts._state["bot"] = None
+
+
+def test_active_scope_and_charts_use_only_running_allout_selections(monkeypatch):
+    from types import SimpleNamespace
+
+    from bot import charts
+
+    class Sc:
+        running = True
+        markets = {"XAUUSD": "metals", "NAS100": "indices"}
+        tfs = [300, 900]
+        _picks = True
+        modes = ("ema_pb_5m_22_24",)
+        positions = {}
+
+    sc = Sc()
+
+    class Mgr:
+        def allout_scanner(self, uid):
+            return sc
+
+        def status(self, uid):
+            return SimpleNamespace(running=True, allout=True, position="flat")
+
+    bot = SimpleNamespace(_manager=Mgr(), _store=SimpleNamespace(get_user_config=lambda uid: None))
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "123")
+    old = charts._state.get("bot")
+    charts._state["bot"] = bot
+    called = []
+    monkeypatch.setattr(charts.tradingview, "chart_image",
+                        lambda name, **kw: called.append((name, kw)) or b"png")
+    try:
+        scope = charts.active_scope()
+        assert scope["active"] is True and scope["engine"] == "allout"
+        assert scope["markets"] == ["XAUUSD", "NAS100"]
+        assert list(scope["setups"]) == ["ema_pb_5m_22_24"]
+        assert scope["timeframes"] == [300, 900]
+        assert charts.active_watchlist() == ["XAUUSD", "NAS100"]
+        assert charts._bar() == 300
+        out = charts.active_charts(2)
+        assert len(out) == 2
+        assert [c[0] for c in called] == ["XAUUSD", "NAS100"]
+        assert called[0][1]["interval"] == "5" and called[1][1]["interval"] == "15"
+        assert called[0][1]["signal"]["setup"].startswith("Active allout")
+        assert "ema_pb_5m_22_24" in out[0][0] and "5m" in out[0][0] and "15m" in out[1][0]
+        assert "No generic setup" in out[0][0]
+    finally:
+        charts._state["bot"] = old

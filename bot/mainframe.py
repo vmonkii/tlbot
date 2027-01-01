@@ -4,9 +4,10 @@ Runs inside main.py (shares store/manager). Every entry point is try/except-guar
 """
 from __future__ import annotations
 
-import atexit, hashlib, json, logging, os, re, secrets, shutil, subprocess, tempfile, threading, time, urllib.parse, urllib.request, uuid
+import atexit, hashlib, json, logging, math, os, random, re, secrets, shutil, subprocess, tempfile, threading, time, urllib.parse, urllib.request, uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -893,6 +894,646 @@ def account_curve_from_rows(rows: list[dict[str, Any]] | None, balance: Any = No
     return _curve_payload('account', 'Account equity', points, current_ts)
 
 
+# ---------- trading terminal: account, journal, calendar, charts, backtest, news ----------
+_TF_INTERVALS = {"1": "1", "5": "5", "15": "15", "30": "30", "60": "60", "240": "240", "D": "D",
+                 "1m": "1", "5m": "5", "15m": "15", "30m": "30", "1h": "60", "4h": "240", "1d": "D"}
+_TF_SECONDS = {"1": 60, "5": 300, "15": 900, "30": 1800, "60": 3600, "240": 14400, "D": 86400}
+_TF_LABELS = {"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h", "240": "4h", "D": "1D"}
+
+
+def _tf_label(seconds: Any) -> str:
+    try:
+        t = int(seconds or 0)
+    except (TypeError, ValueError):
+        return ""
+    if t <= 0:
+        return ""
+    if t % 86400 == 0:
+        return f"{t // 86400}d"
+    if t % 3600 == 0:
+        return f"{t // 3600}h"
+    if t % 60 == 0:
+        return f"{t // 60}m"
+    return f"{t}s"
+
+
+def _chart_interval(raw: Any) -> str:
+    key = str(raw or "").strip()
+    if key in _TF_INTERVALS:
+        return _TF_INTERVALS[key]
+    try:
+        sec = int(float(key))
+    except (TypeError, ValueError):
+        return ""
+    if sec in _TF_SECONDS:
+        return str(sec) if sec >= 60 else str(sec)
+    for interval, seconds in sorted(_TF_SECONDS.items(), key=lambda kv: abs(kv[1] - sec)):
+        if seconds <= sec * 1.5:
+            return interval
+    return "15"
+
+
+def _active_plan(uid: Any = None) -> dict[str, Any]:
+    """What is actively trading now: engine, markets, setups, timeframes and risk."""
+    uid = _uid() if uid is None else uid
+    out: dict[str, Any] = {"engine": "none", "active": False, "markets": [], "setups": [],
+                           "picked_setups": [], "timeframes": [], "timeframe_labels": [],
+                           "symbol": "", "risk": {}}
+    ucfg = _user_cfg(uid)
+    if ucfg is not None:
+        try:
+            s = ucfg.strategy
+            out["risk"] = {
+                "risk_mode": str(getattr(s, "risk_mode", "auto")),
+                "risk_value": _safe_float(getattr(s, "risk_value", 0.0)),
+                "min_risk_percent": _safe_float(getattr(s, "min_risk_percent", 0.0)),
+                "max_risk_percent": _safe_float(getattr(s, "max_risk_percent", 0.0)),
+                "daily_loss_limit": _safe_float(getattr(s, "max_daily_loss", 0.0)),
+                "daily_target": _safe_float(getattr(s, "daily_target_value", 0.0)),
+            }
+        except Exception:
+            out["risk"] = {}
+    manager = _ctx.get("manager")
+    if uid is None or manager is None:
+        return out
+    sc = None
+    try:
+        sc = manager.allout_scanner(int(uid))
+    except Exception:
+        sc = None
+    if sc is not None and getattr(sc, "running", False):
+        markets = list(getattr(sc, "markets", {}) or {})
+        tfs = sorted({int(t) for t in (getattr(sc, "tfs", []) or []) if _safe_float(t) > 0})
+        picks = list(getattr(sc, "modes", ()) or ()) if getattr(sc, "_picks", False) else []
+        setups = list(picks)
+        if not setups:
+            try:
+                from bot import chart_rules
+                setups = [str(r.get("setup") or "") for r in chart_rules.RULES if r.get("setup")]
+            except Exception:
+                setups = []
+        out.update({"engine": "allout", "active": True, "markets": markets, "setups": setups,
+                    "picked_setups": picks, "timeframes": tfs,
+                    "timeframe_labels": [_tf_label(t) for t in tfs],
+                    "legacy_modes": bool(getattr(sc, "legacy_modes", False))})
+        return out
+    try:
+        status = manager.status(int(uid))
+    except Exception:
+        status = None
+    if status is not None and getattr(status, "running", False) and ucfg is not None:
+        try:
+            s = ucfg.strategy
+            tf = int(getattr(s, "timeframe_seconds", 0) or 0)
+            sym = str(getattr(status, "symbol", "") or getattr(s, "symbol", "") or "")
+            out.update({"engine": "strategy", "active": True, "markets": [sym] if sym else [],
+                        "setups": [str(getattr(s, "strategy_mode", "") or "")],
+                        "picked_setups": [str(getattr(s, "strategy_mode", "") or "")],
+                        "timeframes": [tf] if tf > 0 else [],
+                        "timeframe_labels": [_tf_label(tf)] if tf > 0 else [], "symbol": sym})
+        except Exception:
+            pass
+    return out
+
+
+def _norm_trade(row: dict[str, Any]) -> dict[str, Any]:
+    ctx = row.get("context") if isinstance(row.get("context"), dict) else {}
+    side_raw = row.get("side")
+    side = int(_safe_float(side_raw, 0.0))
+    if not side:
+        side = -1 if str(side_raw or "").strip().lower() in ("sell", "short", "s") else 1
+    closed = _curve_ts(row.get("closed_at") or row.get("opened_at"))
+    opened = _curve_ts(row.get("opened_at") or closed) or closed
+    net = _safe_float(row.get("net"), 0.0)
+    gross = _safe_float(row.get("gross"), net)
+    fees = _safe_float(row.get("fees"), 0.0)
+    risk = _safe_float(row.get("risk_money"), 0.0)
+    rr = row.get("r")
+    r_val = _safe_float(rr, 0.0) if rr not in (None, "") else (net / risk if risk > 0 else 0.0)
+    stop = _safe_float(row.get("stop_price"), _safe_float(ctx.get("stop"), _safe_float(ctx.get("stop_price"), 0.0)))
+    target = _safe_float(ctx.get("target"), _safe_float(ctx.get("target_price"), 0.0))
+    label = str(row.get("setup_label") or "").strip()
+    mode = str(row.get("mode") or "").strip()
+    return {
+        "id": int(_safe_float(row.get("id"), 0)), "symbol": str(row.get("symbol") or "").upper(),
+        "side": side, "side_text": "LONG" if side > 0 else "SHORT", "mode": mode,
+        "setup": label or mode or "Setup", "setup_label": label, "tf": int(_safe_float(row.get("tf"), 0)),
+        "tf_text": _tf_label(row.get("tf")), "qty": _safe_float(row.get("qty"), 0.0),
+        "entry": _safe_float(row.get("entry"), 0.0), "exit": _safe_float(row.get("exit"), 0.0),
+        "stop": stop, "target": target, "gross": round(gross, 2), "fees": round(fees, 2),
+        "net": round(net, 2), "risk_money": round(risk, 2), "r": round(r_val, 3),
+        "r_mult": round(_safe_float(row.get("risk_mult"), 1.0), 2),
+        "exit_reason": str(row.get("exit_reason") or ""), "note": str(row.get("note") or ""),
+        "allout": bool(row.get("allout")), "executed": bool(row.get("executed")),
+        "is_paper": bool(row.get("is_paper")), "account": str(row.get("account") or ("sim" if row.get("is_paper") else "")),
+        "opened_ts": int(round(opened)) if opened else 0, "closed_ts": int(round(closed)) if closed else 0,
+        "opened_at": _curve_label(opened), "closed_at": _curve_label(closed),
+        "day": time.strftime("%Y-%m-%d", time.gmtime(closed)) if closed else "",
+    }
+
+
+def _brain_trades(uid: Any = None) -> list[dict[str, Any]]:
+    uid = _uid() if uid is None else uid
+    if uid is None or _ctx.get("store") is None:
+        return []
+    try:
+        from bot.brain import Brain
+        return Brain.for_store(_ctx["store"]).trades(int(uid)) or []
+    except Exception:
+        return []
+
+
+def journal_payload(uid: Any = None, month: str | None = None) -> dict[str, Any]:
+    """Account trade history, daily P&L calendar and auto-written journal entries."""
+    out: dict[str, Any] = {"available": False, "trades": [], "calendar": [], "journal": [],
+                           "months": [], "summary": {}, "summary_all": {}, "month": "", "note": ""}
+    rows = [_norm_trade(r) for r in _brain_trades(uid) if isinstance(r, dict)]
+    rows.sort(key=lambda r: (r["closed_ts"], r["id"]))
+    if not rows:
+        out["available"] = True
+        out["note"] = "No closed trades are stored yet. Journal entries appear here after trades close."
+        return out
+
+    def _summary(items: list[dict[str, Any]]) -> dict[str, Any]:
+        n = len(items)
+        wins = [x for x in items if x["net"] > 0]
+        losses = [x for x in items if x["net"] < 0]
+        gross_win = sum(x["net"] for x in wins)
+        gross_loss = -sum(x["net"] for x in losses)
+        net = sum(x["net"] for x in items)
+        best = max(items, key=lambda x: x["net"])
+        worst = min(items, key=lambda x: x["net"])
+        return {
+            "trades": n, "wins": len(wins), "losses": len(losses), "scratch": n - len(wins) - len(losses),
+            "win_rate": round(100.0 * len(wins) / n, 1) if n else 0.0,
+            "net": round(net, 2), "gross": round(sum(x["gross"] for x in items), 2),
+            "fees": round(sum(x["fees"] for x in items), 2),
+            "avg_win": round(gross_win / len(wins), 2) if wins else 0.0,
+            "avg_loss": round(-gross_loss / len(losses), 2) if losses else 0.0,
+            "profit_factor": round(gross_win / gross_loss, 2) if gross_loss > 0 else (9.99 if gross_win > 0 else 0.0),
+            "total_r": round(sum(x["r"] for x in items), 2),
+            "best_trade": {"symbol": best["symbol"], "net": best["net"]},
+            "worst_trade": {"symbol": worst["symbol"], "net": worst["net"]},
+        }
+
+    all_months = sorted({r["day"][:7] for r in rows if r["day"]})
+    mon = str(month or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}", mon):
+        mon = all_months[-1] if all_months else ""
+    items = [r for r in rows if r["day"].startswith(mon)] if mon else rows
+    out["available"] = True
+    out["month"] = mon
+    out["months"] = all_months
+    out["summary"] = _summary(items)
+    out["summary_all"] = _summary(rows)
+    out["trades"] = list(reversed(items))[:400]
+
+    by_day: dict[str, list[dict[str, Any]]] = {}
+    for r in items:
+        by_day.setdefault(r["day"], []).append(r)
+    cal: list[dict[str, Any]] = []
+    journal: list[dict[str, Any]] = []
+    for day in sorted(by_day, reverse=True):
+        day_rows = by_day[day]
+        s = _summary(day_rows)
+        cal.append({"date": day, "trades": s["trades"], "wins": s["wins"], "losses": s["losses"],
+                    "net": s["net"], "r": s["total_r"],
+                    "symbols": sorted({x["symbol"] for x in day_rows if x["symbol"]}),
+                    "setups": sorted({x["setup"] for x in day_rows if x["setup"]})})
+        result = "up" if s["net"] > 0 else ("down" if s["net"] < 0 else "flat")
+        if s["net"] > 0:
+            note = "Green day. The plan rules stayed in control."
+        elif s["net"] < 0:
+            note = "Red day. Review the exits and keep risk inside the plan limits."
+        else:
+            note = "Flat day. No profit or loss after fees."
+        journal.append({
+            "date": day, "result": result, "net": s["net"], "trades": s["trades"],
+            "wins": s["wins"], "losses": s["losses"], "total_r": s["total_r"],
+            "headline": (f"{s['trades']} trade{'s' if s['trades'] != 1 else ''} · "
+                         f"{'+' if s['net'] >= 0 else '-'}${abs(s['net']):,.2f} · "
+                         f"{s['wins']}W/{s['losses']}L"),
+            "note": note,
+            "trades": [{k: r[k] for k in ("id", "symbol", "side_text", "setup", "tf_text", "entry", "exit",
+                                           "net", "r", "exit_reason", "closed_at")} for r in day_rows],
+        })
+    out["calendar"] = cal
+    out["journal"] = journal[:90]
+    out["note"] = "Stored closed-trade history. P&L is net of fees. Not a forecast."
+    return out
+
+
+def _ema_series(values: list[float], span: int) -> list[float | None]:
+    out: list[float | None] = [None] * len(values)
+    if not values or span <= 0:
+        return out
+    alpha = 2.0 / (span + 1.0)
+    cur = float(values[0])
+    out[0] = cur
+    for i, value in enumerate(values[1:], 1):
+        cur = (float(value) - cur) * alpha + cur
+        out[i] = cur
+    return out
+
+
+def _rsi_series(closes: list[float], period: int = 14) -> list[float | None]:
+    out: list[float | None] = [None] * len(closes)
+    if len(closes) <= period:
+        return out
+    gains, losses = 0.0, 0.0
+    for i in range(1, period + 1):
+        diff = closes[i] - closes[i - 1]
+        gains += max(diff, 0.0)
+        losses += max(-diff, 0.0)
+    avg_g = gains / period
+    avg_l = losses / period
+    out[period] = 100.0 if avg_l == 0 else 100.0 - 100.0 / (1.0 + avg_g / avg_l)
+    for i in range(period + 1, len(closes)):
+        diff = closes[i] - closes[i - 1]
+        avg_g = (avg_g * (period - 1) + max(diff, 0.0)) / period
+        avg_l = (avg_l * (period - 1) + max(-diff, 0.0)) / period
+        out[i] = 100.0 if avg_l == 0 else 100.0 - 100.0 / (1.0 + avg_g / avg_l)
+    return out
+
+
+def _atr_series(bars: list[dict[str, Any]], period: int = 14) -> list[float | None]:
+    out: list[float | None] = [None] * len(bars)
+    if len(bars) <= period:
+        return out
+    trs: list[float] = []
+    for i, b in enumerate(bars):
+        h, l, c = _safe_float(b.get("h")), _safe_float(b.get("l")), _safe_float(b.get("c"))
+        if i == 0:
+            trs.append(h - l)
+        else:
+            prev = _safe_float(bars[i - 1].get("c"))
+            trs.append(max(h - l, abs(h - prev), abs(l - prev)))
+    cur = sum(trs[1:period + 1]) / period
+    out[period] = cur
+    for i in range(period + 1, len(bars)):
+        cur = (cur * (period - 1) + trs[i]) / period
+        out[i] = cur
+    return out
+
+
+def _profile_levels(bars: list[dict[str, Any]], bins: int = 24) -> dict[str, Any]:
+    """Volume profile from bars: POC and 70% value area (bar data, not tick data)."""
+    rows = [(b, _safe_float(b.get("h")), _safe_float(b.get("l")),
+             _safe_float(b.get("c")), max(_safe_float(b.get("v")), 0.0)) for b in bars]
+    if not rows:
+        return {"poc": None, "vah": None, "val": None, "bins": []}
+    lo = min(x[2] for x in rows)
+    hi = max(x[1] for x in rows)
+    if hi <= lo:
+        return {"poc": lo, "vah": hi, "val": lo, "bins": []}
+    step = (hi - lo) / bins
+    vols = [0.0] * bins
+    for b, h, l, c, v in rows:
+        vol = v if v > 0 else 1.0
+        typ = (h + l + c) / 3.0
+        idx = max(0, min(bins - 1, int((typ - lo) / step)))
+        vols[idx] += vol
+    poc_i = max(range(bins), key=lambda i: vols[i])
+    total = sum(vols)
+    chosen = {poc_i}
+    acc = vols[poc_i]
+    while acc < total * 0.70 and len(chosen) < bins:
+        left, right = poc_i - 1, poc_i + 1
+        while left in chosen and left >= 0:
+            left -= 1
+        while right in chosen and right < bins:
+            right += 1
+        lv = vols[left] if left >= 0 else -1.0
+        rv = vols[right] if right < bins else -1.0
+        if lv < 0 and rv < 0:
+            break
+        pick = left if lv >= rv else right
+        chosen.add(pick)
+        acc += vols[pick]
+    mid = lambda i: lo + (i + 0.5) * step
+    bins_out = [{"lo": round(lo + i * step, 8), "hi": round(lo + (i + 1) * step, 8),
+                 "vol": round(vols[i], 2)} for i in range(bins)]
+    return {"poc": round(mid(poc_i), 8), "vah": round(mid(max(chosen)), 8),
+            "val": round(mid(min(chosen)), 8), "bins": bins_out}
+
+
+def chart_payload(symbol: Any = None, tf: Any = None, trade_id: Any = None,
+                  limit: int = 220) -> dict[str, Any]:
+    """OHLC bars with indicators, volume profile and optional trade levels for Chart Lab."""
+    out: dict[str, Any] = {"ok": False, "symbol": "", "tf": "15", "tf_seconds": 900, "tf_label": "15m",
+                           "bars": [], "indicators": {}, "levels": None, "last": None, "note": ""}
+    trade = None
+    tid = int(_safe_float(trade_id, 0)) if str(trade_id or "").strip() else 0
+    if tid > 0:
+        for row in _brain_trades():
+            try:
+                if int(row.get("id") or 0) == tid:
+                    trade = _norm_trade(row)
+                    raw_ctx = row.get("context") if isinstance(row.get("context"), dict) else {}
+                    if not trade.get("target"):
+                        trade["target"] = _safe_float(raw_ctx.get("target"), _safe_float(raw_ctx.get("target_price"), 0.0))
+                    if not trade.get("target"):
+                        plan_ctx = raw_ctx.get("plan") if isinstance(raw_ctx.get("plan"), dict) else {}
+                        trade["target"] = _safe_float(plan_ctx.get("target"), _safe_float(plan_ctx.get("target_price"), 0.0))
+                    if not trade.get("target"):
+                        narr = raw_ctx.get("narrative")
+                        text = str(narr.get("text") or "") if isinstance(narr, dict) else str(narr or "")
+                        hit = re.search(r"\btarget\s+([0-9]+(?:\.[0-9]+)?)", text)
+                        if hit:
+                            trade["target"] = _safe_float(hit.group(1), 0.0)
+                    break
+            except (TypeError, ValueError):
+                continue
+    if trade is not None:
+        if not symbol:
+            symbol = trade.get("symbol") or ""
+        if not tf:
+            try:
+                from bot.setup_cards import tf_interval
+                tf = tf_interval(trade.get("tf"))
+            except Exception:
+                tf = "15"
+        out["levels"] = {"trade_id": trade["id"], "side": trade["side"], "side_text": trade["side_text"],
+                         "setup": trade["setup"], "tf_label": trade["tf_text"], "entry": trade["entry"],
+                         "exit": trade["exit"], "stop": trade["stop"] or None,
+                         "target": trade["target"] or None, "net": trade["net"], "r": trade["r"],
+                         "closed_at": trade["closed_at"], "exit_reason": trade["exit_reason"],
+                         "note": trade["note"]}
+    sym = str(symbol or "").strip().upper()
+    if not sym:
+        try:
+            sym = str(_user_cfg(_uid()).strategy.symbol or "").upper()
+        except Exception:
+            sym = ""
+    if not sym:
+        out["error"] = "Choose a symbol or a trade."
+        return out
+    interval = _chart_interval(tf) or "15"
+    try:
+        lim = max(80, min(int(limit or 220), 400))
+    except (TypeError, ValueError):
+        lim = 220
+    try:
+        from bot import tradingview
+        bars = tradingview.history_bars(sym, interval, lim) or []
+    except Exception as exc:  # noqa: BLE001
+        out.update({"symbol": sym, "tf": interval, "error": f"Chart data failed: {type(exc).__name__}"})
+        return out
+    bars = [b for b in bars if isinstance(b, dict) and _safe_float(b.get("c")) > 0]
+    if len(bars) < 2:
+        out.update({"symbol": sym, "tf": interval, "error": "Not enough real bars for this symbol yet."})
+        return out
+    closes = [_safe_float(b.get("c")) for b in bars]
+    vols = [_safe_float(b.get("v")) for b in bars]
+    profiles = _profile_levels(bars)
+    vwap: list[float | None] = []
+    cum_pv = cum_v = 0.0
+    for b in bars:
+        h, l, c, v = _safe_float(b.get("h")), _safe_float(b.get("l")), _safe_float(b.get("c")), _safe_float(b.get("v"))
+        typ = (h + l + c) / 3.0
+        if v > 0:
+            cum_pv += typ * v
+            cum_v += v
+        vwap.append(round(cum_pv / cum_v, 8) if cum_v > 0 else None)
+    delta: list[float] = []
+    for b in bars:
+        o, h, l, c, v = (_safe_float(b.get(k)) for k in ("o", "h", "l", "c", "v"))
+        rng = h - l
+        delta.append(round(v * ((c - o) / rng if rng > 0 else 0.0), 2))
+    cum_delta: list[float] = []
+    acc = 0.0
+    for d in delta:
+        acc += d
+        cum_delta.append(round(acc, 2))
+    ema20 = _ema_series(closes, 20)
+    ema50 = _ema_series(closes, 50)
+    ema200 = _ema_series(closes, 200)
+    rsi = _rsi_series(closes, 14)
+    atr = _atr_series(bars, 14)
+    clean_bars = [{"t": int(_safe_float(b.get("t"))), "o": _safe_float(b.get("o")), "h": _safe_float(b.get("h")),
+                   "l": _safe_float(b.get("l")), "c": _safe_float(b.get("c")), "v": _safe_float(b.get("v"))} for b in bars]
+    last = clean_bars[-1]
+    open0 = clean_bars[0]["o"]
+    out.update({
+        "ok": True, "symbol": sym, "tf": interval, "tf_seconds": _TF_SECONDS.get(interval, 900),
+        "tf_label": _TF_LABELS.get(interval, interval), "bars": clean_bars,
+        "indicators": {
+            "ema20": [None if x is None else round(x, 8) for x in ema20],
+            "ema50": [None if x is None else round(x, 8) for x in ema50],
+            "ema200": [None if x is None else round(x, 8) for x in ema200],
+            "vwap": vwap, "rsi14": [None if x is None else round(x, 3) for x in rsi],
+            "atr14": [None if x is None else round(x, 8) for x in atr],
+            "volume": vols, "delta": delta, "cum_delta": cum_delta,
+            "poc": profiles["poc"], "vah": profiles["vah"], "val": profiles["val"],
+            "profile": profiles["bins"],
+        },
+        "last": {"price": last["c"], "open": open0,
+                 "change_pct": round((last["c"] / open0 - 1.0) * 100.0, 2) if open0 else 0.0,
+                 "rsi": None if rsi[-1] is None else round(rsi[-1], 2),
+                 "atr": None if atr[-1] is None else round(atr[-1], 8),
+                 "vwap": vwap[-1], "poc": profiles["poc"], "vah": profiles["vah"], "val": profiles["val"],
+                 "delta": delta[-1], "cum_delta": cum_delta[-1], "bars": len(clean_bars)},
+        "active_scope": _active_plan(),
+        "note": "Completed bars from the public price feed. EMA/VWAP/RSI/ATR use the loaded bars. Delta and volume profile use bar volume as a proxy, not tick order flow.",
+    })
+    return out
+
+
+def _parse_econ_calendar(raw: Any) -> list[dict[str, Any]]:
+    """Normalize Forex Factory style JSON events into UTC sorted rows."""
+    out: list[dict[str, Any]] = []
+    if not isinstance(raw, list):
+        return out
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get("title") or row.get("event") or "").strip()
+        if not title:
+            continue
+        date_raw = str(row.get("date") or "").strip()
+        dt = None
+        try:
+            dt = datetime.fromisoformat(date_raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.astimezone(timezone.utc)
+        except Exception:
+            dt = None
+        out.append({
+            "title": title[:180], "country": str(row.get("country") or "").strip().upper()[:8],
+            "impact": str(row.get("impact") or "Low").strip().title(),
+            "forecast": str(row.get("forecast") or "").strip()[:24],
+            "previous": str(row.get("previous") or "").strip()[:24],
+            "actual": str(row.get("actual") or "").strip()[:24],
+            "date": dt.strftime("%Y-%m-%d %H:%M") if dt else date_raw[:24],
+            "day": dt.strftime("%Y-%m-%d") if dt else date_raw[:10],
+            "ts": int(dt.timestamp()) if dt else 0,
+        })
+    out.sort(key=lambda x: (x["ts"] or 9e18, x["country"], x["title"]))
+    return out
+
+
+_ECON_LOCK = threading.Lock()
+_ECON_CACHE: dict[str, Any] = {"ts": 0.0, "items": [], "error": "", "warming": False}
+_ECON_URLS = ("https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+              "https://nfs.faireconomy.media/ff_calendar_nextweek.json")
+
+
+def _econ_worker() -> None:
+    items: list[dict[str, Any]] = []
+    err = ""
+    for url in _ECON_URLS:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 tlbot-mainframe"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                raw = json.loads(resp.read().decode("utf-8", "replace"))
+            items.extend(_parse_econ_calendar(raw))
+        except Exception as exc:  # noqa: BLE001
+            err = f"Calendar feed unavailable ({type(exc).__name__})."
+    seen: set[tuple[Any, ...]] = set()
+    deduped: list[dict[str, Any]] = []
+    for it in items:
+        key = (it.get("ts"), it.get("country"), it.get("title"))
+        if key not in seen:
+            seen.add(key)
+            deduped.append(it)
+    with _ECON_LOCK:
+        _ECON_CACHE["warming"] = False
+        if deduped:
+            _ECON_CACHE.update(ts=time.time(), items=deduped[:300], error="")
+        else:
+            _ECON_CACHE["error"] = err or _ECON_CACHE.get("error") or "Calendar feed unavailable."
+
+
+def economic_calendar() -> dict[str, Any]:
+    now = time.time()
+    with _ECON_LOCK:
+        if _ECON_CACHE["items"] and now - float(_ECON_CACHE["ts"] or 0) < 1800:
+            return dict(_ECON_CACHE)
+        if not _ECON_CACHE["warming"]:
+            _ECON_CACHE["warming"] = True
+            threading.Thread(target=_econ_worker, name="mainframe-econ", daemon=True).start()
+        return dict(_ECON_CACHE)
+
+
+def news_payload(limit: int = 14) -> dict[str, Any]:
+    """Top market headlines and the economic calendar (cached, non-blocking)."""
+    items: list[dict[str, Any]] = []
+    news_ts = 0.0
+    news_err = ""
+    warming = False
+    try:
+        from bot import nova
+        res = nova.news_headlines(max(1, min(int(limit or 14), 30))) or {}
+        items = [{"title": str(x.get("title") or ""), "url": str(x.get("url") or ""),
+                  "source": str(x.get("source") or ""), "published": str(x.get("published") or "")}
+                 for x in (res.get("items") or []) if isinstance(x, dict) and x.get("title")][:limit]
+        news_ts = _safe_float(res.get("ts"))
+        news_err = str(res.get("error") or "")
+        warming = bool(res.get("warming"))
+    except Exception as exc:  # noqa: BLE001
+        news_err = f"News unavailable ({type(exc).__name__})."
+    cal = economic_calendar()
+    return {"headlines": items, "top_stories": items[:5], "news_ts": news_ts, "news_error": news_err,
+            "news_warming": warming, "calendar": list(cal.get("items") or []),
+            "calendar_ts": _safe_float(cal.get("ts")), "calendar_warming": bool(cal.get("warming")),
+            "calendar_error": str(cal.get("error") or ""),
+            "note": "Headlines and calendar are research only, not financial advice. Calendar times are UTC."}
+
+
+def backtest_lab_payload(modes: Any = None, risk_pct: Any = None, goal_pct: Any = None,
+                         max_loss_pct: Any = None, daily_loss_pct: Any = None,
+                         trades_per_day: Any = None, trials: Any = None, balance: Any = None) -> dict[str, Any]:
+    """Backtest table, example PnL curve and Monte Carlo eval-pass odds from stored R samples."""
+    out: dict[str, Any] = {"available": False, "modes": [], "selected": [], "eval": None,
+                           "equity_curve": [], "params": {}, "note": ""}
+    data = _read_json("prop_backtest.json") or {}
+    raw_modes = data.get("modes") if isinstance(data, dict) else {}
+    if not isinstance(raw_modes, dict):
+        raw_modes = {}
+    rows: list[dict[str, Any]] = []
+    for mode, info in raw_modes.items():
+        if not isinstance(info, dict):
+            continue
+        qs = []
+        for x in info.get("qs") or []:
+            v = _safe_float(x, float("nan"))
+            if v == v:
+                qs.append(round(v, 6))
+        rows.append({
+            "mode": str(mode), "trades": int(_safe_float(info.get("trades"), 0)),
+            "win_rate": round(_safe_float(info.get("win_rate")), 1),
+            "expectancy": round(_safe_float(info.get("expectancy")), 4),
+            "profit_factor": round(_safe_float(info.get("profit_factor")), 3),
+            "avg_win": round(_safe_float(info.get("avg_win")), 4),
+            "avg_loss": round(_safe_float(info.get("avg_loss")), 4),
+            "max_win_r": round(_safe_float(info.get("max_win_r")), 2),
+            "min_loss_r": round(_safe_float(info.get("min_loss_r")), 2),
+            "has_qs": bool(qs), "qs": qs,
+        })
+    rows.sort(key=lambda r: (-r["expectancy"], -r["profit_factor"], r["mode"]))
+    out["modes"] = [{k: v for k, v in r.items() if k != "qs"} for r in rows]
+    if not rows:
+        out["error"] = "prop_backtest.json is missing or empty."
+        return out
+    requested: list[str] = []
+    if isinstance(modes, (list, tuple)):
+        requested = [str(x).strip() for x in modes if str(x).strip()]
+    elif modes:
+        requested = [x.strip() for x in str(modes).split(",") if x.strip()]
+    by_mode = {r["mode"]: r for r in rows}
+    picked = [by_mode[m] for m in requested if m in by_mode and by_mode[m]["has_qs"]][:10]
+    if not picked:
+        active = _active_plan()
+        active_names = [m for m in (active.get("picked_setups") or []) if m in by_mode and by_mode[m]["has_qs"]]
+        picked = [by_mode[m] for m in active_names][:8]
+    if not picked:
+        picked = [r for r in rows if r["has_qs"]][:3]
+    if not picked:
+        out["error"] = "No selected mode has stored R quantiles for an eval simulation."
+        return out
+    rp = max(0.05, min(_safe_float(risk_pct, 0.5), 10.0))
+    gp = max(1.0, min(_safe_float(goal_pct, 8.0), 100.0))
+    ml = max(1.0, min(_safe_float(max_loss_pct, 5.0), 20.0))
+    dl = max(0.5, min(_safe_float(daily_loss_pct, 2.0), 10.0))
+    tpd = max(1, min(int(_safe_float(trades_per_day, 4)), 50))
+    tr = max(200, min(int(_safe_float(trials, 800)), 3000))
+    bal = max(100.0, min(_safe_float(balance, 50000.0), 10_000_000.0))
+    pool: list[float] = []
+    for r in picked:
+        pool.extend(r["qs"])
+    out.update({"available": True, "selected": [{k: v for k, v in r.items() if k != "qs"} for r in picked],
+                "params": {"modes": [r["mode"] for r in picked], "risk_pct": rp, "goal_pct": gp,
+                           "max_loss_pct": ml, "daily_loss_pct": dl, "trades_per_day": tpd,
+                           "trials": tr, "balance": bal, "pool_size": len(pool)}})
+    try:
+        from bot import youpick
+        n_day = youpick._day_trades(len(picked), tpd)
+        ev = youpick._pass_sim(pool, rp, gp, ml, dl, n_day, trials=tr)
+        out["eval"] = {**ev, "horizon_days": int(getattr(youpick, "PASS_HORIZON_DAYS", 63)),
+                       "min_days": int(getattr(youpick, "PASS_MIN_DAYS", 3)),
+                       "consistency_pct": round(100.0 * float(getattr(youpick, "PASS_CONSISTENCY", 0.4) or 0.0), 1),
+                       "n_day": n_day}
+    except Exception as exc:  # noqa: BLE001
+        out["eval"] = {"error": f"Simulation failed: {type(exc).__name__}", "pass": 0.0, "fail": 0.0, "timeout": 100.0}
+    rng = random.Random(11)
+    eq = bal
+    curve = [{"i": 0, "equity": round(eq, 2), "pnl": 0.0, "r": 0.0, "cum_r": 0.0, "label": "Start"}]
+    cum_r = 0.0
+    steps = min(180, max(40, (out.get("eval") or {}).get("n_day", 4) * 22))
+    for i in range(1, steps + 1):
+        r_val = float(rng.choice(pool))
+        pnl = eq * (rp / 100.0) * r_val
+        eq = max(0.01, eq + pnl)
+        cum_r += r_val
+        curve.append({"i": i, "equity": round(eq, 2), "pnl": round(pnl, 2), "r": round(r_val, 3),
+                      "cum_r": round(cum_r, 3), "label": f"Trade {i}"})
+    out["equity_curve"] = curve
+    out["note"] = ("Stored-backtest replay and Monte Carlo simulation. The example curve is one synthetic "
+                   "path, not real trades and not a forecast. No result is guaranteed.")
+    return out
+
+
 def state() -> dict:
     out: dict[str, Any] = {"uid": _uid(), "mode": cfg()["mode"], "local": {"relay": relay_online(),
            "url": bool(cfg()["local_url"]), "models": _agent["models"], "model": cfg()["local_model"]},
@@ -1048,6 +1689,11 @@ def state() -> dict:
     except Exception as exc:  # noqa: BLE001
         out["active_rules"] = []
         out["active_plan"] = {"available": False, "error": str(exc)[:120]}
+    try:
+        out["active_scope"] = _active_plan(uid)
+    except Exception as exc:  # noqa: BLE001
+        out["active_scope"] = {"engine": "none", "active": False, "markets": [], "setups": [],
+                               "picked_setups": [], "timeframes": [], "timeframe_labels": [], "error": str(exc)[:120]}
     return out
 
 
@@ -1172,7 +1818,7 @@ def make_app():
         return send_from_directory(web, "desk.html")
 
     _PAGES = {"nova", "overview", "markets", "strategies", "brain", "risk", "agents",
-              "models", "ai", "freebuff", "chat"}
+              "models", "ai", "freebuff", "chat", "account", "charts", "backtest", "news"}
 
     @app.get("/mf/<page_name>")
     def named_page(page_name: str):
@@ -1296,6 +1942,45 @@ def make_app():
             return jsonify(backtest_payload())
         except Exception as exc:  # noqa: BLE001
             return jsonify({"winners": [], "legacy": [], "modes": [], "error": str(exc)[:160]})
+
+    @app.get("/mf/api/journal")
+    @guard
+    def api_journal():
+        try:
+            return jsonify(journal_payload(month=str(request.args.get("month", "") or "") or None))
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"available": False, "trades": [], "calendar": [], "journal": [],
+                            "summary": {}, "months": [], "error": str(exc)[:160]})
+
+    @app.get("/mf/api/chart")
+    @guard
+    def api_chart():
+        try:
+            return jsonify(chart_payload(symbol=request.args.get("symbol"), tf=request.args.get("tf"),
+                                         trade_id=request.args.get("trade"), limit=request.args.get("limit", 220)))
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "bars": [], "indicators": {}, "error": str(exc)[:160]})
+
+    @app.get("/mf/api/backtest-lab")
+    @guard
+    def api_backtest_lab():
+        try:
+            a = request.args
+            return jsonify(backtest_lab_payload(
+                modes=a.get("modes"), risk_pct=a.get("risk_pct"), goal_pct=a.get("goal_pct"),
+                max_loss_pct=a.get("max_loss_pct"), daily_loss_pct=a.get("daily_loss_pct"),
+                trades_per_day=a.get("trades_per_day"), trials=a.get("trials"), balance=a.get("balance")))
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"available": False, "modes": [], "selected": [], "eval": None,
+                            "equity_curve": [], "error": str(exc)[:160]})
+
+    @app.get("/mf/api/news")
+    @guard
+    def api_news():
+        try:
+            return jsonify(news_payload(int(request.args.get("limit", 14) or 14)))
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"headlines": [], "top_stories": [], "calendar": [], "error": str(exc)[:160]})
 
     @app.get("/mf/api/desk")
     @guard
