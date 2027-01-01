@@ -98,6 +98,8 @@ jobs:
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           CLOUDFARE_ACCOUNT_ID: ${{ secrets.CLOUDFARE_ACCOUNT_ID }}
           CLOUDFARE_API_TOKEN: ${{ secrets.CLOUDFARE_API_TOKEN }}
+          DATABENTO_API_KEY: ${{ secrets.DATABENTO_API_KEY }}
+          FOOTPRINT_LIVE: "1"
           GITHUB_TOKEN: ${{ secrets.TLBOT_GITHUB_TOKEN }}
           GITHUB_REPO: ${{ github.repository }}
         run: python -u scripts/actions_supervisor.py
