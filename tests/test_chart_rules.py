@@ -460,11 +460,38 @@ def test_poll_sends_no_entry_when_broker_candles_fail(monkeypatch):
     now = end.timestamp() + 300 + 1.0
     CR._SEEN = {}
     CR._CHECKED.clear()
-    sc = _BrokerSc(fail=True)
+
+    class _DownClient(_FakeBrokerClient):
+        def get_candles(self, symbol, interval, limit):
+            self.calls.append((symbol, interval, limit))
+            raise RuntimeError("broker history unavailable")
+
+    sc = _BrokerSc()
+    sc._client = _DownClient()
     monkeypatch.setattr(CR.tradingview, "history_bars",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("public feed used")))
     assert CR.poll(_Bot(sc), 2, now=now) == []
     assert sc.calls == [] and sc._client.calls
+
+
+def test_poll_falls_back_to_public_bars_during_broker_rate_limit(monkeypatch):
+    end = datetime(2026, 12, 29, 21, 55, tzinfo=NY)
+    bars = _chart_bars(end)
+    now = end.timestamp() + 300 + 1.0
+    CR._SEEN = {}
+    CR._CHECKED.clear()
+    sc = _BrokerSc(fail=True)
+    public_calls = []
+
+    def _public(market, interval, limit):
+        public_calls.append((market, interval, limit))
+        return bars
+
+    monkeypatch.setattr(CR.tradingview, "history_bars", _public)
+    queued = CR.poll(_Bot(sc), 3, now=now)
+    assert set(queued) == {"chart NAS100 rsi2_5m_22_24 5m", "chart XAUUSD rsi2_5m_22_24 5m"}
+    assert public_calls, "public feed must be used when broker bars are rate-limited"
+    assert sc._client.calls, "broker feed is tried first"
 
 
 def test_revalidate_caches_each_market_series_once():

@@ -138,6 +138,7 @@ ADOPT_PROTECT_TRAIL_R = 0.15  # adopted positions: trail 0.15R behind the best p
 LEVEL_MAP = {'gex_call_wall': 'call_wall', 'gex_put_wall': 'put_wall',
              'gex_flip': 'gamma_flip', 'iv_upper': 'iv_upper', 'iv_lower': 'iv_lower'}
 QUOTE_INTERVAL = 3.0          # calm polling: fewer broker calls per minute
+PUBLIC_QUOTE_TTL = 4.0        # public fallback quote cache during a broker pause
 LEVEL_TTL = 900
 ERROR_TTL = 90.0      # an error stays visible this long (longer than a dashboard refresh), unless a position is orphaned
 RATE_LIMIT_MIN_BACKOFF = 30.0   # first broker rate-limit pause before jitter (seconds)
@@ -575,6 +576,8 @@ class AllOutScanner:
         self._rate_limited_until = 0.0
         self._rl_count = 0
         self._rl_note = ''
+        self._public_quote_cache: dict[str, tuple[float, float]] = {}
+        self._pending_exit: dict[str, str] = {}
         self.orphans: list[PaperTrade] = []       # real positions that could not be closed on stop
         self._engines: dict[tuple[str, int], ScalpStrategy] = {}
         self._quote_ts: dict[str, float] = {}
@@ -672,6 +675,38 @@ class AllOutScanner:
             want_lock = float(lock or 0.0) if math.isfinite(float(lock or 0.0)) else 0.0
             return 0.8 * risk, (want_act if want_act > 0 else risk), max(0.0, want_lock)
         return max(0.0, trail), max(0.0, act), max(0.0, lock)
+
+    async def _public_quote(self, symbol: str, now: float | None = None) -> float:
+        """Best-effort public quote used only while the broker is paused.
+
+        It keeps an open trade's trailing stop, stop/target check and time exit
+        alive during a cooldown without sending any TradeLocker request. Trades
+        are still closed or modified at the broker as soon as the pause ends.
+        """
+        now = time.time() if now is None else float(now)
+        hit = self._public_quote_cache.get(symbol)
+        if hit and now - hit[0] <= PUBLIC_QUOTE_TTL and now >= hit[0]:
+            return hit[1]
+
+        def _fetch() -> float:
+            from bot import tradingview
+            snap = tradingview.snapshot(symbol, None)
+            try:
+                return float(snap.get('price') or 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        try:
+            price = await asyncio.wait_for(asyncio.to_thread(_fetch), timeout=4.0)
+        except Exception:  # noqa: BLE001 - keep the last public mark if the feed is down
+            return hit[1] if hit and now - hit[0] <= 60.0 and now >= hit[0] else 0.0
+        if not (math.isfinite(price) and price > 0):
+            return hit[1] if hit and now - hit[0] <= 60.0 and now >= hit[0] else 0.0
+        old = self._marks.get(symbol) or 0.0
+        if old > 0 and not (0.7 <= price / old <= 1.4):
+            return old
+        self._public_quote_cache[symbol] = (now, price)
+        return price
 
     @property
     def trail_enabled(self) -> bool:
@@ -1514,6 +1549,8 @@ class AllOutScanner:
             self._failed_until.pop(symbol, None)
             self._marks.pop(symbol, None)
             self._market_ids.pop(symbol, None)
+            self._pending_exit.pop(symbol, None)
+            self._public_quote_cache.pop(symbol, None)
 
     def _fetch_balance(self) -> float | None:
         from bot.engine import UserTradingEngine
@@ -1767,9 +1804,9 @@ class AllOutScanner:
 
     async def _sync_position(self, p: PaperTrade, price: float, now: float) -> None:
         """Reconcile with the account: native stop/target, a manual close or a margin call can end the trade."""
-        self._last_sync[p.symbol] = now
         if p is None or self._rate_limited(now):
             return
+        self._last_sync[p.symbol] = now
         try:
             known, qty, side, _entry = await self._broker_position(p.symbol)
             self._note_broker_ok()
@@ -2061,6 +2098,7 @@ class AllOutScanner:
         net = gross - fees
         self.positions.pop(p.symbol, None)  # Never book the same close twice.
         self._exit_probe.pop(p.symbol, None)
+        self._pending_exit.pop(p.symbol, None)
         self.net += net
         self.fees += fees
         self.total_realized += net
@@ -2585,6 +2623,11 @@ class AllOutScanner:
             self.position_price = exit_px
             self._marks[symbol] = exit_px
             self._trail(p, exit_px)
+            pending_reason = self._pending_exit.get(symbol)
+            if pending_reason and not self._rate_limited(now):
+                if await self._close(p, exit_px, now, pending_reason):
+                    self._pending_exit.pop(symbol, None)
+                    return
             # Smart exits: bank partial profit, add size after +1R, then let the
             # normal stop/target handle the rest.
             if p.partial_at_r > 0 and not p.partial_done and self._r_multiple(p, exit_px) >= p.partial_at_r:
@@ -2625,6 +2668,10 @@ class AllOutScanner:
                           else ('time_exit' if hold_hit else 'eod_flat')))
                 level = p.target if target_hit else None
                 closed = await self._close(p, exit_px, now, reason, level)
+                if not closed and self._rate_limited(now):
+                    # Keep the exit request alive; retry it before any new entry
+                    # when the broker pause ends, even if price moved back.
+                    self._pending_exit[symbol] = reason
                 if closed and p.flip and reason == 'stop' and not self._stop.is_set():
                     # Stop-and-reverse: the same tick that took the stop opens
                     # the opposite side, exactly like the paired pending order.
@@ -3606,7 +3653,48 @@ class AllOutScanner:
         self._failed_until[symbol] = max(self._failed_until.get(symbol, 0.0), self._closed_until[symbol])
         return self._closed_until[symbol]
 
+    @staticmethod
+    def _chart_queue_max_age(label: Any, tf: int) -> float:
+        text = str(label or '')
+        if text.startswith('chart '):
+            return 20 if tf <= 60 else (45 if tf <= 300 else 60)
+        if text.startswith('atm '):
+            return 20
+        if text.startswith('ltf '):
+            return 20 if tf <= 60 else (30 if tf <= 300 else 60)
+        if text.startswith('pa '):
+            return 120
+        if text.startswith('poi '):
+            return 300
+        return 180
+
+    def _freeze_chart_queue(self) -> None:
+        """Freeze the age of every queued setup while the broker is paused."""
+        if not self.chart_queue:
+            return
+        now = time.time()
+        items = list(self.chart_queue)
+        self.chart_queue.clear()
+        for item in items:
+            if not item:
+                continue
+            symbol, side, risk, rr, label, queued = item[:6]
+            tf = int(item[6]) if len(item) > 6 else 900
+            ref_price = item[7] if len(item) > 7 else None
+            stop_level = item[8] if len(item) > 8 else None
+            zone_bounds = item[9] if len(item) > 9 else None
+            target_level = item[10] if len(item) > 10 else None
+            frozen = (float(item[11]) if len(item) > 11 and item[11] is not None
+                      else max(0.0, now - float(queued)))
+            if frozen > self._chart_queue_max_age(label, tf):
+                continue
+            self.chart_queue.append((symbol, side, risk, rr, label, queued, tf,
+                                     ref_price, stop_level, zone_bounds, target_level, frozen))
+
     async def _drain_chart_queue(self, client: Any) -> None:
+        if self._rate_limited():
+            self._freeze_chart_queue()
+            return
         while self.chart_queue:
             gate = getattr(self, '_scan_gate', None)
             if gate is not None and not gate.is_set():
@@ -3618,22 +3706,23 @@ class AllOutScanner:
             stop_level = item[8] if len(item) > 8 else None
             zone_bounds = item[9] if len(item) > 9 else None
             target_level = item[10] if len(item) > 10 else None
+            frozen_age = (float(item[11]) if len(item) > 11 and item[11] is not None
+                          else None)
             restart = (symbol, side, risk, rr, label, queued, tf,
-                       ref_price, stop_level, zone_bounds, target_level)
-            max_age = 180
-            if str(label or '').startswith('chart '):
-                max_age = 20 if tf <= 60 else (45 if tf <= 300 else 60)
-            elif str(label or '').startswith('atm '):
-                max_age = 20
-            elif str(label or '').startswith('ltf '):
-                max_age = 20 if tf <= 60 else (30 if tf <= 300 else 60)
-            elif str(label or '').startswith('pa '):
-                max_age = 120
-            elif str(label or '').startswith('poi '):
-                max_age = 300
-            if time.time() - queued > max_age:
+                       ref_price, stop_level, zone_bounds, target_level, frozen_age)
+            max_age = self._chart_queue_max_age(label, tf)
+            age = frozen_age if frozen_age is not None else (time.time() - queued)
+            if age > max_age:
                 continue                      # stale: the bar it fired on is long gone
             if self._rate_limited():
+                # A broker pause must not age out a valid setup. Freeze the
+                # waiting time at the moment the pause starts; when the pause
+                # ends _take_chart still checks the live price against the
+                # setup entry and refuses a stale chase.
+                if frozen_age is None:
+                    frozen_age = max(0.0, age)
+                    restart = (symbol, side, risk, rr, label, queued, tf,
+                               ref_price, stop_level, zone_bounds, target_level, frozen_age)
                 self.chart_queue.appendleft(restart)
                 return                        # retry the chart setup after the pause
             word = 'LONG' if side > 0 else 'SHORT'
@@ -3655,12 +3744,20 @@ class AllOutScanner:
             except Exception as exc:
                 if self._is_rate_limit(exc):
                     self._note_rate_limit()
+                    if frozen_age is None:
+                        frozen_age = max(0.0, time.time() - queued)
+                        restart = (symbol, side, risk, rr, label, queued, tf,
+                                   ref_price, stop_level, zone_bounds, target_level, frozen_age)
                     self.chart_queue.appendleft(restart)
                     return
                 why = f'failed ({self._why(exc)})'
             if self._rate_limited() and why:
                 # Do not spam Telegram for a broker throttle: keep the setup
                 # queued and let the automatic retry take it after the pause.
+                if frozen_age is None:
+                    frozen_age = max(0.0, time.time() - queued)
+                    restart = (symbol, side, risk, rr, label, queued, tf,
+                               ref_price, stop_level, zone_bounds, target_level, frozen_age)
                 self.chart_queue.appendleft(restart)
                 return
             if why:
@@ -4004,28 +4101,42 @@ class AllOutScanner:
             self.skip = ''
         return ''
 
-    async def _scan(self, client: Any) -> None:
-        """Watch the open trade first, then quote every other market in parallel.
+    async def _manage_positions_public(self, now: float) -> None:
+        """Manage open trades while TradeLocker is paused, using public prices only."""
+        symbols = [s for s in list(self.positions) if s in self.positions]
+        if not symbols:
+            return
+        prices = await asyncio.gather(*(self._public_quote(s, now) for s in symbols))
+        for symbol, price in zip(symbols, prices):
+            if symbol not in self.positions:
+                continue
+            p = self.positions[symbol]
+            if not (math.isfinite(price) and price > 0):
+                price = self._marks.get(symbol) or p.entry
+            try:
+                await self._tick(symbol, price, time.time())
+            except Exception as exc:  # noqa: BLE001 - one symbol must not stop the rest
+                if self._is_rate_limit(exc):
+                    self._note_rate_limit()
+                    break
+                self.last_error = f'{symbol}: paused management failed ({self._why(exc)}).'
 
-        The old loop quoted exactly one symbol per pass, so a wide market list
-        got a price once every few tens of seconds and its bars - and therefore
-        its signals - arrived far too slowly to ever trade.
+    async def _scan(self, client: Any) -> None:
+        """Watch open trades first, keep their exits ahead of new entries.
+
+        During a broker rate-limit pause no TradeLocker call is made, but open
+        trades are still managed from public quotes and pending chart setups
+        keep their place in the queue.
         """
         now = time.time()
+        self._refresh_learned_modes()
         if self._rate_limited(now):
+            await self._manage_positions_public(now)
+            await self._drain_chart_queue(client)
             self.skip = self._rate_limit_text(self._rate_limited_until - now)
             return
-        self._refresh_learned_modes()
-        await self._drain_chart_queue(client)
-        if self._rate_limited():
-            return
-        now = time.time()
-        await self._adopt_open_positions(client, now)
-        if self._rate_limited(now):
-            return
         self.setups = 0
-        held = [s for s in self.positions if now >= self._failed_until.get(s, 0.0)]
-        for symbol in held:                       # open trades are never queued behind the scan
+        for symbol in list(self.positions):       # open trades are never queued behind the scan
             if self._rate_limited():
                 break
             try:
@@ -4048,6 +4159,20 @@ class AllOutScanner:
                     break
                 self.last_error = f'{symbol}: quote failed ({self._why(exc)}).'
                 self._failed_until[symbol] = time.time() + 2
+        if self._rate_limited():
+            await self._drain_chart_queue(client)
+            self.skip = self._rate_limit_text(self._rate_limited_until - time.time())
+            return
+        now = time.time()
+        await self._adopt_open_positions(client, now)
+        if self._rate_limited(now):
+            await self._drain_chart_queue(client)
+            self.skip = self._rate_limit_text(self._rate_limited_until - time.time())
+            return
+        await self._drain_chart_queue(client)
+        if self._rate_limited():
+            self.skip = self._rate_limit_text(self._rate_limited_until - time.time())
+            return
         self._release_manage_only()
         symbols = [s for s in list(self.markets)
                    if s not in self.positions and now >= self._failed_until.get(s, 0.0)]

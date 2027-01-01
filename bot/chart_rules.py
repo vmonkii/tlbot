@@ -11,8 +11,10 @@ atm_model_futures_recheck.chart_winlab_2026_12_31, the sequence scan,
 footprint_orderflow_2027_01_01 and poc_watch_execution_2027_01_01.
 
 Entry bars come from the ACTIVE BROKER's own candle feed (TradeLocker), the
-same price series as the broker chart. There is no fallback to public data:
-if the broker candles cannot be read, no entry is sent.
+same price series as the broker chart. If TradeLocker is in a rate-limit
+cooldown, the poll reads the public TradingView feed to detect the signal and
+queues it; the entry still waits for the broker and rechecks the live price
+against the setup entry before sending any order.
 
 Chart rules (completed bars, entry at the next bar open):
   chart <market> rsi2_5m_22_24   5m  RSI(2) < 10 / > 90 with EMA50 trend, 22:00-24:00 ET
@@ -1269,8 +1271,37 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
         footprint.ensure_feed()          # starts once for the best available footprint source
     except Exception:  # noqa: BLE001 - footprint feed must never stop a scan
         pass
-    if fetch is None:
-        fetch = _broker_fetch(sc)          # entries always read the broker's own bars
+    direct_fetch = fetch
+    if direct_fetch is None:
+        direct_fetch = _broker_fetch(sc)   # broker bars first; public only during cooldown
+
+    def _limited() -> bool:
+        try:
+            from bot.brokers import _tl_cooldown_remaining
+            if _tl_cooldown_remaining() > 0:
+                return True
+        except Exception:  # noqa: BLE001 - gate helper is optional in tests
+            pass
+        checker = getattr(sc, "_rate_limited", None)
+        if callable(checker):
+            try:
+                return bool(checker())
+            except Exception:  # noqa: BLE001
+                return False
+        return False
+
+    def fetch(market: str, interval: str, limit: int) -> list[dict[str, Any]]:
+        if _limited():
+            return tradingview.history_bars(market, interval, limit)
+        try:
+            return direct_fetch(market, interval, limit)
+        except Exception as exc:  # noqa: BLE001
+            low = str(exc).lower()
+            if any(k in low for k in ("rate limit", "1015", "429", "too many", "cooling down")):
+                log.debug("broker bars rate-limited for %s %s; using public bars", market, interval)
+                return tradingview.history_bars(market, interval, limit)
+            raise
+
     now = time.time() if now is None else float(now)
     seen = _load_seen()
     queued: list[str] = []
@@ -1335,8 +1366,7 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
             if _CHECKED.get(ck) == expected:
                 continue
             try:
-                bars = (fetch(market, "1", 1000) if fetch is not None
-                        else tradingview.history_bars(market, "1", 1000))
+                bars = fetch(market, "1", 1000)
             except Exception as exc:  # noqa: BLE001
                 log.debug("atm rule bars failed for %s (%s)", market, type(exc).__name__)
                 continue
@@ -1370,8 +1400,7 @@ def poll(bot: Any, uid: int, *, fetch: Callable[[str, str, int], list[dict[str, 
             if fp_rule and not _footprint_ready(market, tfs, expected - fp_lag * tf_ms):
                 continue
             try:
-                bars = (fetch(market, INTERVAL[rule["timeframe"]], 1200) if fetch is not None
-                        else tradingview.history_bars(market, INTERVAL[rule["timeframe"]], 1200))
+                bars = fetch(market, INTERVAL[rule["timeframe"]], 1200)
             except Exception as exc:  # noqa: BLE001
                 log.debug("chart rule bars failed for %s %s (%s)", market, rule["timeframe"], type(exc).__name__)
                 continue

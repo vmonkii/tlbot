@@ -758,6 +758,80 @@ def test_rate_limit_call_sites_pause_and_chart_requeues(tmp_path, monkeypatch):
     asyncio.run(run())
 
 
+def test_chart_queue_does_not_expire_during_rate_limit_pause(tmp_path):
+    import time
+
+    sc = _real_allout_scanner(tmp_path)
+    sc.running = True
+    now = time.time()
+    sc._rate_limited_until = now + 60
+    sc.chart_queue.append(("EURUSD", 1, 0.005, 2.0, "chart EURUSD rsi2_5m_22_24 5m",
+                           now - 10, 300, 1.10, None, None, None))
+    sc.chart_queue.append(("GBPUSD", -1, 0.005, 2.0, "chart GBPUSD rsi2_5m_22_24 5m",
+                           now - 5, 300, 1.27, None, None, None))
+    asyncio.run(sc._drain_chart_queue(object()))
+    assert len(sc.chart_queue) == 2
+    items = list(sc.chart_queue)
+    assert all(len(item) == 12 and item[11] is not None for item in items)
+    assert items[0][11] <= 11.0 and items[1][11] <= 6.0
+    # Still queued after the cooldown even though wall-clock time passed max_age.
+    sc._rate_limited_until = now + 120
+    asyncio.run(sc._drain_chart_queue(object()))
+    assert [item[11] for item in sc.chart_queue] == [item[11] for item in items]
+
+
+def test_scan_manages_open_trade_during_cooldown_and_flushes_exit_first(tmp_path, monkeypatch):
+    import time
+
+    from bot import tradingview
+    from bot.allout import PaperTrade
+
+    sc = _real_allout_scanner(tmp_path)
+    now = time.time()
+    trade = PaperTrade("EURUSD", "chart_setup", 300, 1, 1.10, 1.09, 1.12, 0.1, 0.0,
+                       100000.0, 10.0, 1.0, 1.0, now - 60, 0.0, "long", False,
+                       initial_stop=1.09)
+    sc.positions["EURUSD"] = trade
+    sc._rate_limited_until = now + 60
+    monkeypatch.setattr(tradingview, "snapshot", lambda *a, **k: {"price": 1.085})
+    broker_calls = []
+
+    class Client:
+        def get_last_price(self, symbol):
+            broker_calls.append(symbol)
+            return 1.085
+
+    asyncio.run(sc._scan(Client()))
+    assert broker_calls == [], "no broker quote during the cooldown"
+    assert sc._pending_exit.get("EURUSD") == "stop"
+    assert "EURUSD" in sc.positions
+
+    # Cooldown ends: the pending exit is sent before any new entry scan.
+    sc._rate_limited_until = 0.0
+    sc._close_retry_at = 0.0
+    closed = []
+
+    class LiveClient:
+        def get_last_price(self, symbol):
+            return 1.085
+
+        def get_open_position(self, account_id=None, symbol=None):
+            return None if closed else {"qty": 0.1, "side": "buy", "entry_price": 1.10}
+
+        def close_symbol_position(self, account_id=None, symbol=None):
+            closed.append(symbol)
+            return {"closed": True}
+
+    async def _noop(*args, **kwargs):
+        return None
+
+    sc._seed = _noop
+    sc._client = LiveClient()
+    asyncio.run(sc._scan(LiveClient()))
+    assert closed == ["EURUSD"]
+    assert "EURUSD" not in sc.positions
+
+
 def test_tradelocker_rate_limit_mapping_and_retry_after():
     import math
 

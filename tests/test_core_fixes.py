@@ -169,6 +169,47 @@ def test_close_unexpected_exception_keeps_position_and_engine_alive():
     assert "close failed" in eng._state.last_error
 
 
+def test_engine_cooldown_keeps_exit_pending_and_flushes_it_first():
+    eng = _engine(stop_loss_points=0.0, take_profit_points=0.0)
+    client = _CoreClient(position={"side": "buy", "qty": 1.0, "entry_price": 6000.0})
+    _open_state(eng, entry=6000.0, sl=5990.0)
+    eng._last_price = 5985.0
+    eng._broker_paused = True
+    asyncio.run(eng._handle_position(client, StrategySignal()))
+    assert client.close_calls == []
+    assert eng._state.position_side == 1
+    assert eng._pending_exit_reason == "stop_loss"
+    # The broker is back and price recovered: the pending stop exit still runs.
+    eng._broker_paused = False
+    eng._last_price = 6005.0
+    asyncio.run(eng._handle_position(client, StrategySignal()))
+    assert len(client.close_calls) == 1
+    assert eng._state.position_side == 0
+
+
+def test_engine_cooldown_remembers_entry_and_drops_stale_chase():
+    eng = _engine()
+    eng._last_price = 6000.0
+    client = _CoreClient()
+    signal = StrategySignal(entry_signal=1, atr=1.0)
+    eng._broker_paused = True
+    asyncio.run(eng._handle_entry(client, signal))
+    assert client.orders == []
+    assert eng._pending_entry is not None
+    assert eng._take_pending_entry() is signal
+    eng._remember_pending_entry(signal)
+    eng._last_price = 6100.0       # price ran far away during the pause
+    assert eng._take_pending_entry() is None
+
+
+def test_engine_reconcile_after_pause_books_broker_flat():
+    eng = _engine()
+    _open_state(eng, side=1, qty=1.0, entry=6000.0, sl=5990.0)
+    client = _CoreClient(position=None)     # broker stop closed it during the pause
+    asyncio.run(eng._reconcile_after_pause(client))
+    assert eng._state.position_side == 0
+
+
 def test_entry_uses_broker_reported_filled_quantity_when_position_feed_is_slow():
     eng = _engine(stop_loss_points=5.0)     # risk sizes 4 MES, broker reports 1 filled
     client = _CoreClient(fill_qty=1.0)

@@ -262,6 +262,105 @@ class UserTradingEngine:
         self._seed_signature: tuple[Any, ...] | None = None
         self._used_close_ids: list[int] = []
         self._slip_buffer_r: float = 0.0
+        # Cooldown-safe management: while the broker is paused, keep trailing
+        # and exit decisions alive from public prices and replay them first.
+        self._broker_paused: bool = False
+        self._pending_exit_reason: str = ""
+        self._pending_entry: dict[str, Any] | None = None
+        self._public_quote_cache: dict[str, tuple[float, float]] = {}
+        self._position_read_failed: bool = False
+
+    @staticmethod
+    def _is_rate_limit_error(exc: object) -> bool:
+        text = str(exc or "").lower()
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+        if code == 429:
+            return True
+        return any(h in text for h in (
+            "cloudflare 1015", "1015 block", "error 1015", "1015", "429",
+            "too many requests", "rate limit", "rate-limit", "ratelimit", "cooling down",
+        ))
+
+    async def _public_quote(self, symbol: str) -> float:
+        """Best-effort public quote used only while the broker is paused."""
+        now = time.time()
+        hit = self._public_quote_cache.get(symbol)
+        if hit and 0 <= now - hit[0] <= 4.0:
+            return hit[1]
+
+        def _fetch() -> float:
+            from bot import tradingview
+            snap = tradingview.snapshot(symbol, None)
+            try:
+                return float(snap.get("price") or 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        try:
+            price = await asyncio.wait_for(asyncio.to_thread(_fetch), timeout=4.0)
+        except Exception:  # noqa: BLE001 - keep the last public mark if the feed is down
+            return hit[1] if hit and 0 <= now - hit[0] <= 60.0 else 0.0
+        if not (math.isfinite(price) and price > 0):
+            return hit[1] if hit and 0 <= now - hit[0] <= 60.0 else 0.0
+        old = float(self._last_price or 0.0)
+        if old > 0 and not (0.7 <= price / old <= 1.4):
+            return old
+        self._public_quote_cache[symbol] = (now, price)
+        return price
+
+    def _remember_pending_entry(self, signal: StrategySignal | None) -> None:
+        if signal is None or not getattr(signal, "entry_signal", 0):
+            return
+        if self._pending_entry is None:
+            self._pending_entry = {
+                "signal": signal, "ts": time.time(),
+                "price": float(self._last_price or 0.0),
+            }
+
+    async def _reconcile_after_pause(self, client: BrokerClient) -> None:
+        """After a broker pause, check a local position against the real account."""
+        if self._state.position_side == 0:
+            return
+        position = await self._get_broker_position(client, symbol=self._config.strategy.symbol)
+        if self._position_read_failed:
+            return
+        if not position:
+            self._apply_broker_position({"side": 0, "qty": 0.0})
+            return
+        side = self._normalize_broker_side(position.get("side"))
+        try:
+            qty = float(position.get("qty", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            qty = 0.0
+        if side != self._state.position_side or qty <= 0:
+            self._apply_broker_position(position)
+        else:
+            self._state.position_qty = qty
+
+    def _take_pending_entry(self) -> StrategySignal | None:
+        item = self._pending_entry
+        self._pending_entry = None
+        if not item:
+            return None
+        signal = item.get("signal")
+        if signal is None or not getattr(signal, "entry_signal", 0):
+            return None
+        age = time.time() - float(item.get("ts") or 0.0)
+        tf = int(getattr(self._config.strategy, "timeframe_seconds", 0) or 300)
+        if age > min(180.0, max(45.0, tf * 2.0)):
+            return None
+        ref = float(item.get("price") or 0.0)
+        if ref > 0 and self._last_price:
+            side = 1 if signal.entry_signal > 0 else -1
+            move = (float(self._last_price) - ref) * side
+            atr = float(getattr(signal, "atr", 0.0) or 0.0)
+            tol = max(2.0 * atr, ref * 0.0025) if atr > 0 else ref * 0.0025
+            if move > tol:
+                return None
+            stop = getattr(signal, "estimated_stop_price", None)
+            if stop and float(stop) > 0 and side * (float(self._last_price) - float(stop)) <= 0:
+                return None
+        return signal
     def _meta(self, symbol: str) -> tuple[float, float]:
         """Tick size/value, using the broker's own lot value when known."""
         tick_size, tick_value = _symbol_meta(symbol)
@@ -952,15 +1051,33 @@ class UserTradingEngine:
                                                     if self._store is not None else None) or self._config))
                         client_signature = required_signature
 
+                signal: StrategySignal | None = None
+                was_paused = self._broker_paused
                 try:
                     self._just_exited = False
-                    self._last_price = await asyncio.to_thread(
-                        client.get_last_price, self._config.strategy.symbol
-                    )
-                    try:  # also restores P/L math after a restart
-                        await self._load_contract_value(client)
+                    quote_limited = False
+                    try:
+                        self._last_price = await asyncio.to_thread(
+                            client.get_last_price, self._config.strategy.symbol
+                        )
+                        self._broker_paused = False
+                        if self._is_rate_limit_error(self._state.last_error):
+                            self._state.last_error = ""
                     except Exception as exc:  # noqa: BLE001
+                        if not self._is_rate_limit_error(exc):
+                            raise
+                        quote_limited = True
+                        self._broker_paused = True
                         self._state.last_error = str(exc)
+                        public_px = await self._public_quote(self._config.strategy.symbol)
+                        if not (math.isfinite(public_px) and public_px > 0):
+                            raise
+                        self._last_price = public_px
+                    if not quote_limited:
+                        try:  # also restores P/L math after a restart
+                            await self._load_contract_value(client)
+                        except Exception as exc:  # noqa: BLE001
+                            self._state.last_error = str(exc)
                     await self._seed_rapid_history(float(self._last_price or 0.0))
                     try:
                         _tick_size, _ = _symbol_meta(self._config.strategy.symbol)
@@ -977,24 +1094,44 @@ class UserTradingEngine:
                             self._last_price,
                             event_timestamp=time.time(),
                         )
-                    await self._adopt_broker_position(client)
-                    await self._handle_position(client, signal)
-                    manual = getattr(self, "_manual", None)  # chart button: (side, expires)
-                    if manual:
-                        self._manual = None
-                        if time.time() < manual[1] and self._state.position_side == 0:
-                            stop = None
-                        cfg = self._config.strategy
-                        if float(cfg.stop_loss_points or 0) <= 0:  # no manual SL: use the swing
-                            stop = structure_stop(
-                                list(self._strategy._prices), manual[0], signal.atr,
-                                max(8, int(getattr(cfg, "swing_lookback", 20))))
-                        signal = StrategySignal(entry_signal=manual[0], quality_score=0.0, note="chart button",
-                                                estimated_stop_price=stop, atr=signal.atr)
-                    await self._handle_entry(client, signal)
-                    await self._refresh_account_balance_if_due(client)
+                    if quote_limited:
+                        # Keep the open trade managed and remember a fresh
+                        # entry signal. No broker call is made during the pause.
+                        if self._state.position_side != 0:
+                            await self._handle_position(client, signal)
+                        else:
+                            self._remember_pending_entry(signal)
+                    else:
+                        pending = self._take_pending_entry()
+                        if was_paused:
+                            await self._reconcile_after_pause(client)
+                        await self._adopt_broker_position(client)
+                        await self._handle_position(client, signal)
+                        manual = getattr(self, "_manual", None)  # chart button: (side, expires)
+                        if manual:
+                            self._manual = None
+                            if time.time() < manual[1] and self._state.position_side == 0:
+                                stop = None
+                            cfg = self._config.strategy
+                            if float(cfg.stop_loss_points or 0) <= 0:  # no manual SL: use the swing
+                                stop = structure_stop(
+                                    list(self._strategy._prices), manual[0], signal.atr,
+                                    max(8, int(getattr(cfg, "swing_lookback", 20))))
+                            signal = StrategySignal(entry_signal=manual[0], quality_score=0.0, note="chart button",
+                                                    estimated_stop_price=stop, atr=signal.atr)
+                        used_pending = False
+                        if pending is not None and self._state.position_side == 0:
+                            await self._handle_entry(client, pending)
+                            used_pending = True
+                        if not used_pending:
+                            await self._handle_entry(client, signal)
+                        await self._refresh_account_balance_if_due(client)
                 except Exception as exc:  # noqa: BLE001
                     self._state.last_error = str(exc)
+                    if self._is_rate_limit_error(exc):
+                        self._broker_paused = True
+                        if self._state.position_side == 0:
+                            self._remember_pending_entry(signal)
 
                 elapsed = time.time() - started
                 pause = max(0.005, self._config.strategy.poll_interval_seconds - elapsed)
@@ -1037,6 +1174,7 @@ class UserTradingEngine:
         self._model_sl = None
         self._model_tp = None
         self._partial_done = False
+        self._pending_exit_reason = ""
         if not preserve_error:
             self._state.last_error = ""
 
@@ -1090,6 +1228,7 @@ class UserTradingEngine:
         getter = getattr(client, "get_open_position", None)
         if not callable(getter):
             return None
+        self._position_read_failed = False
         try:
             position = await asyncio.to_thread(
                 getter,
@@ -1097,9 +1236,13 @@ class UserTradingEngine:
                 symbol=symbol or self._config.strategy.symbol,
             )
         except BrokerApiError as exc:
+            self._position_read_failed = True
             self._state.last_error = str(exc)
+            if self._is_rate_limit_error(exc):
+                self._broker_paused = True
             return None
         except Exception as exc:  # noqa: BLE001 - a broker read bug must not kill the engine
+            self._position_read_failed = True
             self._state.last_error = f"position check failed: {exc}"
             return None
         if isinstance(position, dict):
@@ -1121,6 +1264,8 @@ class UserTradingEngine:
         deadline = time.monotonic() + max(0.2, timeout)
         while time.monotonic() <= deadline:
             position = await self._get_broker_position(client, symbol=symbol)
+            if self._position_read_failed:
+                return False          # a failed read is not proof that the position is flat
             if not position:
                 return True
             try:
@@ -1182,6 +1327,8 @@ class UserTradingEngine:
             return
         if entry_price is None or entry_price <= 0:
             return
+        if getattr(self, "_broker_paused", False):
+            return            # retry the same stop right after the broker pause
         modify_fn = getattr(client, "modify_position_stop_loss", None)
         if not callable(modify_fn):
             # Broker doesn't support server-side SL modify — rely on the
@@ -1214,7 +1361,10 @@ class UserTradingEngine:
             # Never crash the engine on a modify failure — client-side
             # trail is still armed.
             self._state.last_error = f"trailing_modify_failed: {exc}"
-            self._state.broker_stop_last_push_ts = now
+            if self._is_rate_limit_error(exc):
+                self._broker_paused = True
+            else:
+                self._state.broker_stop_last_push_ts = now
             return
 
         self._state.broker_stop_last_push_ts = now
@@ -1613,8 +1763,15 @@ class UserTradingEngine:
         reason: str,
     ) -> bool:
         strategy = self._config.strategy
+        if self._broker_paused:
+            self._pending_exit_reason = reason
+            return False
         if self._state.position_side == 0:
             broker_position = await self._get_broker_position(client, symbol=strategy.symbol)
+            if self._position_read_failed:
+                if self._broker_paused:
+                    self._pending_exit_reason = reason
+                return False
             if broker_position:
                 self._apply_broker_position(broker_position)
         if self._state.position_side == 0:
@@ -1650,9 +1807,15 @@ class UserTradingEngine:
                 )
         except BrokerApiError as exc:
             self._state.last_error = str(exc)
+            if self._is_rate_limit_error(exc):
+                self._broker_paused = True
+                self._pending_exit_reason = reason
             return False
         except Exception as exc:  # noqa: BLE001 - never kill the loop with a close open
             self._state.last_error = f"close failed: {exc}"
+            if self._is_rate_limit_error(exc):
+                self._broker_paused = True
+                self._pending_exit_reason = reason
             return False
 
         is_flat = await self._wait_for_flat(
@@ -1665,6 +1828,8 @@ class UserTradingEngine:
             broker_position = await self._get_broker_position(client, symbol=strategy.symbol)
             if broker_position:
                 self._apply_broker_position(broker_position)
+            if self._broker_paused:
+                self._pending_exit_reason = reason
             self._state.last_error = f"Exit submitted but {strategy.symbol} is still open at the broker."
             return False
 
@@ -1694,6 +1859,9 @@ class UserTradingEngine:
         if signal.entry_signal == 0:
             return
         if self._last_price is None:
+            return
+        if self._broker_paused:
+            self._remember_pending_entry(signal)
             return
 
         strategy = self._config.strategy
@@ -1780,9 +1948,15 @@ class UserTradingEngine:
                 )
             except BrokerApiError as exc:
                 self._state.last_error = str(exc)
+                if self._is_rate_limit_error(exc):
+                    self._broker_paused = True
+                    self._remember_pending_entry(signal)
                 return
             except Exception as exc:  # noqa: BLE001 - order flow must stay alive
                 self._state.last_error = f"opposite-position close failed: {exc}"
+                if self._is_rate_limit_error(exc):
+                    self._broker_paused = True
+                    self._remember_pending_entry(signal)
                 return
 
         max_attempts = 4
@@ -1824,6 +1998,9 @@ class UserTradingEngine:
                     or not self._is_position_conflict_error(str(exc))
                 ):
                     self._state.last_error = str(exc)
+                    if self._is_rate_limit_error(exc):
+                        self._broker_paused = True
+                        self._remember_pending_entry(signal)
                     return
                 await asyncio.sleep(retry_delays[min(attempt - 1, len(retry_delays) - 1)])
             except Exception as exc:  # noqa: BLE001 - a broker/network bug must not kill the loop
@@ -1894,6 +2071,8 @@ class UserTradingEngine:
         signal arrived. The broker entry price and size become the position and
         the normal exit rules manage it from here.
         """
+        if self._broker_paused:
+            return False
         if self._state.position_side != 0:
             return False
         now = time.time()
@@ -1953,7 +2132,8 @@ class UserTradingEngine:
     async def _maybe_take_partial(self, client: BrokerClient, signal: StrategySignal, *,
                                  side: int, entry_price: float) -> None:
         """Bank the strategy's partial profit target once, at its R multiple."""
-        if self._partial_done or self._state.position_side == 0 or self._state.position_qty <= 0:
+        if (getattr(self, "_broker_paused", False) or self._partial_done
+                or self._state.position_side == 0 or self._state.position_qty <= 0):
             return
         at_r = float(getattr(signal, "partial_at_r", 0.0) or 0.0)
         fraction = float(getattr(signal, "partial_fraction", 0.0) or 0.0)
@@ -2015,6 +2195,9 @@ class UserTradingEngine:
             )
         except Exception as exc:  # noqa: BLE001 - stop/target still protect the rest
             self._state.last_error = f"partial exit failed: {exc}"
+            if self._is_rate_limit_error(exc):
+                self._broker_paused = True
+                self._partial_done = False
             return
         new_qty = max(0.0, total - qty)
         try:
@@ -2083,6 +2266,15 @@ class UserTradingEngine:
             return
         if self._last_price is None:
             return
+        if self._pending_exit_reason:
+            if self._broker_paused:
+                return
+            pending = self._pending_exit_reason
+            if await self._close_position(client, reason=pending):
+                self._pending_exit_reason = ""
+                return
+            if self._broker_paused:
+                return
 
         strategy = self._config.strategy
         side = self._state.position_side
