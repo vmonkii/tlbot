@@ -215,6 +215,33 @@ def test_journal_calendar_and_trade_chart(client, tmp_path, monkeypatch):
     assert lv["stop"] == 1995.0 and lv["target"] == 2010.0
 
 
+def test_chart_uses_broker_candles_when_connected(client, monkeypatch):
+    from bot import mainframe
+
+    now_ms = 1_800_000_000_000
+    rows = [{"t": now_ms - (60 - i) * 900_000, "o": 100.0 + i * 0.05,
+             "h": 100.1 + i * 0.05, "l": 99.9 + i * 0.05, "c": 100.02 + i * 0.05,
+             "v": 12.0} for i in range(60)]
+
+    class _Client:
+        def get_candles(self, symbol, interval="15", limit=400):
+            return rows[-limit:]
+
+    class _Scanner:
+        _client = _Client()
+
+    class _Manager:
+        def allout_scanner(self, uid):
+            return _Scanner()
+
+    monkeypatch.setattr(mainframe, "_ctx", {"manager": _Manager()})
+    p = mainframe.chart_payload("EURUSD", "15", limit=60)
+    assert p["ok"] is True and len(p["bars"]) == 60
+    assert p["data_source"] == "broker candles (same feed as live orders)"
+    assert "connected broker feed" in p["note"]
+    assert p["bars"][0]["c"] == pytest.approx(100.02)
+
+
 def test_backtest_lab_eval_odds_and_curve(client):
     login(client)
     r = client.get("/mf/api/backtest-lab?modes=asia_range_sweep&trials=200&risk_pct=0.5").get_json()

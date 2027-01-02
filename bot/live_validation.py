@@ -36,6 +36,7 @@ SCHEMA = 1
 MIN_CELL_TRADES = 12       # below this: thin
 JUDGE_TRADES = 20          # fail/weak/strong only at/above this
 BARS_LIMIT = 900
+SPREAD_STOP_FACTOR = 2.5   # same stop-too-tight guard as live AllOut entries
 DEFAULT_INITIAL_DELAY = 25.0
 DEFAULT_INTERVAL = 1200.0  # 20 minutes
 
@@ -272,6 +273,54 @@ def fetch_bars(symbol: str, tf: int, limit: int = BARS_LIMIT, *,
         return []
 
 
+def _broker_candles(client: Any, symbol: str, tf: int, limit: int) -> list[dict[str, float]]:
+    """Completed candles from the broker chart feed used by live orders."""
+    interval = INTERVAL_FOR_TF.get(int(tf or 0))
+    getter = getattr(client, "get_candles", None)
+    if not interval or not callable(getter):
+        return []
+    try:
+        rows = getter(symbol, interval, int(limit))
+    except Exception as exc:  # noqa: BLE001 - caller falls back to public bars
+        log.info("broker candles failed %s %s: %s", symbol, tf, type(exc).__name__)
+        return []
+    return _norm_bars(rows)[-int(limit):]
+
+
+def _broker_fine_bars(client: Any, symbol: str, tf: int,
+                      bars: list[dict[str, float]]) -> list[dict[str, float]]:
+    """Broker 1-minute candles inside the replay window, when available."""
+    getter = getattr(client, "get_candles", None)
+    if not callable(getter) or int(tf or 0) < 300 or not bars:
+        return []
+    try:
+        rows = _norm_bars(getter(symbol, "1", 1000))
+    except Exception:  # noqa: BLE001 - keep the coarse broker bars
+        return []
+    start = float(bars[0]["t"])
+    end = float(bars[-1]["t"]) + float(tf)
+    return [b for b in rows if start <= float(b["t"]) < end]
+
+
+def _broker_spread(client: Any, symbol: str) -> float:
+    """Live broker ask minus bid in price units; 0 when it cannot be read."""
+    ask_fn = getattr(client, "get_last_price", None)
+    bid_fn = getattr(client, "get_bid_price", None)
+    if not callable(ask_fn) or not callable(bid_fn):
+        return 0.0
+    try:
+        ask = float(ask_fn(symbol))
+        bid = float(bid_fn(symbol))
+    except Exception:  # noqa: BLE001 - replay still runs on broker bars without spread
+        return 0.0
+    if not all(math.isfinite(x) and x > 0 for x in (ask, bid)):
+        return 0.0
+    spread = ask - bid
+    if spread < 0 or spread > ask * 0.01:
+        return 0.0      # crossed, stale or absurd quote: no spread gate
+    return float(spread)
+
+
 def fetch_fine_bars(symbol: str, tf: int, bars: list[dict[str, float]], *,
                     budget_s: float = 25.0) -> list[dict[str, float]]:
     """Real 1-minute bars for the replay window; [] when the feed has none.
@@ -371,7 +420,8 @@ def _simulate_mode(bars: list[dict[str, float]], signals: list[dict[str, Any]], 
                    symbol: str, *, cost_overrides: dict[str, Any] | None = None,
                    min_rr: float = 1.5, fee_gate_x: float = 1.5,
                    trail_enabled: bool = True, always_in: bool = False,
-                   fine_by_bar: dict[int, list[dict[str, float]]] | None = None) -> list[dict[str, Any]]:
+                   fine_by_bar: dict[int, list[dict[str, float]]] | None = None,
+                   spread: float = 0.0) -> list[dict[str, Any]]:
     """Conservative trade simulation for one mode's real signals."""
     if not signals or len(bars) < 2:
         return []
@@ -433,6 +483,8 @@ def _simulate_mode(bars: list[dict[str, float]], signals: list[dict[str, Any]], 
                 pass
             else:
                 cost = _cost_price(symbol, entry, cost_overrides)
+                if spread > cost:
+                    cost = float(spread)      # broker spread is a real cost floor
                 min_reward = min_rr * (risk + cost) + cost
                 gate_reward = fee_gate_x * cost if fee_gate_x > 0 else 0.0
                 target = None
@@ -455,6 +507,8 @@ def _simulate_mode(bars: list[dict[str, float]], signals: list[dict[str, Any]], 
                         # No setup target: synthetic target sized from min_rr.
                         target = entry + side * max(2.0 * risk, min_reward)
                         usable = side * (target - entry) + 1e-12 >= gate_reward
+                if spread > 0 and abs(entry - stop) < spread * SPREAD_STOP_FACTOR:
+                    usable = False      # same live spread guard: stop too tight
                 if usable:
                     trail = 0.0
                     act = 0.0
@@ -622,7 +676,8 @@ def _status(n: int, exp_r: float, recent_exp_r: float) -> str:
 def replay_cell(symbol: str, tf: int, modes: list[str], bars: list[dict[str, float]], *,
                 base_settings: Any, cost_overrides: dict[str, Any] | None = None,
                 min_rr: float = 1.5, fee_gate_x: float = 1.5, trail_enabled: bool = True,
-                fine_bars: list[dict[str, float]] | None = None) -> dict[str, Any]:
+                fine_bars: list[dict[str, float]] | None = None,
+                spread: float = 0.0) -> dict[str, Any]:
     """Replay all requested modes on one symbol/timeframe with the real strategy code."""
     from dataclasses import replace
 
@@ -674,7 +729,7 @@ def replay_cell(symbol: str, tf: int, modes: list[str], bars: list[dict[str, flo
             trades = _simulate_mode(
                 bars, sigs, m, symbol, cost_overrides=cost_overrides, min_rr=min_rr,
                 fee_gate_x=fee_gate_x, trail_enabled=trail_enabled, always_in=(m in ALWAYS_IN_MODES),
-                fine_by_bar=fine_by_bar,
+                fine_by_bar=fine_by_bar, spread=spread,
             )
         except Exception:  # noqa: BLE001 - one mode must not stop the rest
             trades = []
@@ -831,8 +886,13 @@ def _pick_group(uid: int, data: dict[str, Any], plan: dict[str, Any]) -> tuple[s
 
 # ---------------------------------------------------------------------- runner
 def run_once(user_id: int | None = None, *, store: Any = None, fetch_fn: Callable[..., Any] | None = None,
-             max_groups: int = 1, save: bool = True, now: float | None = None) -> dict[str, Any]:
-    """Run up to max_groups background validations for one user (or all users)."""
+             max_groups: int = 1, save: bool = True, now: float | None = None,
+             broker_getter: Callable[[int], Any] | None = None) -> dict[str, Any]:
+    """Run up to max_groups background validations for one user (or all users).
+
+    When broker_getter returns a connected broker client, replay uses that
+    broker's own completed candles and live ask-bid spread.
+    """
     now_ts = float(now if now is not None else time.time())
     try:
         from bot import discovery
@@ -848,16 +908,50 @@ def run_once(user_id: int | None = None, *, store: Any = None, fetch_fn: Callabl
             plan = _user_plan(uid, store)
             if not plan:
                 continue
+            broker = None
+            if broker_getter is not None:
+                try:
+                    broker = broker_getter(int(uid))
+                except Exception:  # noqa: BLE001 - keep public replay working
+                    broker = None
             for _ in range(max(0, int(max_groups))):
                 picked = _pick_group(uid, data, plan)
                 if not picked:
                     break
                 sym, tf, modes = picked
-                try:
-                    bars = _norm_bars((fetch_fn or fetch_bars)(sym, tf, BARS_LIMIT))
-                except Exception as exc:  # noqa: BLE001
-                    bars = []
-                    errors.append(f"{sym} {tf}: {type(exc).__name__}")
+                bars: list[dict[str, float]] = []
+                fine: list[dict[str, float]] = []
+                spread = 0.0
+                data_source = "public bars"
+                if fetch_fn is not None:
+                    try:
+                        bars = _norm_bars(fetch_fn(sym, tf, BARS_LIMIT))
+                        data_source = "custom replay feed"
+                    except Exception as exc:  # noqa: BLE001
+                        bars = []
+                        errors.append(f"{sym} {tf}: {type(exc).__name__}")
+                    if bars:
+                        fine = fetch_fine_bars(sym, tf, bars)
+                else:
+                    if broker is not None:
+                        try:
+                            b_bars = _broker_candles(broker, sym, tf, BARS_LIMIT)
+                        except Exception:  # noqa: BLE001
+                            b_bars = []
+                        if len(b_bars) >= 120:
+                            bars = b_bars
+                            data_source = "broker candles"
+                            spread = _broker_spread(broker, sym)
+                            fine = _broker_fine_bars(broker, sym, tf, bars)
+                    if not bars:
+                        try:
+                            bars = _norm_bars(fetch_bars(sym, tf, BARS_LIMIT))
+                            data_source = "public bars"
+                        except Exception as exc:  # noqa: BLE001
+                            bars = []
+                            errors.append(f"{sym} {tf}: {type(exc).__name__}")
+                        if bars:
+                            fine = fetch_fine_bars(sym, tf, bars)
                 cells = data.setdefault("users", {}).setdefault(str(uid), {}).setdefault("cells", {})
                 if not bars:
                     for m in modes:
@@ -870,15 +964,15 @@ def run_once(user_id: int | None = None, *, store: Any = None, fetch_fn: Callabl
                     ran.append({"symbol": sym, "tf": tf, "modes": modes, "bars": 0, "ok": False})
                     continue
                 allout = plan["settings"].get("allout") or {}
-                fine = fetch_fine_bars(sym, tf, bars)
                 rep = replay_cell(
                     sym, tf, modes, bars, base_settings=plan["base"],
                     cost_overrides=plan["settings"].get("fees") or {},
                     min_rr=float(allout.get("min_rr", 1.5) or 1.5),
                     fee_gate_x=float(plan["settings"].get("fee_gate_x", 1.5) or 1.5),
                     trail_enabled=bool(allout.get("trail", True)),
-                    fine_bars=fine,
+                    fine_bars=fine, spread=spread,
                 )
+                source_label = data_source + (" + live broker spread" if spread > 0 else "")
                 for m in modes:
                     met = (rep.get("results") or {}).get(m) or {}
                     cur = cells.setdefault(cell_key(sym, m, tf), {"symbol": sym, "mode": m, "tf": int(tf)})
@@ -902,6 +996,9 @@ def run_once(user_id: int | None = None, *, store: Any = None, fetch_fn: Callabl
                         "trade_path": list(met.get("trade_path") or []),
                         "status": met.get("status") or "thin",
                         "error": "", "source": "background replay",
+                        "data_source": source_label,
+                        "broker_fills": data_source == "broker candles",
+                        "broker_spread": round(spread, 8),
                         "path": "1m" if int(met.get("fine_n") or 0) > 0 else "bar",
                         "fine_n": int(met.get("fine_n") or 0),
                         "fine_bars": int(rep.get("fine_bars") or 0),
@@ -910,7 +1007,7 @@ def run_once(user_id: int | None = None, *, store: Any = None, fetch_fn: Callabl
                     })
                 data["users"][str(uid)]["updated"] = now_ts
                 ran.append({"symbol": sym, "tf": tf, "modes": modes, "bars": int(rep.get("bars") or 0),
-                            "fine_bars": len(fine),
+                            "fine_bars": len(fine), "source": source_label,
                             "ok": bool(rep.get("bars")), "results": {m: (rep.get("results") or {}).get(m) for m in modes}})
             # log a refinement decision when the picture changed
             try:
@@ -1023,12 +1120,12 @@ def groups_per_cycle() -> int:
     return max(1, min(raw, 8))
 
 
-def _loop(store_getter: Callable[[], Any]) -> None:
+def _loop(store_getter: Callable[[], Any], broker_getter: Callable[[int], Any] | None = None) -> None:
     time.sleep(initial_delay())
     while True:
         try:
             store = store_getter()
-            res = run_once(store=store, max_groups=groups_per_cycle())
+            res = run_once(store=store, max_groups=groups_per_cycle(), broker_getter=broker_getter)
             if res.get("ran"):
                 log.info("live validation cycle: %s group(s), %s error(s)",
                          len(res["ran"]), len(res.get("errors") or []))
@@ -1044,13 +1141,15 @@ def _loop(store_getter: Callable[[], Any]) -> None:
         time.sleep(interval_seconds())
 
 
-def start_loop(store_getter: Callable[[], Any]) -> None:
+def start_loop(store_getter: Callable[[], Any],
+               broker_getter: Callable[[int], Any] | None = None) -> None:
     """Start the background validation loop once per process."""
     global _started
     with _lock:
         if _started:
             return
         _started = True
-    threading.Thread(target=_loop, args=(store_getter,), name="live-validation", daemon=True).start()
+    threading.Thread(target=_loop, args=(store_getter, broker_getter),
+                     name="live-validation", daemon=True).start()
     log.info("Live validation background loop started (first run in %.0fs, every %.0fs)",
              initial_delay(), interval_seconds())

@@ -180,6 +180,28 @@ class TestPlanner(_Base):
         stale = youpick.current_prop_data(now + 20 * 86400)
         assert stale["asia_range_sweep"].get("fresh") is not True
 
+    def test_broker_cell_marks_backtest_source(self):
+        import json
+        from bot import mainframe, youpick
+
+        now = 1_800_000_000.0
+        path = Path(self.tmp.name) / "live_backtest.json"
+        qs = [-1.0, -0.4, -0.1, 0.05, 0.2, 0.3, 0.5, 0.8, 1.0, 1.2]
+        cell = {"symbol": "NAS100", "mode": "asia_range_sweep", "tf": 300,
+                "checked_at": now - 30, "n": 35, "exp_r": 0.18, "win_rate": 0.61,
+                "profit_factor": 1.8, "window_start": now - 86400, "window_end": now - 60,
+                "qs": qs, "data_source": "broker candles + live broker spread",
+                "broker_fills": True, "broker_spread": 0.4}
+        path.write_text(json.dumps({"users": {"42": {"cells": {
+            "NAS100|asia_range_sweep|300": cell}}}}), encoding="utf-8")
+        fresh = youpick.fresh_prop_modes(now)
+        row = fresh["asia_range_sweep"]
+        assert row["source"] == "broker candles + live broker spread"
+        assert row["data_sources"] == ["broker candles + live broker spread"]
+        r = mainframe.backtest_lab_payload(modes="asia_range_sweep", trials=200)
+        assert r["selected"][0]["source"] == "broker candles + live broker spread"
+        assert "broker's candles with live spread" in r["note"]
+
     def test_daily_stats_measures_up_days_and_win_loss_day_size(self):
         st = youpick._daily_stats([0.04, 0.02, -0.02, 0.0, -0.01], 5.0)
         self.assertAlmostEqual(st["win_day_pct"], 40.0, places=1)

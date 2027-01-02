@@ -253,6 +253,63 @@ def test_scaled_risk_anchors_on_the_user_percent_when_risk_mode_is_pct():
     assert _scaled_risk_pct(plan, 3.0) == pytest.approx(2.5)
 
 
+def test_live_validation_uses_broker_candles_and_live_spread(tmp_path, monkeypatch):
+    from bot import live_validation as lv
+
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "bot.db"))
+    store = _store(tmp_path)
+    calls = []
+
+    class _Broker:
+        def get_candles(self, symbol, interval="15", limit=400):
+            calls.append((symbol, interval, limit))
+            if interval == "1":
+                return []
+            rows = _bars(150, 300)
+            return [{"t": b[0] * 1000, "o": b[1], "h": b[2], "l": b[3], "c": b[4], "v": 10.0} for b in rows]
+
+        def get_last_price(self, symbol):
+            return 100.02
+
+        def get_bid_price(self, symbol):
+            return 100.00
+
+    monkeypatch.setattr(lv, "fetch_bars", lambda *a, **k: (_ for _ in ()).throw(AssertionError("public feed used")))
+    res = lv.run_once(7, store=store, max_groups=1, broker_getter=lambda uid: _Broker())
+    assert res["ok"] is True and res["ran"], res
+    assert calls and calls[0] == ("BTCUSD", "5", 900)
+    assert res["ran"][0]["source"] == "broker candles + live broker spread"
+    cell = lv.lookup(7, "BTCUSD", "rapid_rsi2_scalp", 300)
+    assert cell is not None
+    assert cell["data_source"] == "broker candles + live broker spread"
+    assert cell["broker_fills"] is True and cell["broker_spread"] == pytest.approx(0.02)
+
+
+def test_replay_uses_broker_spread_as_cost_floor_and_skips_tight_stops(monkeypatch):
+    from bot import live_validation as lv
+
+    monkeypatch.setattr(lv, "_cost_price", lambda symbol, price, overrides=None: 0.01)
+    bars = [
+        {"t": 0, "o": 100.0, "h": 100.0, "l": 100.0, "c": 100.0},
+        {"t": 60, "o": 100.0, "h": 100.2, "l": 99.9, "c": 100.0},
+        {"t": 120, "o": 100.0, "h": 104.0, "l": 99.9, "c": 103.0},
+        {"t": 180, "o": 103.0, "h": 103.0, "l": 102.9, "c": 103.0},
+        {"t": 240, "o": 103.0, "h": 103.0, "l": 102.9, "c": 103.0},
+        {"t": 300, "o": 103.0, "h": 103.0, "l": 102.9, "c": 103.0},
+    ]
+
+    def run(stop, spread):
+        sig = [{"i": 0, "side": 1, "stop": stop, "target": 103.0, "atr": 2.0}]
+        return lv._simulate_mode(bars, sig, "rsi2_15m_pullback", "EURUSD", min_rr=1.5,
+                                 fee_gate_x=1.5, trail_enabled=True, spread=spread)
+
+    base = run(98.0, 0.0)
+    wide = run(98.0, 0.5)
+    assert len(base) == 1 and len(wide) == 1
+    assert wide[0]["net_r"] < base[0]["net_r"] - 0.2
+    assert run(99.8, 0.5) == []      # stop tighter than 2.5x live spread
+
+
 def test_fresh_check_uses_recent_cell_then_replays_without_writing(tmp_path, monkeypatch):
     import json
 

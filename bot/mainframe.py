@@ -1217,6 +1217,46 @@ def _profile_levels(bars: list[dict[str, Any]], bins: int = 24) -> dict[str, Any
             "val": round(mid(min(chosen)), 8), "bins": bins_out}
 
 
+def _broker_chart_bars(sym: str, interval: str, limit: int) -> list[dict[str, float]]:
+    """Completed candles from the connected AllOut broker feed, or [] if unavailable."""
+    try:
+        mgr = _ctx.get("manager")
+        scanner = mgr.allout_scanner(_uid()) if mgr is not None else None
+        client = getattr(scanner, "_client", None)
+        getter = getattr(client, "get_candles", None)
+        if not callable(getter):
+            return []
+        rows = getter(sym, str(interval), int(limit)) or []
+    except Exception:  # noqa: BLE001 - chart falls back to the public market feed
+        return []
+    out: list[dict[str, float]] = []
+    for row in rows:
+        try:
+            if not isinstance(row, dict):
+                continue
+            t = float(row.get("t", row.get("time", 0)) or 0)
+            if 0 < t < 1e11:
+                t *= 1000.0
+            o = _safe_float(row.get("o", row.get("open")))
+            h = _safe_float(row.get("h", row.get("high")))
+            l = _safe_float(row.get("l", row.get("low")))
+            c = _safe_float(row.get("c", row.get("close")))
+            v = max(0.0, _safe_float(row.get("v", row.get("volume")), 0.0))
+            if min(t, o, h, l, c) <= 0 or h < max(o, c) or l > min(o, c) or h < l:
+                continue
+            out.append({"t": int(t), "o": o, "h": h, "l": l, "c": c, "v": v})
+        except Exception:  # noqa: BLE001
+            continue
+    out.sort(key=lambda b: b["t"])
+    dedup: list[dict[str, float]] = []
+    for b in out:
+        if dedup and dedup[-1]["t"] == b["t"]:
+            dedup[-1] = b
+        else:
+            dedup.append(b)
+    return dedup[-int(limit):]
+
+
 def chart_payload(symbol: Any = None, tf: Any = None, trade_id: Any = None,
                   limit: int = 220) -> dict[str, Any]:
     """OHLC bars with indicators, volume profile and optional trade levels for Chart Lab."""
@@ -1274,12 +1314,16 @@ def chart_payload(symbol: Any = None, tf: Any = None, trade_id: Any = None,
         lim = max(80, min(int(limit or 220), 400))
     except (TypeError, ValueError):
         lim = 220
-    try:
-        from bot import tradingview
-        bars = tradingview.history_bars(sym, interval, lim) or []
-    except Exception as exc:  # noqa: BLE001
-        out.update({"symbol": sym, "tf": interval, "error": f"Chart data failed: {type(exc).__name__}"})
-        return out
+    bars = _broker_chart_bars(sym, interval, lim)
+    data_source = "broker candles (same feed as live orders)" if len(bars) >= 2 else ""
+    if len(bars) < 2:
+        try:
+            from bot import tradingview
+            bars = tradingview.history_bars(sym, interval, lim) or []
+            data_source = "Binance / MT5 spot / Yahoo real completed bars"
+        except Exception as exc:  # noqa: BLE001
+            out.update({"symbol": sym, "tf": interval, "error": f"Chart data failed: {type(exc).__name__}"})
+            return out
     bars = [b for b in bars if isinstance(b, dict) and _safe_float(b.get("c")) > 0]
     if len(bars) < 2:
         out.update({"symbol": sym, "tf": interval, "error": "Not enough real bars for this symbol yet."})
@@ -1335,10 +1379,14 @@ def chart_payload(symbol: Any = None, tf: Any = None, trade_id: Any = None,
                  "vwap": vwap[-1], "poc": profiles["poc"], "vah": profiles["vah"], "val": profiles["val"],
                  "delta": delta[-1], "cum_delta": cum_delta[-1], "bars": len(clean_bars)},
         "active_scope": _active_plan(),
-        "data_source": "Binance / MT5 spot / Yahoo real completed bars",
+        "data_source": data_source,
         "synthetic": False,
         "last_bar_at": int(last["t"]),
-        "note": "Real completed market bars only. No synthetic or random prices. EMA/VWAP/RSI/ATR use the loaded bars. Delta and volume profile use bar volume as a proxy, not tick order flow. Broker fills can differ by spread.",
+        "note": (("Completed candles from your connected broker feed, the same feed used for live orders. "
+                 if data_source.startswith("broker") else
+                 "Real completed market bars from the public feed. Connect and run AllOut on your broker for broker candles. ")
+                + "No synthetic or random prices. EMA/VWAP/RSI/ATR use the loaded bars. "
+                "Delta and volume profile use bar volume as a proxy, not tick order flow."),
     })
     return out
 
@@ -1503,7 +1551,8 @@ def backtest_lab_payload(modes: Any = None, risk_pct: Any = None, goal_pct: Any 
         "latest_update": max((r["updated_at"] for r in rows), default=0.0),
         "fresh_modes": len(fresh_rows), "total_modes": len(rows),
         "fresh_trades": sum(r["trades"] for r in fresh_rows),
-        "method": "real completed bars, next-bar open entry, stop before target, costs included; not broker fills",
+        "method": ("real completed bars, next-bar open entry, stop before target, costs included; "
+                   "broker-connected replay uses broker candles and live spread"),
     }
     if not rows:
         out["error"] = "No backtest data is available."
@@ -1622,10 +1671,15 @@ def backtest_lab_payload(modes: Any = None, risk_pct: Any = None, goal_pct: Any 
     out["curve_source"] = curve_source
     out["curve_real"] = bool(len(real_path) >= 2)
     fresh_selected = sum(1 for r in picked if r["fresh"])
+    sources = sorted({str(r.get("source") or "") for r in picked if r.get("source")})
+    broker_rows = sum(1 for r in picked if str(r.get("source") or "").startswith("broker candles"))
+    feed_note = (f"{broker_rows}/{len(picked)} selected setups replay on your broker's candles with live spread; "
+                 if broker_rows else "No selected setup used broker candles yet; run AllOut on your broker to fill them. ")
     out["note"] = (
         f"Real completed bars replayed through the real setup code: next-bar open entry, stop before target, costs included. "
-        f"Pass odds are a Monte Carlo simulation. {fresh_selected}/{len(picked)} selected setups use fresh live replay; "
-        f"the rest use the stored historical backtest. Not broker fills and not a forecast. No result is guaranteed."
+        f"{feed_note}Pass odds are a Monte Carlo simulation. {fresh_selected}/{len(picked)} selected setups use fresh live replay "
+        f"({', '.join(sources) if sources else 'stored data'}); the rest use the stored historical backtest. "
+        "Simulated replay fills, not logged broker fills, and not a forecast. No result is guaranteed."
     )
     return out
 
@@ -2324,9 +2378,16 @@ def start(store, manager, tg_app=None) -> None:
     threading.Thread(target=_keepalive_forever, args=(urls, keepalive_interval()),
                      name="mainframe-keepalive", daemon=True).start()
     threading.Thread(target=_learn_loop, name="mainframe-learn", daemon=True).start()
+    def _validation_broker(uid: int) -> Any:
+        try:
+            mgr = _ctx.get("manager")
+            scanner = mgr.allout_scanner(int(uid)) if mgr is not None else None
+            return getattr(scanner, "_client", None)
+        except Exception:  # noqa: BLE001 - public replay remains the fallback
+            return None
     try:
         from bot import live_validation
-        live_validation.start_loop(lambda: _ctx.get("store"))
+        live_validation.start_loop(lambda: _ctx.get("store"), broker_getter=_validation_broker)
     except Exception as exc:  # noqa: BLE001 - validation must never stop the server
         log.warning("Live validation loop not started: %s", exc)
     log.info("Mainframe web on :%s (%s)", port, public_url() or (urls[0] if urls else "set PUBLIC_URL"))

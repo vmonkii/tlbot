@@ -429,6 +429,14 @@ def fresh_prop_modes(now: float | None = None) -> dict[str, dict[str, Any]]:
             except (TypeError, ValueError):
                 pass
         path.sort(key=lambda x: x["t"])
+        cell_sources = {str(c.get("data_source") or "") for c in cells}
+        cell_sources.discard("")
+        if cell_sources and all(s.startswith("broker candles") for s in cell_sources):
+            source_label = "broker candles + live broker spread"
+        elif cell_sources:
+            source_label = "live real-bar replay (broker + public)"
+        else:
+            source_label = "live real-bar replay"
         out[mode] = {
             "trades": n_sum,
             "win_rate": round(sum(win_rates) / n_sum, 2) if win_rates else 0.0,
@@ -445,7 +453,8 @@ def fresh_prop_modes(now: float | None = None) -> dict[str, dict[str, Any]]:
             "updated_at": max((float(c.get("checked_at") or 0.0) for c in cells), default=0.0),
             "markets": len(cells),
             "fresh": True,
-            "source": "live real-bar replay",
+            "source": source_label,
+            "data_sources": sorted(cell_sources),
         }
     return out
 
