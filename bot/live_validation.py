@@ -553,6 +553,21 @@ def _simulate_mode(bars: list[dict[str, float]], signals: list[dict[str, Any]], 
     return trades
 
 
+def _r_quantiles(rs: list[float], bins: int = 16) -> list[float]:
+    """Compact distribution of net R outcomes for the pass simulation."""
+    vals = sorted(float(r) for r in rs if math.isfinite(float(r)))
+    if not vals:
+        return []
+    out: list[float] = []
+    n = len(vals)
+    for i in range(max(1, int(bins))):
+        lo = int(i * n / bins)
+        hi = max(lo + 1, int((i + 1) * n / bins))
+        chunk = vals[lo:hi]
+        out.append(round(sum(chunk) / len(chunk), 4))
+    return out
+
+
 def _metrics(trades: list[dict[str, Any]]) -> dict[str, Any]:
     if not trades:
         return {"n": 0, "exp_r": 0.0, "avg_r": 0.0, "avg_rr": 0.0, "avg_win_r": 0.0,
@@ -667,6 +682,15 @@ def replay_cell(symbol: str, tf: int, modes: list[str], bars: list[dict[str, flo
         met["status"] = _status(met["n"], met["exp_r"], met["recent_exp_r"])
         met["signals"] = len(sigs)
         met["fine_n"] = sum(1 for t in trades if t.get("fine"))
+        ordered = sorted(trades, key=lambda t: (float(t.get("exit_t") or 0), int(t.get("exit_i") or 0)))
+        rs = [float(t["net_r"]) for t in ordered]
+        met["qs"] = _r_quantiles(rs)
+        met["max_win_r"] = round(max(rs), 4) if rs else 0.0
+        met["min_loss_r"] = round(min(rs), 4) if rs else 0.0
+        met["trade_path"] = [
+            {"t": float(t.get("exit_t") or 0), "r": round(float(t["net_r"]), 4)}
+            for t in ordered[-60:]
+        ]
         results[m] = met
     return {"symbol": symbol, "tf": tf, "bars": len(bars), "results": results, "signals": counts,
             "fine_bars": len(fine_bars or []), "fine_bars_used": len(fine_by_bar),
@@ -779,14 +803,19 @@ def _pick_group(uid: int, data: dict[str, Any], plan: dict[str, Any]) -> tuple[s
         checked = [float((cells.get(cell_key(sym, m, tf)) or {}).get("checked_at") or 0.0) for m in modes]
         last = max(checked) if checked else 0.0
         is_active = (sym == active[0] and (tf == active[1] or int(active[1] or 0) == 0))
-        # The active setup goes first while it has no validation yet. After
-        # that, rotate: never-checked groups first, then the oldest check.
-        rank = (0 if (is_active and last <= 0) else 1, 0 if last <= 0 else 1, last, len(ranked))
+        def has_qs(mode: str) -> bool:
+            return bool((cells.get(cell_key(sym, mode, tf)) or {}).get("qs"))
+        missing_qs = any(not has_qs(m) for m in modes)
+        # Older cells without R samples go first so fresh replay data replaces
+        # the historical file quickly after an upgrade. Then rotate normally.
+        rank = (0 if missing_qs else 1, 0 if (is_active and last <= 0) else 1,
+                0 if last <= 0 else 1, last, len(ranked))
         # Inside a group, rotate the modes too so all strategies get tested.
         ordered = sorted(
             range(len(modes)),
             key=lambda i: (
                 0 if (is_active and modes[i] == active_mode) else 1,
+                0 if not has_qs(modes[i]) else 1,
                 float((cells.get(cell_key(sym, modes[i], tf)) or {}).get("checked_at") or 0.0),
                 i,
             ),
@@ -865,6 +894,12 @@ def run_once(user_id: int | None = None, *, store: Any = None, fetch_fn: Callabl
                         "profit_factor": round(float(met.get("profit_factor") or 0.0), 3),
                         "total_r": round(float(met.get("total_r") or 0.0), 3),
                         "max_dd": round(float(met.get("max_dd") or 0.0), 3),
+                        "avg_win_r": round(float(met.get("avg_win_r") or 0.0), 4),
+                        "avg_loss_r": round(float(met.get("avg_loss_r") or 0.0), 4),
+                        "max_win_r": round(float(met.get("max_win_r") or 0.0), 4),
+                        "min_loss_r": round(float(met.get("min_loss_r") or 0.0), 4),
+                        "qs": list(met.get("qs") or []),
+                        "trade_path": list(met.get("trade_path") or []),
                         "status": met.get("status") or "thin",
                         "error": "", "source": "background replay",
                         "path": "1m" if int(met.get("fine_n") or 0) > 0 else "bar",

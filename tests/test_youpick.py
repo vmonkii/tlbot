@@ -151,6 +151,35 @@ class TestPlanner(_Base):
         self.assertIn("$2,000", txt)
         self.assertIn("$1,000.00", txt)                         # daily loss stop in dollars
 
+    def test_fresh_live_replay_updates_backtest_lab_and_curve(self):
+        import json
+        from bot import mainframe
+
+        now = 1_800_000_000.0
+        path = Path(self.tmp.name) / "live_backtest.json"
+        qs = [-1.0, -0.5, -0.2, -0.1, 0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.7, 0.9, 1.3]
+        trades = [{"t": now - 500 + i * 20, "r": qs[i % len(qs)]} for i in range(24)]
+        cell = {"symbol": "NAS100", "mode": "asia_range_sweep", "tf": 300,
+                "checked_at": now - 60, "n": 40, "exp_r": 0.21, "win_rate": 0.62,
+                "profit_factor": 1.9, "avg_win_r": 0.55, "avg_loss_r": -0.31,
+                "max_win_r": 1.4, "min_loss_r": -1.0, "window_start": now - 86400,
+                "window_end": now - 120, "qs": qs, "trade_path": trades}
+        path.write_text(json.dumps({"users": {"42": {"cells": {
+            "NAS100|asia_range_sweep|300": cell}}}}), encoding="utf-8")
+        fresh = youpick.current_prop_data(now)
+        row = fresh["asia_range_sweep"]
+        assert row["fresh"] is True and row["trades"] == 40 and row["expectancy"] == 0.21
+        assert row["source"] == "live real-bar replay" and row["updated_at"] == now - 60
+        r = mainframe.backtest_lab_payload(modes="asia_range_sweep", trials=200)
+        assert r["available"] is True
+        assert r["selected"][0]["fresh"] is True
+        assert r["data"]["fresh_modes"] >= 1 and r["data"]["fresh_trades"] == 40
+        assert r["curve_real"] is True and r["curve_source"] == "real-bar replay trades"
+        assert len(r["equity_curve"]) == 25 and r["equity_curve"][1]["label"].startswith("20")
+        # An old cell outside the fresh window falls back to the historical row.
+        stale = youpick.current_prop_data(now + 20 * 86400)
+        assert stale["asia_range_sweep"].get("fresh") is not True
+
     def test_daily_stats_measures_up_days_and_win_loss_day_size(self):
         st = youpick._daily_stats([0.04, 0.02, -0.02, 0.0, -0.01], 5.0)
         self.assertAlmostEqual(st["win_day_pct"], 40.0, places=1)

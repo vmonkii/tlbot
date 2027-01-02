@@ -89,6 +89,10 @@ def test_live_validation_replays_real_modes_and_brain_uses_it(tmp_path, monkeypa
     assert cell is not None and cell["n"] >= 0
     summ = lv.summary(7)
     assert summ["available"] and summ["checked_today"] >= 1 and summ["trades"] > 0
+    saved = lv._load()
+    traded = [c for c in saved["users"]["7"]["cells"].values() if c.get("n", 0) > 0]
+    assert traded and all(len(c.get("qs") or []) == 16 for c in traded)
+    assert all(c.get("trade_path") for c in traded)
 
     brain = Brain.for_store(store)
     data = lv._load()

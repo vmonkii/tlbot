@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import time
 from pathlib import Path
@@ -49,8 +50,14 @@ TRADING_DAYS_PER_MONTH = 21.0
 # Prop pass gate. The plan must hold at least a 95% modelled chance of hitting
 # the target before the loss limit (fresh backtest outcomes), under Tradeify
 # Select style rules so it also fits other futures/FX prop firms.
-PASS_MIN = 95.0                # minimum modelled pass chance (%)
+PASS_MIN = 95.0                # absolute minimum modelled pass chance (%)
 PASS_COARSE = 95.5             # coarse-search bar so simulation noise stays above 95%
+# Style goals for the survey fit. Actual rates are always reported, never forced.
+STYLE_PASS_TARGET = {"conservative": 98.0, "balanced": 95.0, "aggressive": 95.0}
+STYLE_DAYS_TARGET = {"conservative": 15.0, "balanced": 15.0, "aggressive": 5.0}
+STYLE_DAYS_DIRECTION = {"conservative": "min", "balanced": "max", "aggressive": "max"}
+FRESH_WINDOW_DAYS = 14         # live validation cells older than this are ignored
+FRESH_MIN_TRADES = 20          # fresh replay sample needed before it replaces old stats
 PASS_CONSISTENCY = 0.40        # best trading day <= 40% of the total profit (Tradeify Select eval)
 PASS_MIN_DAYS = 3              # at least 3 trading days (Tradeify Select eval)
 PASS_HORIZON_DAYS = 63         # trading days allowed to pass (Tradeify has no time limit)
@@ -354,6 +361,108 @@ def _load_prop_data() -> dict[str, Any]:
 PROP_DATA: dict[str, Any] = _load_prop_data()
 
 
+def _live_backtest_path() -> Path:
+    base = Path(os.getenv("STORAGE_PATH", "./data/bot.db")).parent
+    return base / "live_backtest.json"
+
+
+def fresh_prop_modes(now: float | None = None) -> dict[str, dict[str, Any]]:
+    """Latest real-bar replay outcomes per setup, combined across markets."""
+    now_ts = float(time.time() if now is None else now)
+    try:
+        raw = json.loads(_live_backtest_path().read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    users = raw.get("users") if isinstance(raw, dict) else None
+    if not isinstance(users, dict):
+        return {}
+    latest: dict[tuple[str, str, int], dict[str, Any]] = {}
+    cutoff = now_ts - FRESH_WINDOW_DAYS * 86400.0
+    for user in users.values():
+        if not isinstance(user, dict):
+            continue
+        cells = user.get("cells") if isinstance(user.get("cells"), dict) else {}
+        for cell in cells.values():
+            if not isinstance(cell, dict):
+                continue
+            mode = str(cell.get("mode") or "")
+            n = int(cell.get("n") or 0)
+            checked = float(cell.get("checked_at") or 0.0)
+            qs = [float(x) for x in (cell.get("qs") or []) if isinstance(x, (int, float))]
+            if not mode or n <= 0 or checked < cutoff or not qs:
+                continue
+            key = (mode, str(cell.get("symbol") or "").upper(), int(cell.get("tf") or 0))
+            if key not in latest or checked > float(latest[key].get("checked_at") or 0.0):
+                latest[key] = cell
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for (mode, _symbol, _tf), cell in latest.items():
+        grouped.setdefault(mode, []).append(cell)
+    out: dict[str, dict[str, Any]] = {}
+    for mode, cells in grouped.items():
+        n_sum = sum(int(c.get("n") or 0) for c in cells)
+        if n_sum <= 0:
+            continue
+        qs: list[float] = []
+        path: list[dict[str, float]] = []
+        for c in cells:
+            qs.extend(round(float(x), 4) for x in (c.get("qs") or []) if isinstance(x, (int, float)))
+            for p in c.get("trade_path") or []:
+                if isinstance(p, dict) and isinstance(p.get("r"), (int, float)):
+                    path.append({"t": float(p.get("t") or 0.0), "r": float(p["r"])})
+        if not qs:
+            continue
+        def wavg(key: str) -> float:
+            total = 0.0
+            for c in cells:
+                try:
+                    total += float(c.get(key) or 0.0) * int(c.get("n") or 0)
+                except (TypeError, ValueError):
+                    pass
+            return total / n_sum
+        win_rates = []
+        for c in cells:
+            try:
+                wr = float(c.get("win_rate") or 0.0)
+                if wr <= 1.0:
+                    wr *= 100.0
+                win_rates.append(wr * int(c.get("n") or 0))
+            except (TypeError, ValueError):
+                pass
+        path.sort(key=lambda x: x["t"])
+        out[mode] = {
+            "trades": n_sum,
+            "win_rate": round(sum(win_rates) / n_sum, 2) if win_rates else 0.0,
+            "expectancy": round(wavg("exp_r"), 4),
+            "profit_factor": round(wavg("profit_factor"), 3),
+            "avg_win": round(wavg("avg_win_r"), 4),
+            "avg_loss": round(wavg("avg_loss_r"), 4),
+            "max_win_r": round(max((float(c.get("max_win_r") or 0.0) for c in cells), default=0.0), 3),
+            "min_loss_r": round(min((float(c.get("min_loss_r") or 0.0) for c in cells), default=0.0), 3),
+            "qs": qs,
+            "path": path[-180:],
+            "first_t": min((float(c.get("window_start") or 0.0) for c in cells), default=0.0),
+            "last_t": max((float(c.get("window_end") or 0.0) for c in cells), default=0.0),
+            "updated_at": max((float(c.get("checked_at") or 0.0) for c in cells), default=0.0),
+            "markets": len(cells),
+            "fresh": True,
+            "source": "live real-bar replay",
+        }
+    return out
+
+
+def current_prop_data(now: float | None = None) -> dict[str, dict[str, Any]]:
+    """Historical backtest rows with newer live replay data replacing stale rows."""
+    base = PROP_DATA if PROP_DATA else _load_prop_data()
+    out: dict[str, dict[str, Any]] = {m: dict(v) for m, v in base.items() if isinstance(v, dict)}
+    for mode, info in fresh_prop_modes(now).items():
+        if int(info.get("trades") or 0) < FRESH_MIN_TRADES or not info.get("qs"):
+            continue
+        merged = dict(out.get(mode) or {})
+        merged.update(info)
+        out[mode] = merged
+    return out
+
+
 def _load_daily_evidence() -> dict[str, Any]:
     """Old-price daily-curve evidence (data/daily_consistency.json)."""
     try:
@@ -367,13 +476,16 @@ def _load_daily_evidence() -> dict[str, Any]:
 DAILY_EVIDENCE: dict[str, Any] = _load_daily_evidence()
 
 
-def _candidates(live_stats: dict[str, dict[str, Any]], prev_setups: list[str]) -> list[dict[str, Any]]:
+def _candidates(live_stats: dict[str, dict[str, Any]], prev_setups: list[str],
+                prop_data: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Every supported setup that has honest research or proven live results."""
     from bot import desk_strategies as ds
     from bot.models import SUPPORTED_STRATEGY_MODES
 
-    if not PROP_DATA:
-        PROP_DATA.update(_load_prop_data())
+    if prop_data is None:
+        if not PROP_DATA:
+            PROP_DATA.update(_load_prop_data())
+        prop_data = PROP_DATA
     out: list[dict[str, Any]] = []
     for mode in sorted(SUPPORTED_STRATEGY_MODES):
         info = ds.get_strategy(mode) or {}
@@ -393,9 +505,12 @@ def _candidates(live_stats: dict[str, dict[str, Any]], prev_setups: list[str]) -
         live_exp = float(st["exp_r"]) if st else 0.0
         researched = n >= 50 and pf > 1.0 and exp_r > 0.0
         live_proven = live_n >= 20 and live_exp > 0.10
-        if not (researched or live_proven):
+        prop = prop_data.get(mode) if isinstance(prop_data, dict) else None
+        fresh_ok = (isinstance(prop, dict) and bool(prop.get("fresh"))
+                    and int(prop.get("trades") or 0) >= FRESH_MIN_TRADES
+                    and float(prop.get("expectancy") or 0.0) > 0.0)
+        if not (researched or live_proven or fresh_ok):
             continue
-        prop = PROP_DATA.get(mode) if isinstance(PROP_DATA, dict) else None
         mode_daily = (DAILY_EVIDENCE.get("mode_daily") or {}).get(mode) if isinstance(DAILY_EVIDENCE, dict) else None
         out.append({
             "mode": mode,
@@ -546,7 +661,8 @@ def _prop_ok(c: dict[str, Any]) -> bool:
     if not isinstance(p, dict):
         return False
     try:
-        return (int(p.get("trades") or 0) >= PROP_MIN_TRADES
+        min_trades = FRESH_MIN_TRADES if p.get("fresh") else PROP_MIN_TRADES
+        return (int(p.get("trades") or 0) >= min_trades
                 and float(p.get("expectancy") or 0.0) > 0.0
                 and float(p.get("max_win_r") or 0.0) <= PROP_WILD_WIN
                 and float(p.get("min_loss_r") or 0.0) >= PROP_WILD_LOSS
@@ -768,8 +884,10 @@ _PASS_FIT_CACHE: dict[Any, dict[str, Any]] = {}
 
 
 def _fit_pass_k(eligible: list[dict[str, Any]], k: int, tpd: int, goal: float,
-                max_loss: float, daily_loss: float) -> dict[str, Any]:
+                max_loss: float, daily_loss: float, *, style: str = "balanced") -> dict[str, Any]:
     """Fit one setup count k: greedy picks, highest safe risk, goal bisection."""
+    pass_target = max(PASS_MIN, float(STYLE_PASS_TARGET.get(style, PASS_MIN)))
+    pass_bar = min(99.5, pass_target + 0.5)
     n_day = _day_trades(k, tpd)
     cap = max(MIN_RISK, min(max_loss / LOSSES_IN_BUDGET, daily_loss / LOSSES_IN_BUDGET))
     risk_ref = min(cap, 0.3)
@@ -782,11 +900,11 @@ def _fit_pass_k(eligible: list[dict[str, Any]], k: int, tpd: int, goal: float,
             break
         pool = _prop_pool(picks)
         scan = _pass_risk_scan(picks, n_day, goal, max_loss, daily_loss, cap, trials=400, coarse=True)
-        good = sorted([r for r, s in scan if s["pass"] >= PASS_COARSE], reverse=True)
+        good = sorted([r for r, s in scan if s["pass"] >= pass_bar], reverse=True)
         verified: tuple[float, dict[str, Any]] | None = None
         for r in good:
             f = _pass_sim(pool, r, goal, max_loss, daily_loss, n_day, trials=3000)
-            if f["pass"] >= PASS_COARSE:
+            if f["pass"] >= pass_bar:
                 verified = (r, f)
                 break
         if verified is not None:
@@ -804,6 +922,9 @@ def _fit_pass_k(eligible: list[dict[str, Any]], k: int, tpd: int, goal: float,
     elif not picks:
         return {"picks": [], "risk": MIN_RISK, "pass": 0.0, "fail": 0.0, "days": None,
                 "goal": round(float(goal), 2), "goal_requested": float(goal), "pick_modes": [],
+                "style": style, "pass_target": pass_target,
+                "days_target": float(STYLE_DAYS_TARGET.get(style, 15.0)),
+                "days_direction": STYLE_DAYS_DIRECTION.get(style, "max"),
                 **{k: 0.0 for k in DAILY_METRIC_KEYS}}
     else:
         # The requested goal cannot hold 95%: lower the target to the highest
@@ -814,11 +935,11 @@ def _fit_pass_k(eligible: list[dict[str, Any]], k: int, tpd: int, goal: float,
         for _ in range(8):
             mid = round((lo + hi) / 2.0, 2)
             sc = _pass_risk_scan(picks, n_day, mid, max_loss, daily_loss, cap, trials=400, coarse=True)
-            good = sorted([r for r, s in sc if s["pass"] >= PASS_COARSE], reverse=True)
+            good = sorted([r for r, s in sc if s["pass"] >= pass_bar], reverse=True)
             got: tuple[float, dict[str, Any]] | None = None
             for r in good[:3]:
                 ff = _pass_sim(pool, r, mid, max_loss, daily_loss, n_day, trials=2000)
-                if ff["pass"] >= PASS_COARSE:
+                if ff["pass"] >= pass_bar:
                     got = (r, ff)
                     break
             if got is not None:
@@ -836,21 +957,29 @@ def _fit_pass_k(eligible: list[dict[str, Any]], k: int, tpd: int, goal: float,
             "fail": float(final.get("fail") or 0.0), "days": final.get("days"),
             "goal": round(float(safe_goal), 2), "goal_requested": float(goal),
             "pick_modes": [str(c.get("mode")) for c in picks],
+            "style": style, "pass_target": pass_target,
+            "days_target": float(STYLE_DAYS_TARGET.get(style, 15.0)),
+            "days_direction": STYLE_DAYS_DIRECTION.get(style, "max"),
             **{k: final.get(k, 0.0) for k in DAILY_METRIC_KEYS}}
 
 
 def _fit_pass(eligible: list[dict[str, Any]], k: int, tpd: int, goal: float,
-              max_loss: float, daily_loss: float) -> dict[str, Any]:
-    """Pick setups and risk so the modelled pass chance is at least PASS_MIN.
+              max_loss: float, daily_loss: float, *, style: str = "balanced") -> dict[str, Any]:
+    """Pick setups and risk so the modelled pass chance meets the style target.
 
-    The style's pick count k is the minimum. Bigger pick sets (up to
-    PASS_MAX_PICKS) are tried too: when more good setups let the plan hold 95%
-    at the same goal in fewer trading days, that faster plan is used. Risk is the
-    highest level that still holds the 95% chance. If the requested goal cannot
-    hold it, the target is lowered to the highest goal that can.
+    Conservative aims for the highest pass chance with a slower median. Balanced
+    aims for a high pass chance in under 15 trading days. Aggressive keeps the
+    high pass floor and prefers the fastest path, aiming for under 5 days.
+    Actual simulated rates are always returned; no result is guaranteed.
     """
-    key = (tuple(sorted(str(c.get("mode")) for c in eligible)), int(k), int(tpd),
-           round(float(goal), 4), round(float(max_loss), 4), round(float(daily_loss), 4))
+    prop_sig = tuple(sorted(
+        (str(c.get("mode")),
+         int((c.get("prop") or {}).get("trades") or 0),
+         round(float((c.get("prop") or {}).get("expectancy") or 0.0), 4),
+         round(float((c.get("prop") or {}).get("updated_at") or 0.0), 0))
+        for c in eligible))
+    key = (prop_sig, int(k), int(tpd), round(float(goal), 4),
+           round(float(max_loss), 4), round(float(daily_loss), 4), str(style))
     cached = _PASS_FIT_CACHE.get(key)
     if cached is not None:
         order = {m: i for i, m in enumerate(cached["pick_modes"])}
@@ -861,40 +990,60 @@ def _fit_pass(eligible: list[dict[str, Any]], k: int, tpd: int, goal: float,
     ks = sorted({int(k), min(int(k) + 2, kmax), min(int(k) + 4, kmax)})
     fits: list[dict[str, Any]] = []
     for kk in ks:
-        f = _fit_pass_k(eligible, kk, tpd, goal, max_loss, daily_loss)
+        f = _fit_pass_k(eligible, kk, tpd, goal, max_loss, daily_loss, style=style)
         if f.get("picks"):
             fits.append(f)
     if not fits:
-        fit = _fit_pass_k(eligible, k, tpd, goal, max_loss, daily_loss)
+        fit = _fit_pass_k(eligible, k, tpd, goal, max_loss, daily_loss, style=style)
     else:
         req = float(goal)
-        # Keep the requested goal first, then prefer the plan that best meets
-        # the daily goal (up days >= goal and stronger win days) before speed.
-        fits.sort(key=lambda f: (
-            1 if float(f["goal"]) >= req - 0.01 else 0,
-            float(f["goal"]),
-            1 if float(f.get("win_day_pct") or 0.0) >= DAILY_WIN_DAY_GOAL else 0,
-            float(f.get("daily_score") or 0.0),
-            -float(f["days"]) if f.get("days") is not None else -999.0,
-            float(f["pass"]),
-        ), reverse=True)
+        target = max(PASS_MIN, float(STYLE_PASS_TARGET.get(style, PASS_MIN)))
+        dgoal = float(STYLE_DAYS_TARGET.get(style, 15.0))
+        direction = STYLE_DAYS_DIRECTION.get(style, "max")
+
+        def rank(f: dict[str, Any]) -> tuple[float, ...]:
+            days = f.get("days")
+            pass_ok = 1.0 if float(f.get("pass") or 0.0) >= target - 0.05 else 0.0
+            goal_ok = 1.0 if float(f.get("goal") or 0.0) >= req - 0.01 else 0.0
+            if direction == "min":
+                days_ok = 1.0 if days is not None and float(days) >= dgoal - 0.05 else 0.0
+                days_pref = -abs(float(days) - dgoal) if days is not None else -999.0
+            else:
+                days_ok = 1.0 if days is not None and float(days) <= dgoal + 0.05 else 0.0
+                days_pref = -float(days) if days is not None else -999.0
+            daily_ok = 1.0 if float(f.get("win_day_pct") or 0.0) >= DAILY_WIN_DAY_GOAL else 0.0
+            return (pass_ok, goal_ok, daily_ok, days_ok, days_pref,
+                    float(f.get("pass") or 0.0), float(f.get("daily_score") or 0.0))
+
+        fits.sort(key=rank, reverse=True)
         fit = fits[0]
+    fit = {**fit, "pass_target": max(PASS_MIN, float(STYLE_PASS_TARGET.get(style, PASS_MIN))),
+           "days_target": float(STYLE_DAYS_TARGET.get(style, 15.0)),
+           "days_direction": STYLE_DAYS_DIRECTION.get(style, "max"),
+           "style": style}
+    fit["target_met"] = bool(float(fit.get("pass") or 0.0) >= float(fit["pass_target"]) - 0.05)
+    fit["days_met"] = bool(
+        fit.get("days") is not None
+        and ((float(fit["days"]) >= float(fit["days_target"]) - 0.05) if fit["days_direction"] == "min"
+             else (float(fit["days"]) <= float(fit["days_target"]) + 0.05)))
     _PASS_FIT_CACHE[key] = fit
     return fit
 
 
 def _ensure_pass(pool: list[float], risk: float, n_day: int, goal: float, max_loss: float,
-                 daily_loss: float, *, trials: int = 3000) -> tuple[float, dict[str, Any]]:
-    """Re-check the pass chance after later cuts; lower the goal if it fell below PASS_MIN."""
+                 daily_loss: float, *, trials: int = 3000,
+                 style: str = "balanced") -> tuple[float, dict[str, Any]]:
+    """Re-check the pass chance after later cuts; lower the goal if it fell below the style target."""
+    target = max(PASS_MIN, float(STYLE_PASS_TARGET.get(style, PASS_MIN)))
     s = _pass_sim(pool, risk, goal, max_loss, daily_loss, n_day, trials=trials)
-    if s["pass"] >= PASS_MIN or goal <= 0.5:
+    if s["pass"] >= target or goal <= 0.5:
         return float(goal), s
     lo, hi = 0.5, float(goal)
     best: tuple[float, dict[str, Any]] | None = None
     for _ in range(8):
         mid = round((lo + hi) / 2.0, 2)
         f = _pass_sim(pool, risk, mid, max_loss, daily_loss, n_day, trials=trials)
-        if f["pass"] >= PASS_MIN:
+        if f["pass"] >= target:
             best = (mid, f)
             lo = mid
         else:
@@ -996,7 +1145,8 @@ def build_update(brain: Any, user_id: int, config: Any = None, *,
     rows = _live_rows(brain, user_id)
     live_stats = _mode_stats(rows)
     prev_setups = list(prev.get("setups") or [])
-    cands = _candidates(live_stats, prev_setups)
+    prop_data = current_prop_data(now)
+    cands = _candidates(live_stats, prev_setups, prop_data=prop_data)
 
     style = prof["style"]
     k = STYLE_PICKS[style]
@@ -1020,25 +1170,30 @@ def build_update(brain: Any, user_id: int, config: Any = None, *,
     # shape: $1,000 on a $50k account with a $2,000 loss limit; 5% on a 10% budget.
     daily_loss = round(max(0.5, min(DAILY_LOSS_MAX, max_loss / 2.0)), 2)
 
-    # 1) Setups + risk. Only setups with a positive edge in the fresh prop
-    #    backtest are used, and they are fitted so the modelled chance to hit
-    #    the goal before the loss limit (pass the prop account) is at least 95%.
+    # 1) Setups + risk. Only setups with a positive edge in fresh real-bar
+    #    replay (or the historical backtest when no fresh replay exists) are
+    #    used. Fit them to the style's pass and median-days target.
+    pass_target = max(PASS_MIN, float(STYLE_PASS_TARGET.get(style, PASS_MIN)))
+    days_target = float(STYLE_DAYS_TARGET.get(style, 15.0))
+    days_direction = STYLE_DAYS_DIRECTION.get(style, "max")
     prop_eligible = [c for c in ranked if _prop_ok(c)]
-    if not prop_eligible and not PROP_DATA:
+    if not prop_eligible and not prop_data:
         prop_eligible = [c for c in ranked if _synth_qs(c)]      # no data file: research stats only
     use_pass = bool(prop_eligible)
     pass_sim: dict[str, Any] = {"pass": None, "fail": None, "days": None,
+                                "pass_target": pass_target,
                                 **{k: 0.0 for k in DAILY_METRIC_KEYS}}
     if use_pass:
-        fit = _fit_pass(prop_eligible, k, tpd, goal_requested, max_loss, daily_loss)
+        fit = _fit_pass(prop_eligible, k, tpd, goal_requested, max_loss, daily_loss, style=style)
         picks = list(fit["picks"])
         risk = float(fit["risk"])
         goal = float(fit["goal"])
         pass_sim = {"pass": float(fit["pass"]), "fail": fit.get("fail"), "days": fit.get("days"),
+                    "pass_target": pass_target,
                     **{k: fit.get(k, 0.0) for k in DAILY_METRIC_KEYS}}
         if goal < goal_requested - 1e-9:
             reasons.append(
-                f"A +{goal_requested:g}% goal cannot keep a {PASS_MIN:g}% pass chance with a {max_loss:g}% loss budget, "
+                f"A +{goal_requested:g}% goal cannot keep a {pass_target:g}% pass chance with a {max_loss:g}% loss budget, "
                 f"so the target is the largest safe goal: +{goal:g}% ({pass_sim['pass']:g}% pass chance, "
                 f"about {float(pass_sim['days'] or 0):g} trading days). Raise the loss budget to aim higher."
             )
@@ -1125,20 +1280,21 @@ def build_update(brain: Any, user_id: int, config: Any = None, *,
             )
 
     # 5) After the news / drawdown cuts, re-check the pass chance. If it fell
-    #    below 95%, lower the target to the highest goal that still holds it.
+    #    below the style target, lower the goal to the highest one that still holds it.
     if use_pass and picks and not halted:
         pool = _prop_pool(picks)
         n_day = _day_trades(len(picks), tpd)
         chk = _pass_sim(pool, risk, goal, max_loss, daily_loss, n_day, trials=3000)
-        if chk["pass"] < PASS_MIN and goal > 0.5:
-            safe, chk2 = _ensure_pass(pool, risk, n_day, goal, max_loss, daily_loss)
+        if chk["pass"] < pass_target and goal > 0.5:
+            safe, chk2 = _ensure_pass(pool, risk, n_day, goal, max_loss, daily_loss, style=style)
             if safe < goal - 1e-9:
                 reasons.append(
-                    f"With the risk/trade cuts, the target is lowered to +{safe:g}% to keep a {PASS_MIN:g}% pass chance "
-                    f"({chk2['pass']:g}% now, about {chk2['days']:g} trading days)."
+                    f"With the risk/trade cuts, the target is lowered to +{safe:g}% to keep a {pass_target:g}% pass chance "
+                    f"({chk2['pass']:g}% now, about {chk2['days'] or 0:g} trading days)."
                 )
             goal, chk = safe, chk2
         pass_sim = {"pass": float(chk["pass"]), "fail": chk.get("fail"), "days": chk.get("days"),
+                    "pass_target": pass_target,
                     **{k: chk.get(k, 0.0) for k in DAILY_METRIC_KEYS}}
 
     # 6) Daily stops, slots and R:R. The daily profit stop is a third of the goal,
@@ -1148,10 +1304,17 @@ def build_update(brain: Any, user_id: int, config: Any = None, *,
     min_rr = STYLE_MIN_RR[style]
     symbols = _best_symbols(picks, ao.get("symbols"), style)
     est = _monthly_estimate(risk, avg_exp, len(picks), tpd)
-    if not halted and pass_sim.get("pass") is not None and float(pass_sim["pass"]) < PASS_MIN:
+    fresh_used = any(bool((c.get("prop") or {}).get("fresh")) for c in picks)
+    pass_target_met = (pass_sim.get("pass") is not None
+                       and float(pass_sim["pass"]) >= pass_target - 0.05)
+    pass_days_met = bool(
+        pass_sim.get("days") is not None
+        and ((float(pass_sim["days"]) >= days_target - 0.05) if days_direction == "min"
+             else (float(pass_sim["days"]) <= days_target + 0.05)))
+    if not halted and pass_sim.get("pass") is not None and not pass_target_met:
         reasons.append(
             f"The best plan I can build for +{goal:g}% holds a {float(pass_sim['pass']):g}% pass chance "
-            f"(below {PASS_MIN:g}%); raise the loss budget or trades/day to improve it."
+            f"(below the {pass_target:g}% {STYLE_LABEL.get(style, style)} target); raise the loss budget or trades/day to improve it."
         )
 
     plan: dict[str, Any] = {
@@ -1165,11 +1328,15 @@ def build_update(brain: Any, user_id: int, config: Any = None, *,
         "setups": picked, "timeframes": tfs, "symbols": symbols,
         "avg_exp_r": round(avg_exp, 3), "est_monthly_pct": est,
         "pass_pct": pass_sim.get("pass"), "pass_fail_pct": pass_sim.get("fail"),
-        "pass_days": pass_sim.get("days"),
+        "pass_days": pass_sim.get("days"), "pass_target_pct": pass_target,
+        "pass_target_met": bool(pass_target_met), "pass_days_target": days_target,
+        "pass_days_direction": days_direction, "pass_days_met": pass_days_met,
+        "pass_source": "fresh real-bar replay + historical backtest" if fresh_used else "historical backtest distribution",
         "pass_rules": {"goal_pct": goal, "loss_pct": max_loss, "daily_loss_pct": daily_loss,
                        "consistency_pct": round(PASS_CONSISTENCY * 100), "min_days": PASS_MIN_DAYS,
                        "horizon_days": PASS_HORIZON_DAYS, "lock_pct": PASS_LOCK_PCT,
-                       "source": "fresh prop backtest simulation"},
+                       "pass_target_pct": pass_target, "days_target": days_target,
+                       "source": "fresh real-bar replay simulation" if fresh_used else "historical backtest simulation"},
         "world": {"level": world_level, "headlines": list((world.get("headlines") or [])[:3]),
                   "note": str(world.get("note") or "")},
         "progress": {"n": len(since), "net": round(pnl, 2), "r": round(r_sum, 2),
@@ -1227,9 +1394,11 @@ def build_update(brain: Any, user_id: int, config: Any = None, *,
     else:
         report.append(f"Since the plan started: {len(since)} trades, net ${pnl:+,.2f} ({r_sum:+.2f}R)")
     if pass_sim.get("pass") is not None and not halted:
-        days_txt = f", usually about {float(pass_sim['days']):g} trading days" if pass_sim.get("days") else ""
+        days_txt = f", median {float(pass_sim['days']):g} trading days" if pass_sim.get("days") else ""
+        fail_txt = f", {float(pass_sim.get('fail') or 0):g}% fail" if pass_sim.get("fail") is not None else ""
+        target_txt = f" (target {pass_target:g}%" + (f"; median days goal {'over' if days_direction == 'min' else 'under'} {days_target:g}" if days_target else "") + ")"
         report.append(
-            f"Pass check: {float(pass_sim['pass']):g}% chance to hit +{goal:g}% before losing {max_loss:g}%{days_txt}."
+            f"Pass check: {float(pass_sim['pass']):g}% chance to hit +{goal:g}% before losing {max_loss:g}%{days_txt}{fail_txt}{target_txt}."
         )
     if pass_sim.get("win_day_pct") is not None and not halted:
         report.append(
@@ -1468,9 +1637,13 @@ def format_plan(plan: dict[str, Any], *, auto_on: bool = True) -> str:
         goal_txt = f"+{tgt_pct:g}%" + (f" (${bal * tgt_pct / 100.0:,.0f})" if bal > 0 else "")
         loss_txt = f"-{loss_pct:g}%" + (f" (${bal * loss_pct / 100.0:,.0f})" if bal > 0 else "")
         days = plan.get("pass_days")
-        days_txt = f" · usually about {float(days):g} trading days" if days else ""
+        days_txt = f" · median {float(days):g} trading days" if days else ""
+        fail = plan.get("pass_fail_pct")
+        fail_txt = f" · {float(fail):g}% fail" if fail is not None else ""
+        target = plan.get("pass_target_pct")
+        target_txt = f" · target {float(target):g}%" if target is not None else ""
         lines.append(
-            f"• Prop pass check: {float(plan['pass_pct']):g}% chance to hit {goal_txt} before losing {loss_txt}{days_txt} "
+            f"• Prop pass check: {float(plan['pass_pct']):g}% chance to hit {goal_txt} before losing {loss_txt}{days_txt}{fail_txt}{target_txt} "
             "(backtest simulation, not a promise)"
         )
     if plan.get("win_day_pct") is not None:

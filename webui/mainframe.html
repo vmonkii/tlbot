@@ -770,7 +770,7 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
       <div>
         <div class="eyebrow">Research Lab</div>
         <h2>Backtest &amp; Eval Pass Odds</h2>
-        <div class="sub" id="btlab-sub">Stored backtest stats, an example P&amp;L path and a Monte Carlo estimate of eval pass odds. Not real trades and not a promise.</div>
+        <div class="sub" id="btlab-sub">Real completed market bars replayed through the real setup code. Fresh live replay replaces stale rows when enough trades exist. Simulation only, not broker fills and not a promise.</div>
       </div>
       <div class="sec-side"><span class="pill" id="bl-scope-pill"><b id="bl-scope-text">—</b></span></div>
     </div>
@@ -785,8 +785,14 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
         <div><label class="fl" for="bl-trials">Simulation trials</label><input class="t" id="bl-trials" type="number" step="100" min="200" max="3000" value="800"></div>
         <div><label class="fl" for="bl-balance">Starting balance $</label><input class="t" id="bl-balance" type="number" step="1000" min="100" value="50000"></div>
       </div>
-      <label class="fl">Setups</label>
-      <div class="ind-list" id="bl-modes"><span class="muted">Loading stored setups…</span></div>
+      <label class="fl">Style presets (auto-pick setups and risk)</label>
+      <div class="form-row" id="bl-presets">
+        <button class="btn" id="bl-style-conservative" type="button" title="Aim for about 98% pass chance with median over 15 trading days">🛡 CONSERVATIVE · 98% · 15+ DAYS</button>
+        <button class="btn" id="bl-style-balanced" type="button" title="High pass chance in under 15 trading days">⚖️ BALANCED · FAST · UNDER 15 DAYS</button>
+        <button class="btn" id="bl-style-aggressive" type="button" title="At least 75-80% pass chance in under a week, or the best available">🔥 AGGRESSIVE · 75-80%+ · UNDER 5 DAYS</button>
+      </div>
+      <label class="fl">Active setups (toggle on or off to recalculate)</label>
+      <div class="ind-list" id="bl-modes"><span class="muted">Loading setups…</span></div>
       <div class="form-row"><button class="btn" id="bl-run-btn" type="button">RUN SIMULATION</button><span class="muted" id="bl-msg"></span></div>
     </div>
     <div class="bl-prob" id="bl-kpis" style="margin-top:16px">
@@ -803,13 +809,13 @@ nav.nav a:hover{border-color:rgba(155,140,255,.2)}
       </div>
       <div class="card lift">
         <h3>Selected Setup Stats <span class="right" id="bl-selected-meta">—</span></h3>
-        <div class="tbl-wrap"><table class="tbl" id="bl-selected-table"><thead><tr><th>Setup</th><th class="num">Trades</th><th class="num">Win %</th><th class="num">Exp R</th><th class="num">PF</th></tr></thead><tbody></tbody></table></div>
+        <div class="tbl-wrap"><table class="tbl" id="bl-selected-table"><thead><tr><th>Setup</th><th>Data</th><th class="num">Trades</th><th class="num">Win %</th><th class="num">Exp R</th><th class="num">PF</th></tr></thead><tbody></tbody></table></div>
         <div class="sub" id="bl-rules" style="margin-top:8px"></div>
       </div>
     </div>
     <div class="card" style="margin-top:16px">
       <h3>All Stored Backtest Setups <span class="right" id="bl-all-meta">—</span></h3>
-      <div class="tbl-wrap"><table class="tbl" id="bl-modes-table"><thead><tr><th>Setup</th><th class="num">Trades</th><th class="num">Win %</th><th class="num">Exp R</th><th class="num">PF</th><th class="num">Avg Win R</th><th class="num">Avg Loss R</th><th class="num">Max Win R</th><th class="num">Min Loss R</th></tr></thead><tbody></tbody></table></div>
+      <div class="tbl-wrap"><table class="tbl" id="bl-modes-table"><thead><tr><th>Setup</th><th>Data</th><th class="num">Trades</th><th class="num">Win %</th><th class="num">Exp R</th><th class="num">PF</th><th class="num">Avg Win R</th><th class="num">Avg Loss R</th><th class="num">Max Win R</th><th class="num">Min Loss R</th></tr></thead><tbody></tbody></table></div>
     </div>
   </section>
 
@@ -2836,7 +2842,7 @@ function drawBacktestCurve(){
   g.textAlign = 'left'; g.fillText('Start', padL, h - 8);
   g.textAlign = 'right'; g.fillText('Trade ' + (vals.length - 1) + ' · ' + signedMoney(vals[vals.length - 1] - vals[0]), padL + iw, h - 8);
   const meta = $('#bl-curve-meta');
-  if (meta) meta.textContent = 'synthetic path · ' + (vals.length - 1) + ' trades';
+  if (meta) meta.textContent = ((BL && BL.curve_source) || 'replay') + ' · ' + (vals.length - 1) + ' trades';
 }
 function renderBacktestLab(){
   const scope = $('#bl-scope-text');
@@ -2853,14 +2859,13 @@ function renderBacktestLab(){
   setVal('#bl-balance', p.balance);
   const box = $('#bl-modes');
   if (box) {
-    const existing = box.dataset.built === '1';
     const sel = new Set((BL.selected || []).map(r => r.mode));
-    const chosen = existing ? new Set($$('#bl-modes input:checked').map(i => i.value)) : sel;
     box.dataset.built = '1';
     box.innerHTML = (BL.modes || []).map(r =>
-      '<label class="ind-toggle"><input type="checkbox" value="' + esc(r.mode) + '"' + (chosen.has(r.mode) ? ' checked' : '') + '>' +
-      esc(r.mode) + ' <span class="muted">(' + num(r.trades, 0) + ' trades · PF ' + num(r.profit_factor, 2) + ')</span></label>').join('');
+      '<label class="ind-toggle"><input type="checkbox" value="' + esc(r.mode) + '"' + (sel.has(r.mode) ? ' checked' : '') + '>' +
+      esc(r.mode) + ' <span class="muted">(' + num(r.trades, 0) + ' trades · PF ' + num(r.profit_factor, 2) + ' · ' + (r.fresh ? 'live replay' : 'historical') + ')</span></label>').join('');
   }
+  const fit = BL.style_fit || null;
   const ev = BL.eval || {};
   const set = (id, txt, cls) => { const el = $(id); if (!el) return; el.textContent = txt; if (cls !== undefined) el.className = cls; };
   set('#bl-pass', ev.pass == null ? '—' : pct(ev.pass, 1), 'pos');
@@ -2871,37 +2876,49 @@ function renderBacktestLab(){
   const st = $('#bl-selected-table tbody');
   if (st) {
     st.innerHTML = selected.length ? selected.map(r =>
-      '<tr><td class="name">' + esc(r.mode) + '</td><td class="num">' + num(r.trades, 0) + '</td><td class="num">' + pct(r.win_rate, 1) + '</td>' +
+      '<tr><td class="name">' + esc(r.mode) + '</td><td>' + (r.fresh ? 'live replay' : 'historical') + '</td><td class="num">' + num(r.trades, 0) + '</td><td class="num">' + pct(r.win_rate, 1) + '</td>' +
       '<td class="num ' + signCls(r.expectancy) + '">' + kicker(r.expectancy) + '</td><td class="num">' + num(r.profit_factor, 2) + '</td></tr>').join('')
-      : '<tr><td colspan="5"><div class="empty">Pick at least one setup.</div></td></tr>';
+      : '<tr><td colspan="6"><div class="empty">Pick at least one setup.</div></td></tr>';
   }
   const sm = $('#bl-selected-meta'); if (sm) sm.textContent = selected.length + ' selected · ' + (p.pool_size || 0) + ' R samples';
   const at = $('#bl-modes-table tbody');
   if (at) {
     at.innerHTML = (BL.modes || []).map(r =>
-      '<tr><td class="name">' + esc(r.mode) + '</td><td class="num">' + num(r.trades, 0) + '</td><td class="num">' + pct(r.win_rate, 1) + '</td>' +
+      '<tr><td class="name">' + esc(r.mode) + '</td><td>' + (r.fresh ? 'live replay' : 'historical') + '</td><td class="num">' + num(r.trades, 0) + '</td><td class="num">' + pct(r.win_rate, 1) + '</td>' +
       '<td class="num ' + signCls(r.expectancy) + '">' + kicker(r.expectancy) + '</td><td class="num">' + num(r.profit_factor, 2) + '</td>' +
       '<td class="num">' + num(r.avg_win, 3) + '</td><td class="num">' + num(r.avg_loss, 3) + '</td>' +
       '<td class="num">' + num(r.max_win_r, 2) + '</td><td class="num">' + num(r.min_loss_r, 2) + '</td></tr>').join('');
   }
-  const am = $('#bl-all-meta'); if (am) am.textContent = (BL.modes || []).length + ' stored setups';
+  const dat = BL.data || {};
+  const am = $('#bl-all-meta'); if (am) am.textContent = (BL.modes || []).length + ' setups · ' + (dat.fresh_modes || 0) + ' live replay · ' + (dat.fresh_trades || 0) + ' fresh trades';
   const rules = $('#bl-rules');
-  if (rules) rules.textContent = 'Model rules: target +' + p.goal_pct + '%, max loss ' + p.max_loss_pct + '%, daily loss stop ' + p.daily_loss_pct + '%, ' +
-    (ev.min_days || 3) + ' min days, best-day cap ' + (ev.consistency_pct || 40) + '%, horizon ' + (ev.horizon_days || 63) + ' days, ' + (ev.n_day || '—') + ' trades/day. Not a guarantee.';
+  if (rules) {
+    let rt = 'Model rules: target +' + p.goal_pct + '%, max loss ' + p.max_loss_pct + '%, daily loss stop ' + p.daily_loss_pct + '%, ' +
+      (ev.min_days || 3) + ' min days, best-day cap ' + (ev.consistency_pct || 40) + '%, horizon ' + (ev.horizon_days || 63) + ' days, ' + (ev.n_day || '—') + ' trades/day.';
+    if (fit) rt += ' Style target: ' + num(fit.pass_target, 1) + '% pass, median days ' + (fit.days_direction === 'min' ? 'over ' : 'under ') + num(fit.days_target, 1) + '.';
+    if (ev.pass_target != null) rt += ' Pass target ' + num(ev.pass_target, 1) + '%.';
+    rt += ' Not a guarantee.';
+    rules.textContent = rt;
+  }
   const msg = $('#bl-msg');
-  if (msg) msg.textContent = 'Example path from ' + (p.pool_size || 0) + ' stored R samples · ' + (p.trials || 0) + ' trials · not real trades.';
+  if (msg) {
+    let mt = (BL.curve_source || 'Replay') + ' · ' + (p.pool_size || 0) + ' R samples · ' + (p.trials || 0) + ' trials.';
+    if (dat.latest_update) mt += ' Data updated ' + new Date(dat.latest_update * 1000).toLocaleString() + '.';
+    mt += ' Not broker fills, not a promise.';
+    msg.textContent = mt;
+  }
   const note = $('#bl-curve-note'); if (note && BL.note) note.textContent = BL.note;
   drawBacktestCurve();
 }
-async function runBacktestLab(){
+async function runBacktestLab(style){
   const btn = $('#bl-run-btn'), msg = $('#bl-msg');
+  const styleName = (typeof style === 'string' && style) ? style : '';
   const modes = $$('#bl-modes input:checked').map(i => i.value);
-  if (!modes.length) { toast('Pick at least one setup.'); return; }
+  if (!styleName && !modes.length) { toast('Pick at least one setup.'); return; }
   if (btn) btn.disabled = true;
-  if (msg) msg.textContent = 'Running simulation…';
+  if (msg) msg.textContent = styleName ? ('Fitting the best setups for ' + styleName + '…') : 'Running simulation…';
   try {
     const q = new URLSearchParams({
-      modes: modes.join(','),
       risk_pct: ($('#bl-risk') || {}).value || '0.5',
       goal_pct: ($('#bl-goal') || {}).value || '8',
       max_loss_pct: ($('#bl-maxloss') || {}).value || '5',
@@ -2910,10 +2927,15 @@ async function runBacktestLab(){
       trials: ($('#bl-trials') || {}).value || '800',
       balance: ($('#bl-balance') || {}).value || '50000',
     });
-    const res = await api('/mf/api/backtest-lab?' + q.toString(), {timeout: 30000});
+    if (styleName) q.set('style', styleName); else q.set('modes', modes.join(','));
+    const res = await api('/mf/api/backtest-lab?' + q.toString(), {timeout: 60000});
     BL = res || {available: false, error: 'Empty simulation response.'};
     renderBacktestLab();
-    if (msg) msg.textContent = BL.available ? ('Done · ' + ((BL.params || {}).trials || 0) + ' trials · not a guarantee.') : (BL.error || 'Simulation failed.');
+    if (msg && BL.available) {
+      const sp = (BL.selected || []).map(r => r.mode).join(', ');
+      const sf = BL.style_fit;
+      msg.textContent = (sf ? (sf.style + ': ' + num(sf.pass_pct, 1) + '% pass · median ' + (sf.days == null ? '—' : num(sf.days, 1) + ' days') + ' · ' + sp + ' · ') : '') + 'Simulation only, not a guarantee.';
+    } else if (msg) msg.textContent = BL.error || 'Simulation failed.';
   } catch (e) {
     if (msg) msg.textContent = 'Simulation failed: ' + (e && e.message ? e.message : e);
     toast('Backtest simulation failed.');
@@ -3636,7 +3658,11 @@ function bind(){
   const clb = $('#chart-load-btn'); if (clb) clb.addEventListener('click', () => loadChart());
   const csi = $('#chart-symbol'); if (csi) csi.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); loadChart(); } });
   $$('#chart-indicators input[data-ind]').forEach(cb => cb.addEventListener('change', () => { if (CH && CH.ok) { drawChart(); renderChartStats(); } }));
-  const blb = $('#bl-run-btn'); if (blb) blb.addEventListener('click', runBacktestLab);
+  const blb = $('#bl-run-btn'); if (blb) blb.addEventListener('click', () => runBacktestLab());
+  ['conservative', 'balanced', 'aggressive'].forEach(s => {
+    const sb = $('#bl-style-' + s); if (sb) sb.addEventListener('click', () => runBacktestLab(s));
+  });
+  const blm = $('#bl-modes'); if (blm) blm.addEventListener('change', () => runBacktestLab());
   const pc = $('#pop-close'); if (pc) pc.addEventListener('click', closePopout);
   document.addEventListener('click', e => {
     const t = e.target;

@@ -1221,7 +1221,8 @@ def chart_payload(symbol: Any = None, tf: Any = None, trade_id: Any = None,
                   limit: int = 220) -> dict[str, Any]:
     """OHLC bars with indicators, volume profile and optional trade levels for Chart Lab."""
     out: dict[str, Any] = {"ok": False, "symbol": "", "tf": "15", "tf_seconds": 900, "tf_label": "15m",
-                           "bars": [], "indicators": {}, "levels": None, "last": None, "note": ""}
+                           "bars": [], "indicators": {}, "levels": None, "last": None, "note": "",
+                           "data_source": "", "synthetic": False, "last_bar_at": 0}
     trade = None
     tid = int(_safe_float(trade_id, 0)) if str(trade_id or "").strip() else 0
     if tid > 0:
@@ -1334,7 +1335,10 @@ def chart_payload(symbol: Any = None, tf: Any = None, trade_id: Any = None,
                  "vwap": vwap[-1], "poc": profiles["poc"], "vah": profiles["vah"], "val": profiles["val"],
                  "delta": delta[-1], "cum_delta": cum_delta[-1], "bars": len(clean_bars)},
         "active_scope": _active_plan(),
-        "note": "Completed bars from the public price feed. EMA/VWAP/RSI/ATR use the loaded bars. Delta and volume profile use bar volume as a proxy, not tick order flow.",
+        "data_source": "Binance / MT5 spot / Yahoo real completed bars",
+        "synthetic": False,
+        "last_bar_at": int(last["t"]),
+        "note": "Real completed market bars only. No synthetic or random prices. EMA/VWAP/RSI/ATR use the loaded bars. Delta and volume profile use bar volume as a proxy, not tick order flow. Broker fills can differ by spread.",
     })
     return out
 
@@ -1443,12 +1447,21 @@ def news_payload(limit: int = 14) -> dict[str, Any]:
 
 def backtest_lab_payload(modes: Any = None, risk_pct: Any = None, goal_pct: Any = None,
                          max_loss_pct: Any = None, daily_loss_pct: Any = None,
-                         trades_per_day: Any = None, trials: Any = None, balance: Any = None) -> dict[str, Any]:
-    """Backtest table, example PnL curve and Monte Carlo eval-pass odds from stored R samples."""
+                         trades_per_day: Any = None, trials: Any = None, balance: Any = None,
+                         style: Any = None) -> dict[str, Any]:
+    """Real-bar replay stats, PnL path and eval-pass odds from current R samples."""
     out: dict[str, Any] = {"available": False, "modes": [], "selected": [], "eval": None,
-                           "equity_curve": [], "params": {}, "note": ""}
-    data = _read_json("prop_backtest.json") or {}
-    raw_modes = data.get("modes") if isinstance(data, dict) else {}
+                           "equity_curve": [], "params": {}, "note": "", "data": {},
+                           "curve_source": "", "curve_real": False, "style": None,
+                           "style_fit": None, "style_target": None}
+    try:
+        from bot import youpick
+        raw_modes = youpick.current_prop_data()
+        meta = _read_json("prop_backtest.json") or {}
+    except Exception:  # noqa: BLE001 - fall back to the stored file below
+        youpick = None
+        meta = _read_json("prop_backtest.json") or {}
+        raw_modes = meta.get("modes") if isinstance(meta, dict) else {}
     if not isinstance(raw_modes, dict):
         raw_modes = {}
     rows: list[dict[str, Any]] = []
@@ -1460,6 +1473,15 @@ def backtest_lab_payload(modes: Any = None, risk_pct: Any = None, goal_pct: Any 
             v = _safe_float(x, float("nan"))
             if v == v:
                 qs.append(round(v, 6))
+        path: list[dict[str, float]] = []
+        for p in info.get("path") or []:
+            if isinstance(p, dict) and isinstance(p.get("r"), (int, float)):
+                path.append({"t": float(p.get("t") or 0.0), "r": float(p["r"])})
+        updated = _safe_float(info.get("updated_at"), 0.0)
+        if not updated:
+            lt = _safe_float(info.get("last_t"), 0.0)
+            updated = lt / 1000.0 if lt > 1e11 else lt
+        fresh = bool(info.get("fresh"))
         rows.append({
             "mode": str(mode), "trades": int(_safe_float(info.get("trades"), 0)),
             "win_rate": round(_safe_float(info.get("win_rate")), 1),
@@ -1469,28 +1491,22 @@ def backtest_lab_payload(modes: Any = None, risk_pct: Any = None, goal_pct: Any 
             "avg_loss": round(_safe_float(info.get("avg_loss")), 4),
             "max_win_r": round(_safe_float(info.get("max_win_r")), 2),
             "min_loss_r": round(_safe_float(info.get("min_loss_r")), 2),
-            "has_qs": bool(qs), "qs": qs,
+            "fresh": fresh, "source": str(info.get("source") or "historical backtest"),
+            "updated_at": round(updated, 1), "markets": int(_safe_float(info.get("markets"), 0)),
+            "has_qs": bool(qs), "qs": qs, "path": path,
         })
     rows.sort(key=lambda r: (-r["expectancy"], -r["profit_factor"], r["mode"]))
-    out["modes"] = [{k: v for k, v in r.items() if k != "qs"} for r in rows]
+    out["modes"] = [{k: v for k, v in r.items() if k not in ("qs", "path")} for r in rows]
+    fresh_rows = [r for r in rows if r["fresh"]]
+    out["data"] = {
+        "static_generated_at": str((meta or {}).get("generated_at") or "") if isinstance(meta, dict) else "",
+        "latest_update": max((r["updated_at"] for r in rows), default=0.0),
+        "fresh_modes": len(fresh_rows), "total_modes": len(rows),
+        "fresh_trades": sum(r["trades"] for r in fresh_rows),
+        "method": "real completed bars, next-bar open entry, stop before target, costs included; not broker fills",
+    }
     if not rows:
-        out["error"] = "prop_backtest.json is missing or empty."
-        return out
-    requested: list[str] = []
-    if isinstance(modes, (list, tuple)):
-        requested = [str(x).strip() for x in modes if str(x).strip()]
-    elif modes:
-        requested = [x.strip() for x in str(modes).split(",") if x.strip()]
-    by_mode = {r["mode"]: r for r in rows}
-    picked = [by_mode[m] for m in requested if m in by_mode and by_mode[m]["has_qs"]][:10]
-    if not picked:
-        active = _active_plan()
-        active_names = [m for m in (active.get("picked_setups") or []) if m in by_mode and by_mode[m]["has_qs"]]
-        picked = [by_mode[m] for m in active_names][:8]
-    if not picked:
-        picked = [r for r in rows if r["has_qs"]][:3]
-    if not picked:
-        out["error"] = "No selected mode has stored R quantiles for an eval simulation."
+        out["error"] = "No backtest data is available."
         return out
     rp = max(0.05, min(_safe_float(risk_pct, 0.5), 10.0))
     gp = max(1.0, min(_safe_float(goal_pct, 8.0), 100.0))
@@ -1499,38 +1515,118 @@ def backtest_lab_payload(modes: Any = None, risk_pct: Any = None, goal_pct: Any 
     tpd = max(1, min(int(_safe_float(trades_per_day, 4)), 50))
     tr = max(200, min(int(_safe_float(trials, 800)), 3000))
     bal = max(100.0, min(_safe_float(balance, 50000.0), 10_000_000.0))
+    requested: list[str] = []
+    if isinstance(modes, (list, tuple)):
+        requested = [str(x).strip() for x in modes if str(x).strip()]
+    elif modes:
+        requested = [x.strip() for x in str(modes).split(",") if x.strip()]
+    style_norm = str(style or "").strip().lower()
+    style_fit = None
+    if youpick is not None and style_norm in getattr(youpick, "STYLES", ()):
+        elig = [c for c in youpick._candidates({}, [], prop_data=raw_modes) if youpick._prop_ok(c)]
+        if not elig:
+            elig = [c for c in youpick._candidates({}, [], prop_data=raw_modes)
+                    if (c.get("prop") or {}).get("qs")]
+        fit = youpick._fit_pass(elig, int(youpick.STYLE_PICKS[style_norm]), tpd, gp, ml, dl,
+                                style=style_norm)
+        if fit.get("picks"):
+            requested = [str(c.get("mode")) for c in fit["picks"]]
+            rp = max(0.05, min(float(fit.get("risk") or rp), 10.0))
+            gp = max(1.0, min(float(fit.get("goal") or gp), 100.0))
+            style_fit = {
+                "style": style_norm, "pass_pct": float(fit.get("pass") or 0.0),
+                "fail_pct": float(fit.get("fail") or 0.0), "days": fit.get("days"),
+                "pass_target": float(fit.get("pass_target") or 95.0),
+                "days_target": float(fit.get("days_target") or 15.0),
+                "days_direction": str(fit.get("days_direction") or "max"),
+                "target_met": bool(fit.get("target_met")), "days_met": bool(fit.get("days_met")),
+                "risk_pct": rp, "goal_pct": gp, "goal_requested": float(fit.get("goal_requested") or gp),
+            }
+            out["style"] = style_norm
+            out["style_fit"] = style_fit
+            out["style_target"] = {k: style_fit[k] for k in
+                                   ("pass_target", "days_target", "days_direction", "target_met", "days_met")}
+    by_mode = {r["mode"]: r for r in rows}
+    picked = [by_mode[m] for m in requested if m in by_mode and by_mode[m]["has_qs"]][:10]
+    if not picked and style_fit is None:
+        active = _active_plan()
+        active_names = [m for m in (active.get("picked_setups") or []) if m in by_mode and by_mode[m]["has_qs"]]
+        picked = [by_mode[m] for m in active_names][:8]
+    if not picked:
+        picked = [r for r in rows if r["has_qs"]][:3]
+    if not picked:
+        out["error"] = "No selected mode has R samples for an eval simulation."
+        return out
     pool: list[float] = []
     for r in picked:
         pool.extend(r["qs"])
-    out.update({"available": True, "selected": [{k: v for k, v in r.items() if k != "qs"} for r in picked],
+    out.update({"available": True,
+                "selected": [{k: v for k, v in r.items() if k not in ("qs", "path")} for r in picked],
                 "params": {"modes": [r["mode"] for r in picked], "risk_pct": rp, "goal_pct": gp,
                            "max_loss_pct": ml, "daily_loss_pct": dl, "trades_per_day": tpd,
-                           "trials": tr, "balance": bal, "pool_size": len(pool)}})
+                           "trials": tr, "balance": bal, "pool_size": len(pool),
+                           "style": style_norm or None}})
     try:
-        from bot import youpick
-        n_day = youpick._day_trades(len(picked), tpd)
-        ev = youpick._pass_sim(pool, rp, gp, ml, dl, n_day, trials=tr)
-        out["eval"] = {**ev, "horizon_days": int(getattr(youpick, "PASS_HORIZON_DAYS", 63)),
-                       "min_days": int(getattr(youpick, "PASS_MIN_DAYS", 3)),
-                       "consistency_pct": round(100.0 * float(getattr(youpick, "PASS_CONSISTENCY", 0.4) or 0.0), 1),
-                       "n_day": n_day}
+        n_day = youpick._day_trades(len(picked), tpd) if youpick is not None else max(1, min(tpd, len(picked) * 2))
+        ev = youpick._pass_sim(pool, rp, gp, ml, dl, n_day, trials=tr) if youpick is not None else {"pass": 0.0, "fail": 0.0, "timeout": 100.0, "days": None}
+        target = float((style_fit or {}).get("pass_target") or (getattr(youpick, "PASS_MIN", 95.0) if youpick else 95.0))
+        out["eval"] = {**ev, "horizon_days": int(getattr(youpick, "PASS_HORIZON_DAYS", 63) if youpick else 63),
+                       "min_days": int(getattr(youpick, "PASS_MIN_DAYS", 3) if youpick else 3),
+                       "consistency_pct": round(100.0 * float(getattr(youpick, "PASS_CONSISTENCY", 0.4) if youpick else 0.4), 1),
+                       "n_day": n_day, "pass_target": target}
+        if style_fit is not None:
+            days_val = ev.get("days")
+            style_fit.update({"pass_pct": float(ev.get("pass") or 0.0),
+                              "fail_pct": float(ev.get("fail") or 0.0), "days": days_val})
+            style_fit["target_met"] = bool(style_fit["pass_pct"] >= target - 0.05)
+            dt = float(style_fit.get("days_target") or 15.0)
+            style_fit["days_met"] = bool(
+                days_val is not None and ((float(days_val) >= dt - 0.05)
+                                          if style_fit.get("days_direction") == "min"
+                                          else (float(days_val) <= dt + 0.05)))
+            out["style_fit"] = style_fit
+            out["style_target"] = {k: style_fit[k] for k in
+                                   ("pass_target", "days_target", "days_direction", "target_met", "days_met")}
     except Exception as exc:  # noqa: BLE001
         out["eval"] = {"error": f"Simulation failed: {type(exc).__name__}", "pass": 0.0, "fail": 0.0, "timeout": 100.0}
-    rng = random.Random(11)
     eq = bal
     curve = [{"i": 0, "equity": round(eq, 2), "pnl": 0.0, "r": 0.0, "cum_r": 0.0, "label": "Start"}]
     cum_r = 0.0
-    steps = min(180, max(40, (out.get("eval") or {}).get("n_day", 4) * 22))
-    for i in range(1, steps + 1):
-        r_val = float(rng.choice(pool))
+    real_path: list[dict[str, float]] = []
+    if all(r["fresh"] for r in picked):
+        for r in picked:
+            real_path.extend(r["path"])
+        real_path.sort(key=lambda x: x["t"])
+        real_path = real_path[-180:]
+    if len(real_path) >= 2:
+        seq = [(float(p["r"]), float(p["t"])) for p in real_path]
+        curve_source = "real-bar replay trades"
+    else:
+        steps = min(180, max(40, (out.get("eval") or {}).get("n_day", 4) * 22))
+        seq = [(float(pool[i % len(pool)]), 0.0) for i in range(steps)]
+        curve_source = "stored outcome distribution replay (not chronological)"
+    for i, (r_val, t_val) in enumerate(seq, 1):
         pnl = eq * (rp / 100.0) * r_val
         eq = max(0.01, eq + pnl)
         cum_r += r_val
+        label = f"Trade {i}"
+        if t_val > 0:
+            try:
+                ts = t_val / 1000.0 if t_val > 1e11 else t_val
+                label = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M")
+            except Exception:  # noqa: BLE001
+                label = f"Trade {i}"
         curve.append({"i": i, "equity": round(eq, 2), "pnl": round(pnl, 2), "r": round(r_val, 3),
-                      "cum_r": round(cum_r, 3), "label": f"Trade {i}"})
+                      "cum_r": round(cum_r, 3), "label": label})
     out["equity_curve"] = curve
-    out["note"] = ("Stored-backtest replay and Monte Carlo simulation. The example curve is one synthetic "
-                   "path, not real trades and not a forecast. No result is guaranteed.")
+    out["curve_source"] = curve_source
+    out["curve_real"] = bool(len(real_path) >= 2)
+    fresh_selected = sum(1 for r in picked if r["fresh"])
+    out["note"] = (
+        f"Real completed bars replayed through the real setup code: next-bar open entry, stop before target, costs included. "
+        f"Pass odds are a Monte Carlo simulation. {fresh_selected}/{len(picked)} selected setups use fresh live replay; "
+        f"the rest use the stored historical backtest. Not broker fills and not a forecast. No result is guaranteed."
+    )
     return out
 
 
@@ -1969,7 +2065,8 @@ def make_app():
             return jsonify(backtest_lab_payload(
                 modes=a.get("modes"), risk_pct=a.get("risk_pct"), goal_pct=a.get("goal_pct"),
                 max_loss_pct=a.get("max_loss_pct"), daily_loss_pct=a.get("daily_loss_pct"),
-                trades_per_day=a.get("trades_per_day"), trials=a.get("trials"), balance=a.get("balance")))
+                trades_per_day=a.get("trades_per_day"), trials=a.get("trials"), balance=a.get("balance"),
+                style=a.get("style")))
         except Exception as exc:  # noqa: BLE001
             return jsonify({"available": False, "modes": [], "selected": [], "eval": None,
                             "equity_curve": [], "error": str(exc)[:160]})

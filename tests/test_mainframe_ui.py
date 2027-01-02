@@ -204,6 +204,8 @@ def test_journal_calendar_and_trade_chart(client, tmp_path, monkeypatch):
     assert j["trades"][0]["setup"] == "rsi2_15m_pullback"
     chart = client.get("/mf/api/chart?symbol=XAUUSD&tf=15").get_json()
     assert chart["ok"] is True and len(chart["bars"]) == 60
+    assert chart["synthetic"] is False and "real completed" in chart["data_source"].lower()
+    assert chart["last_bar_at"] == 1_700_000_000_000 + 59 * 900_000
     assert len(chart["indicators"]["ema20"]) == 60
     assert chart["indicators"]["poc"] is not None and chart["last"]["rsi"] is not None
     tchart = client.get(f"/mf/api/chart?trade={tid}").get_json()
@@ -221,6 +223,34 @@ def test_backtest_lab_eval_odds_and_curve(client):
     assert 0 <= r["eval"]["pass"] <= 100 and 0 <= r["eval"]["fail"] <= 100
     assert len(r["equity_curve"]) > 10
     assert any(m["mode"] == "asia_range_sweep" for m in r["modes"])
+    assert r["data"]["method"] and r["curve_source"]
+    assert all("fresh" in m and "source" in m for m in r["modes"])
+
+
+def test_backtest_lab_style_preset_uses_survey_targets(client, monkeypatch):
+    from bot import youpick
+
+    calls = {}
+
+    def fake_fit(elig, k, tpd, goal, max_loss, daily_loss, *, style="balanced"):
+        calls["style"] = style
+        picks = elig[:2]
+        return {"picks": picks, "risk": 0.3, "goal": 4.0, "pass": 98.6, "fail": 0.4,
+                "days": 18.0, "pass_target": 98.0, "days_target": 15.0,
+                "days_direction": "min", "target_met": True, "days_met": True,
+                "goal_requested": goal, "win_day_pct": 60.0, "daily_score": 0.7}
+
+    monkeypatch.setattr(youpick, "_fit_pass", fake_fit)
+    login(client)
+    r = client.get("/mf/api/backtest-lab?style=conservative&goal_pct=8&max_loss_pct=5"
+                   "&daily_loss_pct=2&trades_per_day=4&trials=200").get_json()
+    assert r["available"] is True and calls["style"] == "conservative"
+    assert r["style"] == "conservative" and r["params"]["style"] == "conservative"
+    assert len(r["selected"]) == 2 and r["params"]["risk_pct"] == 0.3
+    assert r["params"]["goal_pct"] == 4.0
+    assert r["style_fit"]["pass_target"] == 98.0 and r["style_fit"]["days_direction"] == "min"
+    assert r["eval"]["pass_target"] == 98.0
+    assert "real completed bars" in r["note"].lower()
 
 
 def test_news_payload_and_econ_parser(client, monkeypatch):
